@@ -24,26 +24,22 @@
 ```
 
 **这些秘密未放进源码、EXE、DMG 或本部署 ZIP。不要重新生成私钥来配现有安装包。**
-请通过可信 SSH/SFTP 将这两个文件传入服务器的部署目录，私钥存为 `owner/license-private.pem`，`server.env` 存为 `.env`。不要发送到公共仓库。私钥与数据库都需要单独备份。
+请通过可信 SSH/SFTP 将配套私钥传到服务器的持久目录 `/var/lib/niuniu-license-owner/license-private.pem`。不要发送到公共仓库。私钥与数据库都需要单独备份。管理令牌由首次运行 `deploy.sh` 时随机生成并保存在该目录的 `server.env` 中。
 
 ## Docker 首次部署
 
-1. 将 ZIP 解压到服务器，例如 `/opt/niuniu-license`。
-2. 安全传入上述私钥和 `.env`。`.env` 应包含随机 `ADMIN_TOKEN`（至少32位）、`LICENSE_PRIVATE_KEY_FILE=./owner/license-private.pem`、`PUBLISH_ADDRESS=127.0.0.1`。
-3. 在 Linux 服务器上设置权限，使容器内 node 用户（uid 1000）能够读取签名密钥。父目录保持私有：
+1. 将 ZIP 解压到服务器，例如 `/opt/niuniu-license-server`。
+2. 首次部署时，通过 SSH/SFTP 将上述私钥传到 `/var/lib/niuniu-license-owner/license-private.pem`。此目录位于源码包之外，后续替换或解压源码不会删除私钥、管理令牌或服务配置。
+3. 在 Linux 服务器上运行部署脚本。它会创建并保护持久配置、迁移旧版 `owner/license-private.pem` 和 `.env`，并在首次缺少配置时生成随机管理令牌：
 
 ```sh
-cd /opt/niuniu-license
-chmod 700 owner
-chmod 600 .env
-sudo chown 1000:1000 owner/license-private.pem
-sudo chmod 400 owner/license-private.pem
-docker compose up -d --build
-docker compose ps
+cd /opt/niuniu-license-server
+sudo sh deploy.sh
+sudo sh deploy.sh ps
 curl --fail http://127.0.0.1:8790/health
 ```
 
-服务启动会核对私钥是否匹配客户端公钥；不匹配就拒绝启动。容器以非 root 用户运行，数据库在独立 `license-data` 命名卷中。
+脚本将私钥设为只读并交给容器的 node 用户（uid 1000），管理环境文件权限为 600。服务启动会核对私钥是否匹配客户端公钥；不匹配就拒绝启动。容器以非 root 用户运行，数据库在独立 `license-data` 命名卷中。部署目录若曾使用非默认 Compose 项目名，请在 `/var/lib/niuniu-license-owner/server.env` 保留 `COMPOSE_PROJECT_NAME`，这样可继续使用原数据卷。
 
 ## 暂无域名：SSH 隧道
 
@@ -55,7 +51,7 @@ ssh -N -L 8790:127.0.0.1:8790 用户名@服务器IP
 
 隧道建立后，在同一电脑：
 
-- 管理后台打开 `http://127.0.0.1:8790/admin/`，输入 `.env` 中的 `ADMIN_TOKEN`。
+- 管理后台打开 `http://127.0.0.1:8790/admin/`，输入 `/var/lib/niuniu-license-owner/server.env` 中的 `ADMIN_TOKEN`。
 - 在授权服务部署电脑上，软件“设置 → 软件授权”直接输入激活码并点击激活；授权服务地址由构建配置提供，界面不展示。
 - 断开隧道后离线宽限仍然有效，但需要在 7 天内重新建立隧道续验。
 
@@ -80,7 +76,7 @@ API：`POST /v1/activate`、`POST /v1/refresh`；管理 API `/v1/admin/licenses`
 数据库为 SQLite WAL，容器重建和 `docker compose down` 不删除命名卷。**不要执行 `down -v`**。
 小规模部署可短暂停止服务后备份整个数据卷；或使用 SQLite 的在线备份 API，不能在写入时仅复制 `licenses.sqlite` 而漏掉 WAL。停服期间客户端继续使用尚有效的离线凭证。
 
-升级：保留 `.env`、私钥、原 Compose 项目名和命名卷，替换代码后 `docker compose up -d --build`。密钥丢失后无法为现有安装包签发新凭证；请保留独立的加密备份。
+升级：把新版 ZIP 覆盖解压到原部署目录，例如 `unzip -o 新版.zip -d /opt`，然后运行 `sudo sh deploy.sh`。不要删除 `/var/lib/niuniu-license-owner`，也不要执行 `docker compose down -v`；脚本会复用原私钥、管理令牌、Compose 项目名和命名卷，无需每个版本重新传密钥或配置。密钥丢失后无法为现有安装包签发新凭证；请保留独立的加密备份。
 
 ## 验证
 

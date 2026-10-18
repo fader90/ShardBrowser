@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parent.parent
 service = root / 'services/license-server'
 config = json.loads((root / 'src-tauri/license-config.json').read_text())
 assert (service / 'public-key.pem').read_text() == config['public_key'], 'client/server public keys differ'
-files = ['package.json', 'server.mjs', 'store.mjs', 'public-key.pem', 'init.mjs', 'Dockerfile', 'compose.yml', '.dockerignore', '.env.example', 'README.md', 'admin/index.html', 'admin/app.js', 'admin/style.css', 'admin/auth.css', 'tests/license.test.mjs', 'tests/fixture-server.mjs']
+files = ['package.json', 'server.mjs', 'store.mjs', 'public-key.pem', 'init.mjs', 'deploy.sh', 'Dockerfile', 'compose.yml', '.dockerignore', '.env.example', 'README.md', 'admin/index.html', 'admin/app.js', 'admin/style.css', 'admin/auth.css', 'tests/license.test.mjs', 'tests/fixture-server.mjs']
 version = json.loads((service / 'package.json').read_text())['version']
 output = root.parent / f'artifacts/niuniu-license-server-{version}.zip'
 contents = {}
@@ -22,7 +22,9 @@ for name in files:
 contents['MANIFEST.json'] = (json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}, indent=2) + '\n').encode()
 with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
     for name, data in contents.items():
-        archive.writestr('niuniu-license-server/' + name, data)
+        info = zipfile.ZipInfo('niuniu-license-server/' + name)
+        info.external_attr = (0o100755 if name == 'deploy.sh' else 0o100644) << 16
+        archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
 with zipfile.ZipFile(output) as archive:
     assert archive.testzip() is None
     for name, data in contents.items():
