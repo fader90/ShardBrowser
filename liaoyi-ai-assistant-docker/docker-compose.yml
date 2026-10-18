@@ -1,0 +1,58 @@
+services:
+  liaoyi-cache:
+    # 启动器只修复指定配置文件/父目录权限，然后以UID1000运行；已有配置不覆盖。
+    # 项目目录可写挂载以支持管理台保存。修改热配置无需重启。
+    build: .
+    container_name: liaoyi-shared-cache
+    restart: unless-stopped
+    # 默认只监听本机；公网必须放在 HTTPS 反向代理后面。
+    ports:
+      - "${PUBLISH_ADDRESS:-127.0.0.1}:8787:8787"
+    # 下列带“冷启动”性质的环境变量改变后需要 --force-recreate；热配置请改挂载目录中的文件。
+    environment:
+      CACHE_API_TOKEN: ${CACHE_API_TOKEN:?请在 .env 中设置 CACHE_API_TOKEN}
+      BACKUP_ADMIN_TOKEN: ${BACKUP_ADMIN_TOKEN:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}
+      GOOGLE_CLOUD_TTS_API_KEY: ${GOOGLE_CLOUD_TTS_API_KEY:-}
+      SOCKS5_PROXY: ${SOCKS5_PROXY:-}
+      GOOGLE_CLOUD_TTS_BASE_URL: ${GOOGLE_CLOUD_TTS_BASE_URL:-https://texttospeech.googleapis.com/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_DEFAULT_TEXT_MODEL: ${GEMINI_DEFAULT_TEXT_MODEL:-gemini-3.1-flash-lite}
+      GEMINI_DEFAULT_VOICE_MODEL: ${GEMINI_DEFAULT_VOICE_MODEL:-gemini-3.1-flash-lite}
+      OPENAI_DEFAULT_TEXT_MODEL: ${OPENAI_DEFAULT_TEXT_MODEL:-gpt-5.6-luna}
+      OPENAI_DEFAULT_VOICE_MODEL: ${OPENAI_DEFAULT_VOICE_MODEL:-gpt-transcribe}
+      GEMINI_FALLBACK_TEXT_MODEL: ${GEMINI_FALLBACK_TEXT_MODEL:-gemini-2.5-flash-lite}
+      GEMINI_FALLBACK_VOICE_MODEL: ${GEMINI_FALLBACK_VOICE_MODEL:-gemini-2.5-flash-lite}
+      OPENAI_FALLBACK_TEXT_MODEL: ${OPENAI_FALLBACK_TEXT_MODEL:-gpt-4.1-mini}
+      OPENAI_FALLBACK_VOICE_MODEL: ${OPENAI_FALLBACK_VOICE_MODEL:-whisper-1}
+      GEMINI_API_BASE_URL: ${GEMINI_API_BASE_URL:-https://generativelanguage.googleapis.com/v1beta}
+      OPENAI_RESPONSES_URL: ${OPENAI_RESPONSES_URL:-https://api.openai.com/v1/responses}
+      OPENAI_CHAT_URL: ${OPENAI_CHAT_URL:-https://api.openai.com/v1/chat/completions}
+      OPENAI_TRANSCRIPTIONS_URL: ${OPENAI_TRANSCRIPTIONS_URL:-https://api.openai.com/v1/audio/transcriptions}
+      OPENAI_MODELS_URL: ${OPENAI_MODELS_URL:-https://api.openai.com/v1/models}
+      GROQ_API_BASE_URL: ${GROQ_API_BASE_URL:-https://api.groq.com/openai/v1}
+      ZHIPU_API_BASE_URL: ${ZHIPU_API_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
+      # .env 由服务按请求重新读取：模型默认值、兜底模型、缓存 TTL/上限均支持热更新。
+      RUNTIME_MODEL_CONFIG_PATH: /app/config/host/.env
+      RUNTIME_CONFIG_PATH: /app/config/host/config/runtime.json
+      # 工作空间影响所有客户/聊天归属，启动固定；变更后需重建容器，旧数据不会自动迁移。
+      WORKSPACE_ID: ${WORKSPACE_ID:-default}
+      CACHE_DEFAULT_TTL_DAYS: ${CACHE_DEFAULT_TTL_DAYS:-15}
+      CACHE_MAX_ENTRIES_PER_NAMESPACE: ${CACHE_MAX_ENTRIES_PER_NAMESPACE:-100000}
+    volumes:
+      # 永久数据库卷：down保留；down -v会删除，不能用于普通升级。
+      - liaoyi-cache-data:/data
+      # 整个目录挂载支持编辑器原子替换 .env/runtime.json；不是从该路径执行代码。
+      # 此目录包含 .env/runtime.json，仅允许受管理令牌保护的接口修改白名单配置；不通过HTTP公开文件。
+      - .:/app/config/host
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  liaoyi-cache-data:

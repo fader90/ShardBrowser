@@ -1,0 +1,257 @@
+# niuniu 打包文档
+
+本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
+
+## 2.0.4 授权版
+
+所有 DMG / EXE 共用 `src-tauri/license-config.json` 中的 Ed25519 公钥，不包含私钥。
+暂未设置默认服务地址，首次激活在“设置 → 软件授权”填写 HTTPS 地址或 SSH 本地隧道地址。
+配套 Docker 服务、密钥部署及授权规则见 [`services/license-server/README.md`](../services/license-server/README.md)。
+构建和授权测试需 Node.js 24。运行 `node --test services/license-server/tests/*.test.mjs`、
+`cargo test --manifest-path src-tauri/Cargo.toml --lib licensing::tests`、`npm run check:i18n`、`npm run build`。
+授权规则不得用构建参数关闭；调试版也执行同一启动检查。
+部署 ZIP 通过 `python3 scripts/package-license.py` 生成，不包含 `.env`、数据库或签名私钥。
+
+## 1. 打包前检查
+
+所有命令默认在仓库目录执行：
+
+```bash
+cd /Users/macbock/Downloads/ShardX/ShardBrowser
+```
+
+确认当前代码已经提交，并确认插件源码存在：
+
+```bash
+git status --short
+git log -1 --oneline
+test -f ../shardx-web-assistant-local/manifest.json
+```
+
+浏览器插件会在前端构建的 `prebuild` 阶段同步到
+`src-tauri/browser-extension/shardx-web-assistant`。同步时会读取插件
+`manifest.json` 的版本号，并复制运行时文件。
+
+如果使用 Windows 测试脚本，当前分支必须已经推送到 `origin`，且远程分支
+必须包含本地 `HEAD`：
+
+```bash
+git branch --show-current
+git push origin "$(git branch --show-current)"
+```
+
+## 2. Windows 测试 EXE（推荐日常测试）
+
+这是最快的重复打包方式。它使用 GitHub Actions 的
+`.github/workflows/windows-test-build.yml`，在 Windows x64 runner 上编译
+便携式 EXE，然后自动下载到本机。
+
+### 环境要求
+
+本机需要：
+
+```text
+git, gh, curl, unzip, python3, shasum, tr
+```
+
+并且 `gh` 已登录有仓库访问权限：
+
+```bash
+gh auth status
+```
+
+### 执行打包
+
+```bash
+cd /Users/macbock/Downloads/ShardX/ShardBrowser
+npm run package:win:test
+```
+
+脚本 `scripts/windows-test-exe.sh` 会：
+
+1. 检查远程分支是否包含当前提交。
+2. 查找当前提交已有的成功构建；没有时触发 Windows Actions。
+3. 等待 `niuniu-test-win-x64` artifact。
+4. 下载 EXE 和 `SHA256SUMS.txt`。
+5. 校验 SHA-256，并输出本机文件路径。
+
+默认输出目录是仓库同级的 `artifacts/`：
+
+```text
+/Users/macbock/Downloads/ShardX/artifacts/niuniu-test-win-x64.exe
+/Users/macbock/Downloads/ShardX/artifacts/SHA256SUMS.txt
+```
+
+可以临时指定其他输出目录：
+
+```bash
+SHARDX_WINDOWS_OUTPUT_DIR=/tmp/shardx-win npm run package:win:test
+```
+
+当前提交已经有成功构建、但需要重新编译时：
+
+```bash
+SHARDX_FORCE_BUILD=1 npm run package:win:test
+```
+
+不要在构建完成前重复触发多个任务。工作流使用同一并发组，新的运行可能会取消旧运行。
+
+### Windows EXE 本地验收
+
+在 macOS 上只能检查 PE 格式和校验值，不能替代 Windows 实机运行测试：
+
+```bash
+cd /Users/macbock/Downloads/ShardX
+file artifacts/niuniu-test-win-x64.exe
+shasum -a 256 -c artifacts/SHA256SUMS.txt
+```
+
+正确结果应包含：
+
+```text
+PE32+ executable (GUI) x86-64, for MS Windows
+...: OK
+```
+
+Windows 实机还应打开 EXE，创建或导入一个 workspace，启动浏览器，并确认
+插件功能可用。便携 EXE 会把内置插件资源随程序带上，首次启动时释放到应用数据目录。
+
+## 3. 正式 Release（同时生成 DMG 和 Windows 安装包）
+
+正式发布使用 `.github/workflows/release.yml`。它在平台原生 runner 上构建：
+
+| 平台 | 产物 |
+| --- | --- |
+| macOS Apple Silicon | `.dmg`、`.app.tar.gz` |
+| Windows x64 | `.msi`、便携 `.exe` |
+| Linux x64 | `.AppImage`、`.deb` |
+
+### 通过 Git tag 发布
+
+在确认代码已经合并到要发布的分支后执行：
+
+```bash
+cd /Users/macbock/Downloads/ShardX/ShardBrowser
+git status --short
+git tag v2.0.3
+git push origin v2.0.3
+```
+
+`v*` tag 会自动触发 Release workflow。完成后，在 GitHub Releases 页面下载
+对应的 DMG、MSI 或便携 EXE。
+
+版本号应与 `package.json`、`src-tauri/tauri.conf.json` 中的应用版本保持一致。
+发布新版本时，先修改版本号并提交，再创建对应 tag。
+
+### 手动运行 Release workflow
+
+也可以在 GitHub Actions 页面选择 `Release`，点击 `Run workflow`，填写 tag，
+例如 `v2.0.3`。手动运行不会替代版本检查，tag 仍应指向正确的提交。
+
+### 签名和公证
+
+Release workflow 会检查以下 GitHub Actions secrets：
+
+```text
+APPLE_CERTIFICATE
+APPLE_CERTIFICATE_PASSWORD
+APPLE_SIGNING_IDENTITY
+APPLE_API_KEY
+APPLE_API_ISSUER
+APPLE_API_KEY_P8
+```
+
+全部存在时，macOS DMG 会签名并提交 Apple notarization，成功后 stapling 并验证。
+缺少任意一个时，workflow 仍会生成未签名 DMG。当前仓库没有 Authenticode
+证书，因此 Windows EXE/MSI 可能显示 SmartScreen 警告。
+
+## 4. macOS 本机手动生成 DMG
+
+仅在 Apple Silicon macOS 上执行。它适合本机快速检查 DMG，不会创建 GitHub Release。
+
+### 环境要求
+
+需要安装 Node.js 22、Rust stable、Xcode Command Line Tools，并在仓库根目录执行：
+
+```bash
+xcode-select --install
+node --version
+rustc --version
+```
+
+### 执行
+
+```bash
+cd /Users/macbock/Downloads/ShardX/ShardBrowser
+npm ci
+npx tauri build --target aarch64-apple-darwin
+```
+
+DMG 输出在：
+
+```text
+src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+```
+
+未签名或未公证的 DMG 首次打开时可能被 Gatekeeper 拦截。确认来源后，可执行：
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/niuniu.app"
+```
+
+### 本机 DMG 校验
+
+```bash
+dmg="$(find src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name '*.dmg' -print -quit)"
+test -n "$dmg"
+hdiutil verify "$dmg"
+shasum -a 256 "$dmg" > "$dmg.sha256"
+```
+
+## 5. 构建缓存和耗时
+
+Windows 测试构建使用 Cargo registry、Git checkout 和 `src-tauri/target` 缓存，
+并使用 `sccache`。第一次构建通常较慢；后续同一 Cargo.lock 的构建会明显缩短。
+
+每次修改 Rust 依赖、`Cargo.lock`、Tauri 配置或内置插件资源后，仍可能触发较长的
+链接或重新编译。EXE 下载通常只需要几秒到几十秒，不是主要耗时来源。
+
+## 6. 产物清理
+
+`artifacts/` 只放本地下载结果。确认新文件校验通过后，可以删除旧归档、中间 ZIP、
+`.DS_Store` 和空目录；保留当前 EXE、`SHA256SUMS.txt` 以及需要留存的最新 DMG。
+
+不要删除源码目录、`src-tauri/target` 或用户 workspace 数据目录。
+
+## 7. 常见错误
+
+### 远程分支未包含当前提交
+
+错误信息表示本地提交没有推送。执行：
+
+```bash
+git push origin "$(git branch --show-current)"
+```
+
+### `gh` 未登录或没有权限
+
+```bash
+gh auth login
+gh auth status
+```
+
+### Windows 构建运行失败
+
+先打开脚本输出的 Actions URL，查看失败步骤。不要连续重复触发；先确认是
+依赖安装、Rust 编译、资源嵌入还是 artifact 上传失败。
+
+### macOS 找不到 DMG
+
+检查目标目录：
+
+```bash
+find src-tauri/target -path '*/bundle/dmg/*.dmg' -print
+```
+
+构建使用 `--no-bundle` 时不会生成 DMG；需要 DMG 必须运行完整的
+`npx tauri build --target aarch64-apple-darwin`。

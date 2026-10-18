@@ -1,0 +1,58 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {createRuntimeConfig} from "../runtime-config.js";
+
+test("空业务覆盖返回完整默认展示值，诊断不泄露损坏文件正文",()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"niuniu-defaults-")),file=path.join(dir,"runtime.json");
+  try{
+    fs.writeFileSync(file,"{}");
+    const runtime=createRuntimeConfig(file,{});
+    const view=runtime.editable();
+    assert.deepEqual(view.config.ai,{});assert.equal(view.defaults.ai.thinkingMode,"auto");
+    assert.ok(view.defaults.ai.rolePrompt);assert.ok(view.defaults.ai.replyPrompt);
+    assert.equal(view.defaults.ai.ttsSampleRate,24000);assert.equal(view.defaults.ai.model,undefined);
+    fs.writeFileSync(file,'{"secrets":{"OPENAI_API_KEY":"secret-never-print",BROKEN');
+    const invalid=runtime.editable();assert.equal(invalid.stale,true);assert.equal(invalid.diagnostic.code,"INVALID_JSON");
+    assert.doesNotMatch(JSON.stringify(invalid),/secret-never-print/);
+    fs.unlinkSync(file);assert.equal(runtime.editable().diagnostic.code,"ENOENT");
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test("管理台运行配置只保存业务字段，保留注释和 secrets，热读取下一请求生效",()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"niuniu-runtime-admin-")),file=path.join(dir,"runtime.json");
+  try{
+    fs.writeFileSync(file,JSON.stringify({_comments:{"ai.rolePrompt":"角色说明"},secrets:{OPENAI_API_KEY:"server-only"},ai:{contextMessageCount:"all",temperature:0.4},backup:{enabled:true,autoBackup:true,intervalSeconds:5}},null,2));
+    const runtime=createRuntimeConfig(file);
+    const initial=runtime.editable();assert.equal(initial.pathConfigured,true);assert.equal(initial.config.secrets,undefined);assert.equal(initial.config._comments,undefined);assert.equal(initial.config.ai.contextMessageCount,"all");
+    const saved=runtime.saveEditable({ai:{contextMessageCount:10,temperature:0.2},backup:{enabled:true,autoBackup:true,intervalSeconds:5}});
+    assert.equal(saved.config.ai.contextMessageCount,10);assert.equal(runtime.effective().config.ai.temperature,0.2);
+    const raw=JSON.parse(fs.readFileSync(file,"utf8"));assert.equal(raw.secrets.OPENAI_API_KEY,"server-only");assert.equal(raw._comments["ai.rolePrompt"],"角色说明");assert.equal(raw.ai.contextMessageCount,10);
+    assert.throws(()=>runtime.saveEditable({unknown:{value:true}}),/未知配置区|未知热配置字段/);
+    assert.equal(JSON.parse(fs.readFileSync(file,"utf8")).ai.contextMessageCount,10);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test("密钥热配置只返回状态，支持写入、校验和删除服务器覆盖",()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"niuniu-runtime-secrets-")),file=path.join(dir,"runtime.json");
+  try{
+    fs.writeFileSync(file,JSON.stringify({secrets:{OPENAI_API_KEY:"old-key"},ai:{temperature:0.2}},null,2));
+    const runtime=createRuntimeConfig(file,{GEMINI_API_KEY:"env-key"});
+    const initial=runtime.secretStatus();
+    assert.equal(initial.configured.GEMINI_API_KEY,true);
+    assert.equal(initial.overridden.OPENAI_API_KEY,true);
+    assert.equal(JSON.stringify(initial).includes("old-key"),false);
+    runtime.saveSecrets({GEMINI_API_KEY:"new-key",OPENAI_CHAT_URL:"https://example.test/v1"},[]);
+    const raw=JSON.parse(fs.readFileSync(file,"utf8"));
+    assert.equal(raw.secrets.GEMINI_API_KEY,"new-key");
+    assert.equal(runtime.secretStatus().configured.GEMINI_API_KEY,true);
+    assert.throws(()=>runtime.saveSecrets({OPENAI_CHAT_URL:"javascript:bad"},[]),/http\(s\)|地址/);
+    runtime.saveSecrets({},["OPENAI_API_KEY"]);
+    assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file,"utf8")).secrets,"OPENAI_API_KEY"),false);
+    const broken=JSON.stringify({ai:{temperature:9},secrets:{GEMINI_API_KEY:"keep"}});fs.writeFileSync(file,broken);
+    assert.throws(()=>runtime.saveSecrets({OPENAI_API_KEY:"must-not-write"},[]),/热配置字段无效|temperature/);
+    assert.equal(fs.readFileSync(file,"utf8"),broken);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

@@ -1,0 +1,8 @@
+node_modules
+.DS_Store
+
+# build output — regenerated, keeps diffs readable
+dist/
+ui-kit/dist/
+ui-kit/node_modules/
+/src-tauri/target

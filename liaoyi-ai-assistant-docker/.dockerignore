@@ -1,0 +1,12 @@
+data
+.env
+node_modules
+npm-debug.log
+config
+tests
+IMPLEMENTATION.md
+# 部署压缩包与本机元数据不进入镜像构建上下文。
+dist
+.git
+.serena
+.DS_Store

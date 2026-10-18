@@ -1,0 +1,267 @@
+import { DatabaseSync } from 'node:sqlite';
+import { createHash, randomBytes, randomUUID, timingSafeEqual, sign } from 'node:crypto';
+
+export const OFFLINE_SECONDS = 7 * 86400;
+export const REFRESH_SECONDS = 15 * 60;
+const hash = value => createHash('sha256').update(value).digest('hex');
+const norm = code => String(code || '').trim().toUpperCase();
+export class LicenseError extends Error {
+  constructor(code, status = 400) { super(code); this.status = status; }
+}
+export function constantEquals(a, b) {
+  return timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
+}
+function integer(value, min, max) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) throw new LicenseError('invalid_value');
+  return value;
+}
+function text(value, max) {
+  if (typeof value !== 'string' || !value.trim() || value.length > max) throw new LicenseError('invalid_value');
+  return value.trim();
+}
+function nonce(value) {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throw new LicenseError('invalid_nonce');
+  return value;
+}
+export class LicenseStore {
+  constructor(file, privateKey, clock = () => Math.floor(Date.now() / 1000)) {
+    this.db = new DatabaseSync(file);
+    this.privateKey = privateKey;
+    this.clock = clock;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS licenses (
+        id TEXT PRIMARY KEY, code_hash TEXT UNIQUE NOT NULL, hint TEXT NOT NULL,
+        label TEXT NOT NULL, days INTEGER, expires_at INTEGER, max_devices INTEGER NOT NULL,
+        disabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, activated_at INTEGER);
+      CREATE TABLE IF NOT EXISTS activations (
+        id TEXT PRIMARY KEY, license_id TEXT NOT NULL REFERENCES licenses(id),
+        device_id TEXT NOT NULL, device_name TEXT NOT NULL, token_hash TEXT NOT NULL,
+        unbound INTEGER NOT NULL DEFAULT 0, confirmed INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS activation_license ON activations(license_id);
+      CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL);`);
+    if (!this.db.prepare('PRAGMA table_info(licenses)').all().some(c => c.name === 'revision')) {
+      this.db.exec('ALTER TABLE licenses ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!this.db.prepare('PRAGMA table_info(activations)').all().some(c => c.name === 'confirmed')) {
+      this.db.exec('ALTER TABLE activations ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1');
+    }
+  }
+  audit(action, target) { this.db.prepare('INSERT INTO audit(at,action,target) VALUES(?,?,?)').run(this.clock(), action, target); }
+  transaction(fn) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try { const result = fn(); this.db.exec('COMMIT'); return result; }
+    catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+  create({ label, days = 30, max_devices = 1, permanent = false }) {
+    label = text(label, 120);
+    max_devices = integer(max_devices, 1, 100);
+    if (typeof permanent !== 'boolean') throw new LicenseError('invalid_value');
+    days = permanent ? null : integer(days, 1, 36500);
+    const id = randomUUID();
+    const code = 'NN-' + randomBytes(20).toString('hex').toUpperCase().match(/.{1,8}/g).join('-');
+    this.transaction(() => {
+      this.db.prepare('INSERT INTO licenses(id,code_hash,hint,label,days,max_devices,created_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, hash(code), code.slice(0, 11) + '…' + code.slice(-4), label, days, max_devices, this.clock());
+      this.audit('create', id);
+    });
+    return { id, code };
+  }
+  get(id) {
+    const row = this.db.prepare('SELECT * FROM licenses WHERE id=?').get(id);
+    if (!row) throw new LicenseError('not_found', 404);
+    return row;
+  }
+  list() {
+    return this.db.prepare('SELECT id,hint,label,days,expires_at,max_devices,disabled,created_at,activated_at,revision FROM licenses ORDER BY created_at DESC, rowid DESC LIMIT 2000').all()
+      .map(row => ({ ...row, activations: this.db.prepare('SELECT id,device_id,device_name,created_at,last_seen,unbound,confirmed FROM activations WHERE license_id=? ORDER BY unbound, last_seen DESC').all(row.id) }));
+  }
+  count() { return this.db.prepare('SELECT count(*) AS total FROM licenses').get().total; }
+  plan(row, body) {
+    const next = { label: row.label, days: row.days, expires_at: row.expires_at, max_devices: row.max_devices, disabled: row.disabled };
+    let skip = null;
+    if (body.action === 'renew') {
+      if (body.permanent === true) { next.days = null; next.expires_at = null; }
+      else {
+        if (!Number.isSafeInteger(body.days) || body.days === 0 || body.days < -36500 || body.days > 36500) throw new LicenseError('invalid_value');
+        const days = body.days;
+        if (row.days === null) skip = 'permanent_unchanged';
+        else if (row.activated_at === null) {
+          const remainingDays = row.days + days;
+          if (remainingDays < 1) throw new LicenseError('renewal_would_expire', 409);
+          next.days = integer(remainingDays, 1, 36500);
+        }
+        else {
+          const now = this.clock();
+          const baseExpiry = days > 0 ? Math.max(now, row.expires_at) : row.expires_at;
+          const expiresAt = baseExpiry + days * 86400;
+          if (days < 0 && expiresAt <= now) throw new LicenseError('renewal_would_expire', 409);
+          next.expires_at = expiresAt;
+          next.days = Math.max(1, Math.ceil((expiresAt - row.activated_at) / 86400));
+        }
+      }
+    } else if (body.action === 'set_disabled' && typeof body.disabled === 'boolean') {
+      next.disabled = Number(body.disabled);
+    } else if (body.action === 'set_devices') {
+      next.max_devices = integer(body.max_devices, 1, 100);
+    } else if (body.action === 'edit') {
+      next.label = text(body.label, 120);
+      next.max_devices = integer(body.max_devices, 1, 100);
+      if (body.validity === 'permanent') { next.days = null; next.expires_at = null; }
+      else if (body.validity === 'days' && row.activated_at === null) { next.days = integer(body.days, 1, 36500); next.expires_at = null; }
+      else if (body.validity === 'expiry' && row.activated_at !== null) {
+        next.expires_at = integer(body.expires_at, 1, 253402300799);
+        next.days = Math.max(1, Math.ceil((next.expires_at - row.activated_at) / 86400));
+      } else if (body.validity !== 'unchanged') throw new LicenseError('invalid_value');
+    } else throw new LicenseError('invalid_action');
+    const bound = this.db.prepare('SELECT count(*) AS total FROM activations WHERE license_id=? AND unbound=0').get(row.id).total;
+    if (next.max_devices < bound) throw new LicenseError('device_limit_below_bound', 409);
+    if (!skip && Object.keys(next).every(key => next[key] === row[key])) skip = 'unchanged';
+    return { id: row.id, label: row.label, revision: row.revision, activated_at: row.activated_at,
+      before: { label: row.label, days: row.days, expires_at: row.expires_at, max_devices: row.max_devices, disabled: row.disabled }, after: next, skip };
+  }
+  apply(plan, action) {
+    if (plan.skip) return;
+    const n = plan.after;
+    this.db.prepare('UPDATE licenses SET label=?,days=?,expires_at=?,max_devices=?,disabled=?,revision=revision+1 WHERE id=?')
+      .run(n.label, n.days, n.expires_at, n.max_devices, n.disabled, plan.id);
+    this.audit(action, plan.id);
+  }
+  checkRevision(row, expected) {
+    if (expected !== undefined && (!Number.isSafeInteger(expected) || row.revision !== expected)) throw new LicenseError('revision_conflict', 409);
+  }
+  update(id, body) {
+    return this.transaction(() => {
+      const row = this.get(id);
+      this.checkRevision(row, body.expected_revision);
+      if (body.action === 'unbind') {
+        const device = this.db.prepare('SELECT id FROM activations WHERE id=? AND license_id=? AND unbound=0').get(body.activation_id, id);
+        if (!device) throw new LicenseError('not_found', 404);
+        this.db.prepare('UPDATE activations SET unbound=1 WHERE id=?').run(device.id);
+        this.db.prepare('UPDATE licenses SET revision=revision+1 WHERE id=?').run(id);
+        this.audit('unbind', id);
+      } else this.apply(this.plan(row, body), body.action);
+      return { ok: true };
+    });
+  }
+  bind(id, body) {
+    return this.transaction(() => {
+      const license = this.get(id);
+      this.checkRevision(license, body.expected_revision);
+      if (license.disabled) throw new LicenseError('license_disabled', 409);
+      if (license.expires_at !== null && license.expires_at <= this.clock()) throw new LicenseError('expired', 409);
+      const device = text(body.device_id, 64);
+      if (!/^[a-f0-9]{64}$/.test(device)) throw new LicenseError('invalid_device');
+      const name = text(body.device_name, 80);
+      const existing = this.db.prepare('SELECT * FROM activations WHERE license_id=? AND device_id=? ORDER BY unbound LIMIT 1').get(id, device);
+      if (existing && !existing.unbound) throw new LicenseError('device_already_bound', 409);
+      const { total } = this.db.prepare('SELECT count(*) AS total FROM activations WHERE license_id=? AND unbound=0').get(id);
+      if (total >= license.max_devices) throw new LicenseError('device_limit', 409);
+      const now = this.clock();
+      if (existing) {
+        // Rebinding the same device restores the credential previously issued
+        // to that installation, so it can recover with an online refresh
+        // without forcing the customer to enter the activation code again.
+        this.db.prepare('UPDATE activations SET device_name=?,unbound=0,confirmed=0,last_seen=? WHERE id=?')
+          .run(name, now, existing.id);
+      } else {
+        this.db.prepare('INSERT INTO activations(id,license_id,device_id,device_name,token_hash,confirmed,created_at,last_seen) VALUES(?,?,?,?,?,?,?,?)')
+          .run(randomUUID(), id, device, name, hash(randomBytes(32).toString('hex')), 0, now, now);
+      }
+      this.db.prepare('UPDATE licenses SET revision=revision+1 WHERE id=?').run(id);
+      this.audit(existing ? 'rebind_device' : 'bind_device', id);
+      return { ok: true };
+    });
+  }
+  delete(id, body) {
+    return this.transaction(() => {
+      const license = this.get(id);
+      this.checkRevision(license, body.expected_revision);
+      if (!license.disabled) throw new LicenseError('disable_before_delete', 409);
+      const { total } = this.db.prepare('SELECT count(*) AS total FROM activations WHERE license_id=? AND unbound=0').get(id);
+      if (total) throw new LicenseError('unbind_before_delete', 409);
+      this.db.prepare('DELETE FROM activations WHERE license_id=?').run(id);
+      this.db.prepare('DELETE FROM licenses WHERE id=?').run(id);
+      this.audit('delete', id);
+      return { ok: true };
+    });
+  }
+  bulk(body) {
+    if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100 || new Set(body.ids).size !== body.ids.length
+        || body.ids.some(id => typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id))) throw new LicenseError('invalid_selection');
+    if (!['renew', 'set_disabled', 'set_devices'].includes(body.action)) throw new LicenseError('invalid_action');
+    if (typeof body.dry_run !== 'boolean') throw new LicenseError('preview_required');
+    return this.transaction(() => {
+      const plans = body.ids.map(id => {
+        const row = this.get(id);
+        if (!body.dry_run) {
+          if (!Object.hasOwn(body.expected_revisions || {}, id)) throw new LicenseError('preview_required');
+          this.checkRevision(row, body.expected_revisions[id]);
+        }
+        return this.plan(row, body);
+      });
+      if (!body.dry_run) for (const plan of plans) this.apply(plan, 'bulk_' + body.action);
+      return { ok: true, dry_run: body.dry_run, changed: plans.filter(p => !p.skip).length, skipped: plans.filter(p => p.skip).length, items: plans };
+    });
+  }
+  certificate(license, activation, requestNonce) {
+    const now = this.clock();
+    const status = license.disabled || activation.unbound ? 'revoked'
+      : license.expires_at !== null && license.expires_at <= now ? 'expired' : 'active';
+    const claims = {
+      iss: 'niuniu-license', aud: 'niuniu-desktop', sub: license.id,
+      iat: now, exp: status === 'active' ? Math.min(now + OFFLINE_SECONDS, license.expires_at ?? Infinity) : now + OFFLINE_SECONDS,
+      refresh_after: now + REFRESH_SECONDS, expires_at: license.expires_at,
+      device_id: activation.device_id, activation_id: activation.id,
+      label: license.label, status, nonce: requestNonce,
+    };
+    const b64 = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const payload = b64({ alg: 'EdDSA', typ: 'JWT' }) + '.' + b64(claims);
+    return { certificate: payload + '.' + sign(null, Buffer.from(payload), this.privateKey).toString('base64url') };
+  }
+  activate(body) {
+    const requestNonce = nonce(body.nonce);
+    const device = text(body.device_id, 64);
+    if (!/^[a-f0-9]{64}$/.test(device)) throw new LicenseError('invalid_device');
+    const name = text(body.device_name, 80);
+    const code = norm(body.code);
+    if (code.length > 100) throw new LicenseError('invalid_code');
+    return this.transaction(() => {
+      let license = this.db.prepare('SELECT * FROM licenses WHERE code_hash=?').get(hash(code));
+      if (!license || license.disabled) throw new LicenseError('invalid_or_disabled_code', 403);
+      if (license.expires_at !== null && license.expires_at <= this.clock()) throw new LicenseError('expired', 403);
+      let activation = this.db.prepare('SELECT * FROM activations WHERE license_id=? AND device_id=? AND unbound=0').get(license.id, device);
+      if (!activation) {
+        const { total } = this.db.prepare('SELECT count(*) AS total FROM activations WHERE license_id=? AND unbound=0').get(license.id);
+        if (total >= license.max_devices) throw new LicenseError('device_limit', 409);
+      }
+      const token = randomBytes(32).toString('base64url');
+      const now = this.clock();
+      if (license.activated_at === null) {
+        this.db.prepare('UPDATE licenses SET activated_at=?,expires_at=? WHERE id=?').run(now, license.days === null ? null : now + license.days * 86400, license.id);
+        license = this.get(license.id);
+      }
+      if (activation) this.db.prepare('UPDATE activations SET token_hash=?,device_name=?,last_seen=? WHERE id=?').run(hash(token), name, now, activation.id);
+      else {
+        activation = { id: randomUUID(), device_id: device, unbound: 0 };
+        this.db.prepare('INSERT INTO activations(id,license_id,device_id,device_name,token_hash,confirmed,created_at,last_seen) VALUES(?,?,?,?,?,?,?,?)')
+          .run(activation.id, license.id, device, name, hash(token), 1, now, now);
+      }
+      if (activation && this.db.prepare('SELECT confirmed FROM activations WHERE id=?').get(activation.id)?.confirmed === 0) {
+        this.db.prepare('UPDATE activations SET confirmed=1 WHERE id=?').run(activation.id);
+      }
+      this.db.prepare('UPDATE licenses SET revision=revision+1 WHERE id=?').run(license.id);
+      this.audit('activate', license.id);
+      return { ...this.certificate(license, activation, requestNonce), activation_token: token };
+    });
+  }
+  refresh(body) {
+    const requestNonce = nonce(body.nonce);
+    if (typeof body.activation_id !== 'string' || typeof body.activation_token !== 'string' || body.activation_token.length > 200) throw new LicenseError('invalid_activation', 403);
+    const activation = this.db.prepare('SELECT * FROM activations WHERE id=?').get(body.activation_id);
+    if (!activation || !constantEquals(hash(body.activation_token), activation.token_hash) || body.device_id !== activation.device_id) throw new LicenseError('invalid_activation', 403);
+    this.db.prepare('UPDATE activations SET last_seen=? WHERE id=?').run(this.clock(), activation.id);
+    return this.certificate(this.get(activation.license_id), activation, requestNonce);
+  }
+  close() { this.db.close(); }
+}

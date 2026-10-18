@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "niuniu",
+  "version": "1.7.19",
+  "description": "Translation, customer profiles, tags, AI, chat export, and local/Docker text-to-speech for WhatsApp Web.",
+  "permissions": [
+    "storage",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "host_permissions": [
+    "https://translate.googleapis.com/*",
+    "https://translation.googleapis.com/*",
+    "https://open.bigmodel.cn/*",
+    "https://api.groq.com/*",
+    "https://api.openai.com/*",
+    "https://generativelanguage.googleapis.com/*",
+    "https://texttospeech.googleapis.com/*",
+    "https://speech.platform.bing.com/*",
+    "*://api.msedgeservices.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://web.whatsapp.com/*"
+      ],
+      "js": [
+        "page-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://web.whatsapp.com/*"
+      ],
+      "js": [
+        "floating-tools.js",
+        "chat-export.js",
+        "chat-export-floating.js",
+        "lame.min.js",
+        "audio-codec.js",
+        "voice-manager.js",
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "css": [
+        "chat-export-floating.css"
+      ]
+    }
+  ]
+}

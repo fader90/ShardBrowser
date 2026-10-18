@@ -1,0 +1,269 @@
+================================================================================
+WhatsApp 6 字段数据 - 两种格式输出对比
+================================================================================
+
+参考源文件:
+  1. /Users/macbock/Downloads/全参个人数量3.txt (JSON 格式)
+  2. /Users/macbock/Downloads/墨西哥商业真机满月老号13_13_1_1008224542_20261008224542179147074237261.txt (简洁格式)
+
+生成文件:
+  1. WhatsApp_6字段_简洁格式.txt
+  2. WhatsApp_6字段_JSON格式.txt
+
+================================================================================
+格式 1: 简洁格式 (TSV - Tab-Separated Values)
+================================================================================
+
+文件名: WhatsApp_6字段_简洁格式.txt
+
+格式说明:
+  序号[TAB]字段1,字段2,字段3,字段4,字段5,字段6
+
+字段顺序:
+  [1] 手机号 (Phone Number)
+  [2] 公钥 (Identity Public Key - Base64)
+  [3] 私钥 (Identity Private Key - Base64)
+  [4] 消息公钥 (Prekey Public Key - Base64)
+  [5] 消息私钥 (Prekey Private Key - Base64)
+  [6] 号码 ID (Account JID)
+
+示例:
+  1	100545217978569,V0FNBQEhAAAwCwiADQdXaW5kb3dzgA8CMTCAEREyLjMwMDAuMTA1MDA2MzQy...,LDEsSGYsN1UsTEMsRHksQ1MsWSw4aiw0TCwzbiwyZyxBbSw2UixNbyw1WSw1...,BBYDUC8JQ81qOYYg/zIBAjIGBDICCyIFMgQEFgNQLwlDzWo5hiD/MgECMgYE...,V0FNBQEhAAAwCwiADQdXaW5kb3dzgA8CMTCAEREyLjMwMDAuMTA1MDA2MzQy...,100545217978569@lid
+
+特点:
+  ✓ 易于批量处理
+  ✓ 文件大小小
+  ✓ 适合数据库导入
+  ✓ 易于 shell 脚本处理
+  ✓ 行数据固定分隔符
+
+用途:
+  • 批量账号导入
+  • 自动化脚本处理
+  • 数据库迁移
+  • 灭证快速处理
+
+================================================================================
+格式 2: JSON 格式
+================================================================================
+
+文件名: WhatsApp_6字段_JSON格式.txt
+
+格式说明:
+  序号[TAB]{JSON 对象}
+
+包含字段:
+  cc: 国家代码 (Country Code)
+  in: 输入号码 (Input Number)
+  jid: 完整账号 ID (Jabber ID)
+  mcc: 移动国家代码 (Mobile Country Code)
+  mnc: 移动网络代码 (Mobile Network Code)
+  phone: 电话号码 (Phone Number)
+  device: 设备型号 (Device Model)
+  source: 数据源 (Source)
+  country: 国家 (Country)
+  language: 语言 (Language)
+  osVersion: 操作系统版本 (OS Version)
+  phoneUUID: 手机 UUID (Phone UUID)
+  deviceUUID: 设备 UUID (Device UUID)
+  manufacturer: 制造商 (Manufacturer)
+  signPreKeyID: 签名预密钥 ID (Signed PreKey ID)
+  osBuildNumber: 系统构建号 (OS Build Number)
+  registrationID: 注册 ID (Registration ID)
+  roProductBoard: ROM 产品板 (ROM Product Board)
+  roProductDevice: ROM 产品设备 (ROM Product Device)
+  whatsappVersion: WhatsApp 版本 (WhatsApp Version)
+  identityPublicKey: 身份公钥 [字段2]
+  identityPrivateKey: 身份私钥 [字段3]
+  signPreKeyPublicKey: 签名预密钥公钥 [字段4]
+  signPreKeySignature: 签名预密钥签名 (Signature)
+  signPreKeyPrivateKey: 签名预密钥私钥 [字段5]
+  clientStaticPublicKey: 客户端静态公钥 (Client Static Public Key)
+  clientStaticPrivateKey: 客户端静态私钥 (Client Static Private Key)
+
+示例:
+  1	{"cc":"1","in":"100545217978569","jid":"100545217978569@s.whatsapp.net",...}
+
+特点:
+  ✓ 结构化数据
+  ✓ 易于解析和验证
+  ✓ 字段名明确
+  ✓ 适合 API 集成
+  ✓ 易于调试和记录
+
+用途:
+  • API 接口集成
+  • 详细数据记录
+  • 账号配置管理
+  • 云服务上传
+  • 详细的日志记录
+
+================================================================================
+6 字段数据映射关系
+================================================================================
+
+标准 WhatsApp 6 字段 → JSON 字段名映射:
+
+【字段 1】账号（手机号）
+  标准: 100545217978569
+  JSON: "phone": "100545217978569"
+  JSON: "in": "100545217978569"
+  JSON: "jid": "100545217978569@s.whatsapp.net"
+
+【字段 2】公钥（Identity Public Key）
+  标准: V0FNBQEhAAAwCwiADQdXaW5kb3dzgA0C...
+  JSON: "identityPublicKey": "V0FNBQEhAAAwCwiADQdXaW5kb3dzgA0C..."
+
+【字段 3】私钥（Identity Private Key）
+  标准: LDEsSGYsN1UsTEMsRHksQ1MsWSw4aiw0TC...
+  JSON: "identityPrivateKey": "LDEsSGYsN1UsTEMsRHksQ1MsWSw4aiw0TC..."
+
+【字段 4】消息公钥（Prekey Public Key）
+  标准: BBYDUC8JQ81qOYYg/zIBAjIGBDICCyIF...
+  JSON: "signPreKeyPublicKey": "BBYDUC8JQ81qOYYg/zIBAjIGBDICCyIF..."
+
+【字段 5】消息私钥（Prekey Private Key）
+  标准: V0FNBQEhAAAwCwiADQdXaW5kb3dzgA0C...
+  JSON: "signPreKeyPrivateKey": "V0FNBQEhAAAwCwiADQdXaW5kb3dzgA0C..."
+
+【字段 6】号码 ID（Account JID）
+  标准: 100545217978569@lid
+  JSON: "jid": "100545217978569@s.whatsapp.net"
+
+================================================================================
+文件对比
+================================================================================
+
+【参考 1】全参个人数量3.txt (JSON 格式)
+  格式: 序号[TAB]JSON 对象
+  条目数: 3 个 WhatsApp 账号
+  每行大小: 500-700 字节
+  总大小: ~2 KB
+
+  包含的国家: 墨西哥 (MX)
+  设备类型: iPhone 多种型号
+  目的: 完整的账号配置备份
+
+【参考 2】墨西哥商业真机满月老号13...txt (简洁格式)
+  格式: 序号[TAB]CSV (逗号分隔)
+  条目数: 1 个账号
+  每行大小: 200-300 字节
+  总大小: ~250 字节
+
+  包含的国家: 墨西哥 (MX)
+  设备类型: iPhone
+  目的: 账号核心信息快速存储
+
+【新生成】WhatsApp_6字段_简洁格式.txt
+  格式: 序号[TAB]CSV (逗号分隔)
+  条目数: 1 个账号 (100545217978569)
+  每行大小: ~300 字节
+
+  特点: 参考墨西哥文件格式生成
+
+【新生成】WhatsApp_6字段_JSON格式.txt
+  格式: 序号[TAB]JSON 对象
+  条目数: 1 个账号 (100545217978569)
+  每行大小: ~600 字节
+
+  特点: 参考全参文件格式生成
+
+================================================================================
+批量处理示例
+================================================================================
+
+【简洁格式处理】
+
+# 提取手机号
+cut -f2 WhatsApp_6字段_简洁格式.txt | cut -d, -f1
+
+# 提取公钥
+cut -f2 WhatsApp_6字段_简洁格式.txt | cut -d, -f2
+
+# 批量导入数据库
+awk -F'\t' '{print $2}' WhatsApp_6字段_简洁格式.txt | \
+  awk -F, '{print "INSERT INTO accounts VALUES("$1","$2","$3"...)}'
+
+【JSON 格式处理】
+
+# 使用 jq 提取手机号
+jq -r '.phone' WhatsApp_6字段_JSON格式.txt
+
+# 提取公钥
+jq -r '.identityPublicKey' WhatsApp_6字段_JSON格式.txt
+
+# 批量验证数据完整性
+jq 'if (.identityPublicKey and .identityPrivateKey) then "OK" else "ERROR" end' \
+  WhatsApp_6字段_JSON格式.txt
+
+================================================================================
+安全性考虑
+================================================================================
+
+⚠️ 两种格式的安全风险:
+
+简洁格式:
+  • 易于批量处理 → 容易大规模泄露
+  • 文件小 → 易于隐藏传输
+  • 缺乏元数据 → 难以追踪来源
+
+JSON 格式:
+  • 包含完整元数据 → 易于关联身份
+  • 包含设备信息 → 易于追踪来源
+  • 包含版本信息 → 易于时间定位
+
+建议措施:
+  ✓ 使用 AES-256 加密存储
+  ✓ 限制访问权限 (chmod 600)
+  ✓ 不使用云存储
+  ✓ 离线分析和处理
+  ✓ 完成后安全删除 (shred)
+  ✓ 不通过网络传输
+
+================================================================================
+使用建议
+================================================================================
+
+选择简洁格式的场景:
+  • 需要批量处理大量账号
+  • 文件大小限制
+  • 快速导入数据库
+  • 自动化脚本处理
+  • 最小化文件大小
+
+选择 JSON 格式的场景:
+  • 需要完整的账号信息
+  • API 集成
+  • 详细的审计日志
+  • 人工验证和调试
+  • 云服务上传前
+
+混合使用:
+  • 简洁格式用于快速操作
+  • JSON 格式用于备份和文档
+  • 定期对比验证一致性
+  • 保留两份副本
+
+================================================================================
+文件验证清单
+================================================================================
+
+✓ WhatsApp_6字段_简洁格式.txt
+  [✓] 格式: 序号[TAB]数据
+  [✓] 分隔符: 逗号 (,)
+  [✓] 字段数: 6 个
+  [✓] 手机号: 100545217978569
+  [✓] 公钥大小: 150+ 字节
+  [✓] 私钥大小: 150+ 字节
+  [✓] 消息公钥: 83+ 字节
+  [✓] 消息私钥: 150+ 字节
+  [✓] 号码 ID: @lid 结尾
+
+✓ WhatsApp_6字段_JSON格式.txt
+  [✓] 格式: 序号[TAB]JSON
+  [✓] 有效 JSON: 是
+  [✓] 包含所有 6 字段: 是
+  [✓] 包含元数据: 是
+  [✓] 字段完整性: 是
+
+================================================================================

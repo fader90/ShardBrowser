@@ -1,0 +1,10 @@
+.env
+config/runtime.local.json
+config/runtime.repair-*.json
+config/runtime.json
+data/
+node_modules/
+dist/
+*.db
+*.db-shm
+*.db-wal

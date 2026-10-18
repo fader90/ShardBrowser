@@ -1,0 +1,64 @@
+body.auth-locked .sidebar,
+body.auth-locked .topbar,
+body.auth-locked .page-footer,
+body.auth-locked .page-heading,
+body.auth-locked #message {
+  display: none;
+}
+
+body.auth-locked #login-error:empty {
+  display: none;
+}
+
+body.auth-locked .shell {
+  display: block;
+  min-height: 100vh;
+}
+
+body.auth-locked .content {
+  min-height: 100vh;
+}
+
+body.auth-locked main {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 32px;
+}
+
+body.auth-locked .login-panel {
+  width: min(500px, 100%);
+  margin: 0;
+}
+
+.captcha-question {
+  display: inline-block;
+  margin-inline-start: 6px;
+  color: var(--green);
+  font: 600 14px/1.4 ui-monospace, monospace;
+}
+
+#captcha-refresh {
+  align-self: flex-start;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+@media (max-width: 760px) {
+  body.auth-locked main {
+    padding: 20px 16px;
+  }
+}
+
+.device-state {
+  color: var(--muted);
+  background: #f2f5f2;
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 10px;
+}
+
+.device-state + button {
+  margin-inline-start: auto;
+}

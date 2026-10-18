@@ -1,0 +1,32 @@
+# Local metadata and generated analysis state
+.gitnexus/
+.codegraph/
+.serena/
+.claude/
+.DS_Store
+
+# Credentials and local runtime data
+ws1-cookies.json
+**/.env
+**/.env.*
+!**/.env.example
+local-deploy/backups/
+
+# Dependency and build output
+**/node_modules/
+**/dist/
+**/target/
+**/.cache/
+**/__pycache__/
+*.py[cod]
+
+# Generated releases and workspace archives
+artifacts/
+.artifacts-archive/
+**/*.dmg
+**/*.exe
+**/*.zip
+**/*.tar
+**/*.sqlite
+**/*.sqlite-*
+reverse-worklog/*.zip

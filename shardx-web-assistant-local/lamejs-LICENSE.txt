@@ -1,0 +1,4 @@
+MP3 encoding uses lamejs 1.2.1 (https://github.com/zhuker/lamejs).
+
+The bundled encoder is distributed under the LGPL. LAME attribution:
+https://lame.sourceforge.net/

@@ -1,0 +1,214 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const crypto=require('node:crypto');
+const {JSDOM}=require('jsdom');
+const root=path.resolve(__dirname,'..');
+const read=name=>fs.readFileSync(path.join(root,name),'utf8');
+const plain=value=>JSON.parse(JSON.stringify(value));
+function worker(script,values={},request=async()=>({ok:true,json:async()=>({ok:true})})) {
+  const writes=[];let failWrite=false;
+  const runtime={onMessage:{addListener(listener){this.listener=listener;}},lastError:null};
+  const storage={
+    get(key,callback){const result=typeof key==='string'?{[key]:values[key]}:{...key,...values};callback?.(plain(result));return Promise.resolve(result);},
+    set(change,callback){
+      if(failWrite){runtime.lastError={message:'模拟写入失败'};callback?.();runtime.lastError=null;return Promise.resolve();}
+      Object.assign(values,plain(change));writes.push(plain(change));callback?.();return Promise.resolve();
+    },
+  };
+  const context=vm.createContext({chrome:{runtime,storage:{local:storage}},URL,URLSearchParams,TextEncoder,crypto:crypto.webcrypto,AbortSignal,AbortController,Blob,setTimeout,clearTimeout,fetch:request});
+  vm.runInContext(read(script),context);
+  return {context,values,writes,failWrite:value=>{failWrite=value;}};
+}
+
+test('默认开启远程存储选项并预填 Docker 连接；保留用户显式关闭',async()=>{
+  let calls=0;const w=worker('sync-background.js',{},async()=>{calls++;throw Error('不应访问网络');});
+  assert.deepEqual(plain(await w.context.syncConnection()),{enabled:true,url:'https://browser.88honpay.com',token:'944dac6d-e9b5-40c0-bb21-2b3bb9975b28'});
+  assert.deepEqual(plain(await w.context.syncHandle({type:'shardx-sync-status'})),{enabled:true,url:'https://browser.88honpay.com',configured:true});
+  w.values['shardx.sync.connection.v1']={enabled:false,url:'https://browser.88honpay.com',token:'944dac6d-e9b5-40c0-bb21-2b3bb9975b28'};
+  assert.deepEqual(plain(await w.context.syncHandle({type:'shardx-sync-run',accountId:'10001@c.us'})),{enabled:false});
+  assert.equal(calls,0);
+  assert.deepEqual(plain(await w.context.syncAiConfig({requestMode:'direct',model:'test'})),{requestMode:'direct',model:'test'});
+  w.values['shardx.sync.connection.v1']={enabled:false,url:'https://example.test',token:'test-only-token-1234567890'};
+  assert.equal((await w.context.syncConnection()).enabled,false);
+  assert.deepEqual(plain(await w.context.syncHandle({type:'shardx-sync-run'})),{enabled:false});
+});
+
+test('本地与共享缓存默认开启，all通过后台归一化，0和显式关闭仍保留',()=>{
+  const {context}=worker('background.js');
+  let config=context.normalizeAiConfig({});
+  assert.equal(config.contextMessageCount,'all');assert.equal(config.cacheEnabled,true);assert.equal(config.remoteCacheEnabled,true);assert.equal(config.requestMode,'docker');
+  assert.equal(config.remoteCacheUrl,'https://browser.88honpay.com');assert.equal(config.remoteCacheToken,'944dac6d-e9b5-40c0-bb21-2b3bb9975b28');
+  config=context.normalizeAiConfig({contextMessageCount:'all',cacheEnabled:false,remoteCacheEnabled:false});
+  assert.equal(config.contextMessageCount,'all');assert.equal(config.cacheEnabled,false);assert.equal(config.remoteCacheEnabled,false);
+  assert.equal(context.normalizeAiConfig({contextMessageCount:0}).contextMessageCount,0);
+  assert.equal(context.normalizeAiConfig({contextMessageCount:30}).contextMessageCount,30);
+});
+
+test('客户同步令牌留空保留同源已存值，不发送到其他服务且状态不返回令牌',async()=>{
+  const connection={enabled:true,url:'https://example.test',token:'SAMPLE-existing-token-1234567890'};
+  const requests=[];
+  const w=worker('sync-background.js',{'shardx.sync.connection.v1':connection},async(url,options)=>{
+    requests.push({url,token:options.headers.Authorization});return {ok:true,json:async()=>({ok:true})};
+  });
+  const status=await w.context.syncHandle({type:'shardx-sync-status'});
+  assert.equal(status.configured,true);assert.equal('token' in status,false);
+  await w.context.syncHandle({type:'shardx-sync-connect',enabled:true,url:connection.url,token:'',permissionGranted:true});
+  assert.equal(requests[0].token,'Bearer '+connection.token);
+  assert.equal(w.values['shardx.sync.connection.v1'].token,connection.token);
+  await assert.rejects(w.context.syncHandle({type:'shardx-sync-connect',enabled:true,url:'https://other.example',token:'',permissionGranted:true}),/至少24/);
+  assert.equal(requests.length,1);
+  w.values['shardx.sync.connection.v1']={enabled:true,url:'https://other.example',token:''};
+  assert.equal((await w.context.syncConnection()).token,'');
+});
+
+test('后台迁移旧空字段与默认本地占位；保留自定义连接和迁移后主动直连',()=>{
+  const {context}=worker('background.js');
+  for(const address of ['', '   ', 'http://127.0.0.1:8787']) {
+    const config=context.migrateAiDockerDefaults({requestMode:'direct',remoteCacheUrl:address,remoteCacheToken:'  '});
+    assert.equal(config.requestMode,'docker');
+    assert.equal(config.remoteCacheUrl,'https://browser.88honpay.com');
+    assert.equal(config.remoteCacheToken,context.normalizeAiConfig({}).remoteCacheToken);
+    assert.equal(config.dockerDefaultsVersion,1);
+    assert.deepEqual(plain(context.migrateAiDockerDefaults(config)),plain(config));
+  }
+  const custom={requestMode:'direct',remoteCacheUrl:'https://custom.example',remoteCacheToken:'SAMPLE-token'};
+  const migrated=context.migrateAiDockerDefaults(custom);
+  for(const field of Object.keys(custom))assert.equal(migrated[field],custom[field]);
+  assert.equal(context.migrateAiDockerDefaults({...migrated,requestMode:'direct'}).requestMode,'direct');
+  assert.equal(context.migrateAiDockerDefaults({requestMode:'direct',apiKey:'SAMPLE-existing-key'}).requestMode,'direct');
+  assert.equal(context.migrateAiDockerDefaults({remoteCacheUrl:'https://custom.example'}).remoteCacheToken,'','默认令牌不能发送到自定义域名');
+});
+
+test('本地迁移标记与访问令牌不进入 Docker 业务配置',()=>{
+  const c=contentFunctions(['publicAiSettings'],{aiConfig:{model:'SAMPLE',remoteCacheUrl:'https://browser.88honpay.com',remoteCacheToken:'SAMPLE-token',dockerDefaultsVersion:1}});
+  assert.deepEqual(plain(c.publicAiSettings()),{model:'SAMPLE'});
+});
+
+test('后台读取 AI 配置自动迁移落盘，重启读取不重复覆盖',async()=>{
+  const w=worker('background.js',{aiConfig:{requestMode:'direct',remoteCacheUrl:'',remoteCacheToken:'',model:'SAMPLE-custom-model'},'shardx.webAssistant.aiCacheReset.v1':{completed:true}});
+  const load=instance=>new Promise(resolve=>instance.context.chrome.runtime.onMessage.listener({type:'shardx-get-ai-config'},{url:'https://web.whatsapp.com/'},resolve));
+  let response=await load(w);
+  assert.equal(response.ok,true);assert.equal(response.config.requestMode,'docker');
+  assert.equal(response.config.remoteCacheUrl,'https://browser.88honpay.com');
+  assert.ok(response.config.remoteCacheToken);assert.equal(response.config.model,'SAMPLE-custom-model');
+  assert.equal(w.values.aiConfig.dockerDefaultsVersion,1);
+  w.values.aiConfig.requestMode='direct';
+  const restart=worker('background.js',w.values);
+  response=await load(restart);
+  assert.equal(response.config.requestMode,'direct');assert.equal(restart.writes.length,0);
+});
+
+test('升级本地AI缓存只清一次，重启不删新缓存，永久译文/客户/备份队列不受影响',async()=>{
+  const cache='shardx.webAssistant.aiCache.v1',marker='shardx.webAssistant.aiCacheReset.v1';
+  const values={[cache]:{old:{createdAt:Date.now(),value:'旧请求结果'}},'shardx.webAssistant.aiResults.v1':{native:'已保存结果'},'shardx.webAssistant.contactProfiles':{customer:'客户资料'},'shardx.webAssistant.translationCache.v2':{text:'已存译文'},'backup-state':{pending:['queued']}};
+  const before=plain(values),w=worker('background.js',values);
+  await Promise.all([w.context.resetLocalAiCacheOnce(),w.context.resetLocalAiCacheOnce(),w.context.resetLocalAiCacheOnce()]);
+  assert.deepEqual(values[cache],{});assert.deepEqual(values[marker],{completed:true});assert.equal(w.writes.length,1);
+  for(const key of Object.keys(before).filter(key=>key!==cache))assert.deepEqual(values[key],before[key]);
+  await w.context.setAiLocalCache('fresh','新生成结果');
+  const restarted=worker('background.js',values);await restarted.context.resetLocalAiCacheOnce();
+  assert.equal(values[cache].fresh.value,'新生成结果');assert.equal(restarted.writes.length,0);
+});
+
+test('本地清理落盘失败不记录成功，下次自动重试',async()=>{
+  const cache='shardx.webAssistant.aiCache.v1',marker='shardx.webAssistant.aiCacheReset.v1';
+  const w=worker('background.js',{[cache]:{old:'旧缓存'}});w.failWrite(true);
+  await assert.rejects(w.context.resetLocalAiCacheOnce(),/模拟写入失败/);assert.equal(w.values[marker],undefined);assert.equal(w.values[cache].old,'旧缓存');
+  w.failWrite(false);await w.context.resetLocalAiCacheOnce();assert.deepEqual(w.values[cache],{});assert.equal(w.values[marker].completed,true);
+});
+
+test('共享AI缓存按账号清理一次，去除并发重复；重启和不同账号均正确处理',async()=>{
+  const requests=[],values={};
+  const request=async(url,options)=>{requests.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>({ok:true,deleted:3})};};
+  const connection={enabled:true,url:'https://example.test',token:'test-only-token-1234567890'};
+  const w=worker('sync-background.js',values,request);
+  const reset=()=>w.context.syncResetSharedAiCacheOnce(connection,'10001@c.us','state:10001');
+  const results=await Promise.all([reset(),reset(),reset()]);assert.ok(results.every(r=>!r.pending));
+  assert.equal(requests.length,1);assert.deepEqual(requests[0],{url:'https://example.test/v1/cache/clear',body:{namespace:'account-10001-c-us'}});
+  const restarted=worker('sync-background.js',values,request);await restarted.context.syncResetSharedAiCacheOnce(connection,'10001@c.us','state:10001');assert.equal(requests.length,1);
+  await restarted.context.syncResetSharedAiCacheOnce(connection,'10002@c.us','state:10002');assert.equal(requests.length,2);assert.equal(requests[1].body.namespace,'account-10002-c-us');
+  const bad=await restarted.context.syncResetSharedAiCacheOnce(connection,'bad-account','state:bad');assert.equal(bad.pending,true);assert.equal(requests.length,2);
+});
+
+test('共享清理失败不标成功；清理完成前跳过共享缓存读取，下次重试成功才开启',async()=>{
+  let fail=true,clears=0;
+  const values={'shardx.sync.connection.v1':{enabled:true,url:'https://example.test',token:'test-only-token-1234567890'}};
+  const w=worker('sync-background.js',values,async(url)=>{
+    if(url.endsWith('/v1/config'))return {ok:true,json:async()=>({ok:true,version:'test',config:{ai:{contextMessageCount:'all',remoteCacheEnabled:true}}})};
+    assert.ok(url.endsWith('/v1/cache/clear'));clears++;if(fail)throw Error('模拟离线');return {ok:true,json:async()=>({ok:true,deleted:2})};
+  });
+  const first=await w.context.syncAiConfig({accountId:'10001@c.us'});assert.equal(first.remoteCacheEnabled,false);assert.equal(Object.keys(values).filter(k=>k.endsWith(':ai-cache-reset.v1')).length,0);
+  fail=false;const second=await w.context.syncAiConfig({accountId:'10001@c.us'});assert.equal(second.remoteCacheEnabled,true);assert.equal(second.contextMessageCount,'all');assert.equal(clears,2);
+  await w.context.syncAiConfig({accountId:'10001@c.us'});assert.equal(clears,2);
+});
+
+function contentFunctions(names,vars={}) {
+  const source=read('content.js'),context=vm.createContext(vars);
+  for(const name of names){const start=source.indexOf(`  function ${name}(`);assert.ok(start>=0,name);vm.runInContext(source.slice(start,source.indexOf('\n  }',start)+4),context);}
+  return context;
+}
+test('全部上下文包含100条之前的历史，不加入当前/未来消息或其他会话',()=>{
+  const nodes=Array.from({length:155},(_,i)=>({text:'消息_'+i,outgoing:i%2===0}));
+  const vars={aiConfig:{contextMessageCount:'all'},current:nodes,findMessageNodes(){return this.current;},isOutgoingMessage:n=>n.outgoing,messageText:n=>n.text};
+  const c=contentFunctions(['normalizeContextMessageCount','aiContextForMessage'],vars);
+  // Avoid relying on how the VM binds a free function's `this`.
+  vm.runInContext('findMessageNodes=()=>current',c);
+  const result=c.aiContextForMessage(nodes[150],'本次输入');
+  assert.ok(result.includes('消息_0\n'));assert.ok(result.includes('消息_149\n'));assert.ok(!result.includes('消息_150'));assert.ok(!result.includes('消息_154'));assert.match(result,/当前消息：本次输入/);
+  c.aiConfig.contextMessageCount=0;assert.ok(!c.aiContextForMessage(nodes[150],'本次输入').includes('消息_0'));
+  c.aiConfig.contextMessageCount=10;const limited=c.aiContextForMessage(nodes[150],'本次输入');assert.ok(limited.includes('消息_140'));assert.ok(!limited.includes('消息_139'));
+  c.current=[{text:'另一个会话',outgoing:false}];c.aiConfig.contextMessageCount='all';const other=c.aiContextForMessage(null,'新输入');assert.ok(other.includes('另一个会话'));assert.ok(!other.includes('消息_0'));
+});
+
+test('默认提示词与服务端模板一致；回复模板使用插件能解析的三项JSON结构',()=>{
+  const source=read('content.js'),start=source.indexOf('  const DEFAULT_AI_CONFIG = {'),end=source.indexOf('\n  };',start)+5;
+  const c=vm.createContext({DEFAULT_VOICE_SELECTOR:'test-selector',DEFAULT_DOCKER_AI_URL:'https://browser.88honpay.com',DEFAULT_DOCKER_AI_TOKEN:'944dac6d-e9b5-40c0-bb21-2b3bb9975b28'});vm.runInContext(source.slice(start,end)+'\nglobalThis.defaults=DEFAULT_AI_CONFIG',c);
+  const example=JSON.parse(fs.readFileSync(path.join(root,'../liaoyi-ai-assistant-docker/config/runtime.example.json'),'utf8'));
+  for(const key of ['rolePrompt','replyPrompt','contextMessageCount','cacheEnabled','remoteCacheEnabled'])assert.equal(c.defaults[key],example.ai[key]);
+  const reply=c.defaults.replyPrompt.slice(c.defaults.replyPrompt.lastIndexOf('{"suggestions"'));
+  const parser=contentFunctions(['parseReplySuggestions']);const suggestions=parser.parseReplySuggestions(reply);
+  assert.equal(suggestions.length,3);assert.ok(suggestions.every(s=>s.chinese && s.translation && s.direction));
+  assert.ok(!c.defaults.rolePrompt.includes('严格按照以下格式输出'));
+});
+
+test('旧空 AI 配置加载后页面显示默认 Docker 地址与已填令牌，保存刷新后恢复',async()=>{
+  const dom=new JSDOM('<body><div id="main"><header><span data-testid="conversation-info-header-chat-title">SAMPLE</span></header><footer></footer></div><div id="pane-side" data-testid="chat-list"></div></body>',{url:'https://web.whatsapp.com/',runScripts:'outside-only',pretendToBeVisual:true});
+  const w=dom.window,values={aiConfig:{requestMode:'direct',remoteCacheUrl:'',remoteCacheToken:''}},version=JSON.parse(read('manifest.json')).version;
+  const storage={get(keys,cb){const result=typeof keys==='string'?{[keys]:values[keys]}:Array.isArray(keys)?Object.fromEntries(keys.map(k=>[k,values[k]])):{...keys,...values};cb?.(result);return Promise.resolve(result);},set(change,cb){Object.assign(values,change);cb?.();return Promise.resolve();}};
+  w.chrome={runtime:{id:'test-defaults',getURL:p=>p,sendMessage(message,callback){
+    if(message.type==='shardx-set-ai-config')values.aiConfig=message.config;
+    const response=message.type==='shardx-health'?{ok:true,version,scriptVersion:version}:message.type==='shardx-sync-status'?{ok:true,enabled:true,configured:false,url:''}:message.type==='shardx-get-ai-config'?{ok:true,config:values.aiConfig}:{ok:true,config:{requestMode:'local',provider:'edge',voice:'es-MX-JorgeNeural'}};
+    callback?.(response);return Promise.resolve(response);
+  }},storage:{local:storage,sync:storage,onChanged:{addListener(){},removeListener(){}}}};
+  w.ResizeObserver=class {observe(){}disconnect(){}};
+  w.document.querySelector('[data-testid="conversation-info-header-chat-title"]').getBoundingClientRect=()=>({width:100,height:20});
+  try{
+    for(const name of ['floating-tools.js','chat-export.js','chat-export-floating.js','voice-manager.js','content.js'])w.eval(read(name));
+    await new Promise(r=>setTimeout(r,0));await new Promise(r=>setTimeout(r,0));
+    const shadow=w.document.getElementById('shardx-web-assistant').shadowRoot;
+    shadow.querySelector('[data-tab="customer"]').click();
+    assert.equal(shadow.querySelector('[data-sync-enabled]').checked,true);
+    assert.match(shadow.querySelector('[data-sync-url]').value,/browser\.88honpay\.com/);
+    assert.match(shadow.querySelector('[data-sync-status]').textContent,/浏览器|同步|Docker|配置/);
+    shadow.querySelector('[data-tab="session"]').click();
+    const autoBackup=shadow.querySelector('[data-backup-field="autoBackup"]');
+    assert.equal(autoBackup.checked,true);assert.equal(autoBackup.disabled,true);
+    shadow.querySelector('[data-tab="ai"]').click();
+    assert.equal(shadow.querySelector('[data-ai-field="requestMode"]').value,'docker');
+    assert.equal(shadow.querySelector('[data-ai-field="remoteCacheUrl"]').value,'https://browser.88honpay.com');
+    assert.equal(shadow.querySelector('[data-ai-field="remoteCacheToken"]').value,worker('background.js').context.normalizeAiConfig({}).remoteCacheToken);
+    assert.equal(shadow.querySelector('[data-ai-field="contextMessageCount"]').value,'all');
+    assert.equal(shadow.querySelector('[data-ai-field="cacheEnabled"]').checked,true);
+    assert.equal(shadow.querySelector('[data-ai-field="remoteCacheEnabled"]').checked,true);
+    assert.match(shadow.querySelector('[data-ai-field="replyPrompt"]').value,/suggestions/);
+    shadow.querySelector('.save-ai').click();
+    await new Promise(r=>setTimeout(r,0));
+    assert.equal(values.aiConfig.dockerDefaultsVersion,1);
+    shadow.querySelector('[data-tab="customer"]').click();shadow.querySelector('[data-tab="ai"]').click();
+    assert.equal(shadow.querySelector('[data-ai-field="remoteCacheUrl"]').value,values.aiConfig.remoteCacheUrl);
+    assert.equal(shadow.querySelector('[data-ai-field="remoteCacheToken"]').value,values.aiConfig.remoteCacheToken);
+  }finally{w.ShardXChatExporter?.floatingController?.destroy();await new Promise(r=>setTimeout(r,0));w.close();}
+});

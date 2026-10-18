@@ -1,0 +1,31 @@
+services:
+  niuniu-license:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${PUBLISH_ADDRESS:-127.0.0.1}:${LICENSE_PORT:-8790}:8790"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8790
+      DATA_DIR: /data
+      LICENSE_PRIVATE_KEY_PATH: /run/secrets/license_private_key
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?请设置独立的至少32位管理令牌}
+    secrets:
+      - license_private_key
+    volumes:
+      - license-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8790/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+secrets:
+  license_private_key:
+    file: ${LICENSE_PRIVATE_KEY_FILE:?请指定与客户端公钥配套的私钥文件}
+volumes:
+  license-data:

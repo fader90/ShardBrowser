@@ -1,0 +1,6 @@
+data
+.env
+owner
+tests
+*.sqlite*
+*-private.pem
