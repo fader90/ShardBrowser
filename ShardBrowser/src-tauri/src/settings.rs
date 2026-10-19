@@ -21,7 +21,7 @@ pub struct Settings {
     pub screen_resolution_mode: Option<String>,
     /// Offer to fill fields a generated identity fits. Never applies to a
     /// synchronised launch — input is already mirrored there.
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub helper_enabled: bool,
     /// Profile's camera is niuniu's rather than the machine's. On by default:
     /// the host's real camera contradicts the fingerprint and links profiles.
@@ -58,6 +58,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_false() -> bool {
+    false
+}
+
 fn default_theme() -> String {
     "dark".into()
 }
@@ -85,7 +89,7 @@ fn defaults() -> Settings {
         theme: default_theme(),
         geo_checker: Some("ipwho.is".into()),
         screen_resolution_mode: Some("fingerprint".into()),
-        helper_enabled: default_true(),
+        helper_enabled: default_false(),
         camera_enabled: default_true(),
         helper_triggers: Vec::new(),
         minimize_to_tray: default_minimize_to_tray(),
@@ -94,6 +98,20 @@ fn defaults() -> Settings {
         api_enabled: default_api_enabled(),
         api_port: default_api_port(),
         api_secret: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn helper_is_disabled_when_missing_and_preserves_explicit_choice() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!defaults.helper_enabled);
+
+        let enabled: Settings = serde_json::from_str(r#"{"helper_enabled":true}"#).unwrap();
+        assert!(enabled.helper_enabled);
     }
 }
 
