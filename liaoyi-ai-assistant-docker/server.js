@@ -15,7 +15,7 @@ const GOOGLE_CLOUD_TTS_PROVIDER = "google-cloud";
 const OPENAI_RESPONSES_PROVIDER = "openai-responses";
 const OPENAI_CHAT_PROVIDER = "openai-chat";
 const PROVIDERS = new Set([GEMINI_PROVIDER, OPENAI_RESPONSES_PROVIDER, OPENAI_CHAT_PROVIDER]);
-const SERVICE_VERSION = "1.6.20";
+const SERVICE_VERSION = "1.6.22";
 const runtime = createRuntimeConfig(process.env.RUNTIME_CONFIG_PATH || "");
 
 const PORT = normalizeInteger(process.env.PORT, 8787, 1, 65535);
@@ -224,7 +224,7 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
         const reverse=body.direction==='incoming';
         const input={text:reverse?'Hola, ¿cómo estás?':'你好，很高兴认识你。',source:reverse?'es':'zh-CN',target:reverse?'zh-CN':'es'};
         const config=runtime.effective().config,started=Date.now();
-        const text=await translateText(input,config,runtime,settings=>generateText({...normalizeAiRequest(settings),model:settings.model || defaultModelFor(settings.provider,'text')}),(target,options)=>upstreamFetch(target,options),details=>logEvent('translation_provider_failed',details));
+        const text=await translateText(input,config,runtime,settings=>generateText({...normalizeAiRequest(settings),model:settings.model || defaultModelFor(settings.provider,'text')}),upstreamFetch,details=>logEvent(details.outcome==='success'?'translation_provider_succeeded':'translation_provider_failed',details));
         data={text,source:input.source,target:input.target,durationMs:Date.now()-started};
       }
       else if(url.pathname==="/admin/api/accounts")data=await adminReader.query("accounts",[body]);
@@ -270,6 +270,7 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
       return;
     }
     if (request.method === "POST" && ["/v1/sync/pull", "/v1/sync/push", "/v1/config", "/v1/translate"].includes(url.pathname)) {
+      const requestStartedAt=performance.now();
       const body = await readJson(request);
       if (url.pathname === "/v1/sync/pull") {
         sendJson(response, 200, { ok: true, ...permanentStore.pull(body.accountId, body.since || 0) });
@@ -283,8 +284,19 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
         if (url.pathname === "/v1/config") {
           sendJson(response, 200, { ok: true, ...effective, configured: { gemini: Boolean(runtime.secret("GEMINI_API_KEY", GEMINI_API_KEY)), openai: Boolean(runtime.secret("OPENAI_API_KEY", OPENAI_API_KEY)), groq: Boolean(runtime.secret("GROQ_API_KEY")), zhipu: Boolean(runtime.secret("ZHIPU_API_KEY")), googleTranslate: Boolean(runtime.secret("GOOGLE_TRANSLATE_API_KEY", GOOGLE_TRANSLATE_API_KEY)), googleCloudTts: Boolean(runtime.secret("GOOGLE_CLOUD_TTS_API_KEY", GOOGLE_CLOUD_TTS_API_KEY)) } });
         } else {
-          const text = await translateText(body, effective.config, runtime, (settings) => generateText({ ...normalizeAiRequest(settings), model: settings.model || defaultModelFor(settings.provider, "text") }), (target, options) => upstreamFetch(target, options), details=>logEvent('translation_provider_failed',details));
-          sendJson(response, 200, { ok: true, text });
+          const startedAt=performance.now();
+          const requestId=/^tr-[a-z0-9-]{1,64}$/.test(String(body.requestId || ""))?body.requestId:`tr-${crypto.randomUUID()}`;
+          const prepareDurationMs=Math.round(startedAt-requestStartedAt);
+          const details={requestId,source:String(body.source || "auto").slice(0,10),target:String(body.target || "zh-CN").slice(0,10),textLength:String(body.text || "").length};
+          try {
+            const text = await translateText(body, effective.config, runtime, (settings) => generateText({ ...normalizeAiRequest(settings), model: settings.model || defaultModelFor(settings.provider, "text") }), upstreamFetch, info=>logEvent(info.outcome==="success"?"translation_provider_succeeded":"translation_provider_failed",{...info,requestId}));
+            const timing={prepareDurationMs,translationDurationMs:Math.round(performance.now()-startedAt),durationMs:Math.round(performance.now()-requestStartedAt)};
+            logEvent("translation_request_complete",{...details,...timing});
+            sendJson(response, 200, { ok: true, text, requestId, timing });
+          } catch(error) {
+            logEvent("translation_request_failed",{...details,durationMs:Math.round(performance.now()-startedAt),status:Number(error.statusCode)||502});
+            throw error;
+          }
         }
       }
       return;
@@ -700,16 +712,16 @@ async function listTranslationModels(provider) {
   const fallback=provider==="groq"?"https://api.groq.com/openai/v1":"https://open.bigmodel.cn/api/paas/v4";
   const key=runtime.secret(keyName,"");if(!key)throw exposedHttpError(503,`${keyName} 尚未在 Docker 配置中设置`);
   const url=new URL(`${runtime.secret(baseName,fallback).replace(/\/+$/g,"")}/models`);
-  const payload=await fetchJson(url,{headers:{Authorization:`Bearer ${key}`} });
+  const payload=await fetchJson(url,{headers:{Authorization:`Bearer ${key}`} },provider);
   return (payload.data || payload.models || []).map(model=>String(model?.id || model?.name || "").replace(/^models\//,""))
     .filter(Boolean).map(id=>({id,displayName:id,outputTokenLimit:0})).sort(compareModels);
 }
 
-async function fetchJson(url, options = {}) {
+async function fetchJson(url, options = {}, provider = "") {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
   try {
-    const response = await upstreamFetch(url, { ...options, signal: controller.signal });
+    const response = await upstreamFetch(url, { ...options, signal: controller.signal }, provider);
     const raw = await response.text();
     let payload = {};
     if (raw) {
@@ -737,8 +749,10 @@ async function fetchJson(url, options = {}) {
   }
 }
 
-function upstreamFetch(url, options = {}) {
-  return fetchWithSocks5(url, options, runtime.secret("SOCKS5_PROXY", SOCKS5_PROXY));
+function upstreamFetch(url, options = {}, provider = "") {
+  // 智谱按供应商直连，包括自定义基础地址；其他上游继续使用热配置代理。
+  const proxy = provider === "zhipu" ? "" : runtime.secret("SOCKS5_PROXY", SOCKS5_PROXY);
+  return fetchWithSocks5(url, options, proxy);
 }
 
 function normalizeAiRequest(body) {

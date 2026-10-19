@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, createPublicKey, verify, randomBytes } from 'node:crypto';
+import { generateKeyPairSync, createPublicKey, verify, randomBytes, createHash, createDecipheriv } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { createConnection } from 'node:net';
 import { createLicenseServer } from '../server.mjs';
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -25,6 +26,8 @@ async function fixture(t, options = {}) {
   const close = () => new Promise(resolve => server.close(resolve));
   t.after(async () => { await close(); rmSync(dataDir, { recursive: true, force: true }); });
   return {
+    get base() { return base; },
+    get server() { return server; },
     async request(path, body, auth = false, extra = {}) {
       if (body && ['/v1/activate', '/v1/refresh'].includes(path)) body = { nonce: randomBytes(32).toString('hex'), ...body };
       const res = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { ...(auth ? { Authorization: 'Bearer ' + adminToken } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -45,6 +48,59 @@ function claims(reply) {
   assert.equal(JSON.parse(Buffer.from(head, 'base64url')).alg, 'EdDSA');
   return JSON.parse(Buffer.from(body, 'base64url'));
 }
+function networkClaims(reply) {
+  const encrypted = claims(reply).network_config_encrypted.split('.').map(value => Buffer.from(value, 'base64url'));
+  const key = createHash('sha256').update('niuniu-network-config-v1:' + reply.activation_token).digest();
+  const decipher = createDecipheriv('aes-256-gcm', key, encrypted[0]); decipher.setAuthTag(encrypted[1]);
+  return JSON.parse(Buffer.concat([decipher.update(encrypted[2]), decipher.final()]));
+}
+test('global routing and per-license overrides select nodes, disable rotation, and keep Hysteria secrets private', async t => {
+  const f = await fixture(t);
+  const first = await f.create({ label: '网络路由甲客户' });
+  const second = await f.create({ label: '网络路由乙客户' });
+  const config = { enabled: true, rotation_enabled: false, selected_proxy_id: 'https', pre_proxy_id: 'pre', geo_provider: 'ipwho.is', proxies: [
+    { id: 'pre', label: '前置', endpoint: 'socks5h://pre.example:1080', username: 'user', password: 'secret-pre' },
+    { id: 'https', label: 'HTTPS', endpoint: 'https://exit.example:443', username: 'user', password: 'secret-main' },
+    { id: 'hy', label: 'HY2', endpoint: 'hysteria2://hy.example:443?sni=cdn.example&obfs=salamander&obfs-password=secret-obfs', password: 'secret-hy' },
+  ] };
+  const saved = await f.request('/v1/admin/network-config', config, true);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.rotation_enabled, false);
+  assert.equal(saved.body.selected_proxy_id, 'https');
+  assert.equal(saved.body.pre_proxy_id, 'pre');
+  assert.doesNotMatch(JSON.stringify(saved.body), /secret-pre|secret-main|secret-obfs|secret-hy/);
+  const inherited = await f.request('/v1/admin/network-config?license_id=' + first.id, undefined, true);
+  assert.equal(inherited.body.inherit_global, true);
+  assert.equal((await f.request('/v1/admin/network-config', { ...config, scope: 'license', license_id: first.id, enabled: false }, true)).status, 200);
+  let activated = await f.request('/v1/activate', { code: first.code, device_id: device, device_name: 'Override device' });
+  assert.equal(networkClaims(activated.body).enabled, false);
+  activated = await f.request('/v1/activate', { code: second.code, device_id: device, device_name: 'Global device' });
+  const route = networkClaims(activated.body);
+  assert.equal(route.rotation_enabled, false);
+  assert.equal(new URL(route.selected_proxy).hostname, 'exit.example');
+  assert.equal(new URL(route.pre_proxy).hostname, 'pre.example');
+  assert.equal((await f.request('/v1/admin/network-config', { scope: 'license', license_id: first.id, inherit_global: true }, true)).body.inherit_global, true);
+  const search = await f.request('/v1/admin/network-config/licenses?query=' + encodeURIComponent('网络路由甲'), undefined, true);
+  assert.equal(search.body.licenses[0].id, first.id);
+  const invalidSelection = await f.request('/v1/admin/network-config', { ...config, selected_proxy_id: 'pre' }, true);
+  assert.equal(invalidSelection.status, 400, 'same node cannot be primary and pre proxy');
+  const rotating = await f.request('/v1/admin/network-config', { ...config, rotation_enabled: true }, true);
+  assert.equal(rotating.status, 200);
+  activated = await f.request('/v1/activate', { code: first.code, device_id: device, device_name: 'Restored global device' });
+  const rotated = networkClaims(activated.body);
+  assert.equal(rotated.proxies.length, 2, 'pre node is excluded from primary rotation');
+  const hy = new URL(rotated.proxies.find(value => value.startsWith('hysteria2:')));
+  assert.equal(decodeURIComponent(hy.username), 'secret-hy');
+  assert.equal(hy.searchParams.get('obfs-password'), 'secret-obfs');
+  const read = await f.request('/v1/admin/network-config', undefined, true);
+  assert.doesNotMatch(JSON.stringify(read.body), /secret-pre|secret-main|secret-obfs|secret-hy/);
+  const retained = await f.request('/v1/admin/network-config', { ...read.body, proxies: read.body.proxies.map(proxy => ({ ...proxy, username: '', password: '' })) }, true);
+  assert.equal(retained.status, 200, 'blank fields preserve credentials and obfuscation password');
+  const tcpOnlyPre = { ...config, pre_proxy_id: 'https', selected_proxy_id: 'hy' };
+  assert.equal((await f.request('/v1/admin/network-config', tcpOnlyPre, true)).body.error, 'network_chain_requires_udp');
+  await f.restart();
+  assert.equal((await f.request('/v1/admin/network-config', undefined, true)).body.rotation_enabled, true);
+});
 test('authentication, payload validation, origin and secret exposure boundaries', async t => {
   const f = await fixture(t);
   assert.equal((await f.request('/health')).status, 200);
@@ -104,13 +160,22 @@ test('admin route accepts both slash styles and caches static assets briefly', a
   const slashless = await f.request('/admin');
   assert.equal(slashless.status, 200);
   assert.match(slashless.body, /授权管理/);
-  assert.match(slashless.headers.get('cache-control'), /max-age=300/);
+  assert.equal(slashless.headers.get('cache-control'), 'no-cache');
   assert.match(slashless.headers.get('content-security-policy'), /img-src 'self'/);
   const page = await f.request('/admin/');
   assert.equal(page.status, 200);
   assert.equal(page.body, slashless.body);
   assert.match(page.body, /授权管理/);
-  assert.match(page.headers.get('cache-control'), /max-age=300/);
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
+  const versionedScript = page.body.match(/src="(\/admin\/app\.js\?v=[a-f0-9]+)"/)[1];
+  const versioned = await f.request(versionedScript);
+  assert.match(versioned.headers.get('cache-control'), /immutable/);
+  assert.match(versioned.headers.get('content-encoding'), /gzip/);
+  const revalidated = await f.request(versionedScript, undefined, false, { 'If-None-Match':versioned.headers.get('etag') });
+  assert.equal(revalidated.status, 304);
+  const identity = await f.request(versionedScript, undefined, false, { 'Accept-Encoding':'gzip;q=0' });
+  assert.equal(identity.headers.get('content-encoding'), null);
+  assert.equal(identity.body, versioned.body);
   const asset = await f.request('/admin/app.js');
   assert.equal(asset.status, 200);
   assert.match(asset.headers.get('cache-control'), /max-age=300/);
@@ -133,12 +198,14 @@ test('request logs identify refresh triggers without recording credentials or de
     const activated = await f.request('/v1/activate', { code: key.code, device_id: device, device_name: 'Log test' }, false, { 'X-License-Trigger': 'activate' });
     const c = claims(activated.body);
     await f.request('/v1/refresh', { device_id: device, activation_id: c.activation_id, activation_token: activated.body.activation_token }, false, { 'X-License-Trigger': 'periodic' });
+    await f.request('/v1/refresh', { device_id: device, activation_id: c.activation_id, activation_token: activated.body.activation_token }, false, { 'X-License-Trigger': 'launch' });
   } finally {
     console.log = originalLog;
   }
   const output = lines.join('\n');
   assert.match(output, /"path":"\/v1\/activate"/);
   assert.match(output, /"path":"\/v1\/refresh".*"trigger":"periodic"/);
+  assert.match(output, /"path":"\/v1\/refresh".*"trigger":"launch"/);
   assert.doesNotMatch(output, /NN-|test-only-|activation_token|device_id|"code"/);
 });
 test('first activation starts term, binds one device and survives restart', async t => {
@@ -344,4 +411,46 @@ test('rebinding the same device restores its saved client credential', async t =
   assert.equal(restored.status, 200);
   assert.equal(claims(restored.body).status, 'active');
   assert.equal(claims(restored.body).activation_id, firstClaims.activation_id);
+});
+
+ test('proxy credentials preserve significant spaces through persistence and encrypted delivery', async t => {
+  const f=await fixture(t);
+  const password='  significant spaces  ';
+  const settings={enabled:true,rotation:'round_robin',geo_provider:'ipwho.is',proxies:[{id:'spaces',endpoint:'socks5h://proxy.example:1080',username:'proxyuser',password}]};
+  assert.equal((await f.request('/v1/admin/network-config',settings,true)).status,200);
+  await f.restart();
+  const license=await f.create();
+  const activated=(await f.request('/v1/activate',{code:license.code,device_id:device,device_name:'Credential device'})).body;
+  const c=claims(activated);
+  const [iv,tag,encrypted]=c.network_config_encrypted.split('.').map(part=>Buffer.from(part,'base64url'));
+  const key=createHash('sha256').update('niuniu-network-config-v1:'+activated.activation_token).digest();
+  const decipher=createDecipheriv('aes-256-gcm',key,iv);decipher.setAuthTag(tag);
+  const value=JSON.parse(Buffer.concat([decipher.update(encrypted),decipher.final()]).toString());
+  assert.equal(decodeURIComponent(new URL(value.proxies[0]).password),password);
+ });
+ test('summary refreshes after mutations and diagnostic responses carry correlation and timing',async t=>{
+  const f=await fixture(t);
+  assert.equal((await f.request('/v1/admin/summary',undefined,true)).body.all,0);
+  await f.create();
+  const summary=await f.request('/v1/admin/summary',undefined,true);
+  assert.equal(summary.body.all,1);
+  assert.match(summary.headers.get('x-request-id'),/^[a-f0-9]{16}$/);
+  assert.match(summary.headers.get('server-timing'),/^app;dur=/);
+  const root=await f.request('/');assert.equal(root.status,200);assert.match(root.body,/授权管理/);
+  assert.equal((await f.request('/favicon.ico')).headers.get('content-type'),'image/x-icon');
+ });
+
+test('interrupted request uploads are correlated and logged without exposing their body',async t=>{
+  const f=await fixture(t);let resolve, timer;
+  const logged=new Promise((done,reject)=>{resolve=done;timer=setTimeout(()=>reject(new Error('aborted request was not logged')),2000);});
+  const original=console.log;
+  console.log=line=>{const entry=JSON.parse(line);if(entry.event==='request_aborted')resolve(entry);};
+  const socket=createConnection({host:'127.0.0.1',port:new URL(f.base).port});
+  try {
+    await once(socket,'connect');const received=once(f.server,'request');
+    socket.write('POST /v1/admin/network-config HTTP/1.1\r\nHost: '+new URL(f.base).host+'\r\nAuthorization: Bearer '+adminToken+'\r\nContent-Type: application/json\r\nContent-Length: 10000\r\n\r\n{"password":"test-upload-secret"');
+    await received;socket.destroy();
+    const entry=await logged;assert.equal(entry.status,499);assert.match(entry.request_id,/^[a-f0-9]{16}$/);
+    assert.equal(entry.path,'/v1/admin/network-config');assert.doesNotMatch(JSON.stringify(entry),/test-upload-secret/);
+  } finally { clearTimeout(timer);socket.destroy();console.log=original; }
 });

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Button, Input, cn } from "@proxyshard/shardx-ui-kit";
 import { AddIcon, ChevronDownIcon } from "../../../shared/icons";
 import { toast } from "../../../shared/model/toast";
-import { proxyBulkParse, proxySave, type ProxyEntry } from "../../../entities/proxy";
+import { NetworkCheckControl, proxyBulkParse, proxySave, type ProxyEntry } from "../../../entities/proxy";
 import { useProfile } from "../../../entities/profile";
 import { storeBus } from "../../../shared/lib/storeBus";
 import { useT } from "../../../shared/i18n";
@@ -156,19 +156,22 @@ export function ProxySelect({
 
   return (
     <>
-      <button
-        ref={trigger}
-        type="button"
-        onClick={() => (open ? close() : setOpen(true))}
-        className="flex h-9 w-full items-center gap-2 rounded-lg bg-bg-white-0 px-2.5 text-left text-paragraph-sm text-text-strong-950 ring-1 ring-inset ring-stroke-soft-200 transition-colors hover:bg-bg-weak-50"
-      >
-        <span className={cn("min-w-0 flex-1 truncate", !selected && "text-text-soft-400")}>
-          {selected ? label(selected) : directLabel}
-        </span>
-        <ChevronDownIcon
-          className={cn("size-4 shrink-0 text-icon-soft-400 transition-transform", open && "rotate-180")}
-        />
-      </button>
+      <div className="flex flex-col items-start gap-1.5">
+        <button
+          ref={trigger}
+          type="button"
+          onClick={() => (open ? close() : setOpen(true))}
+          className="flex h-9 w-full items-center gap-2 rounded-lg bg-bg-white-0 px-2.5 text-left text-paragraph-sm text-text-strong-950 ring-1 ring-inset ring-stroke-soft-200 transition-colors hover:bg-bg-weak-50"
+        >
+          <span className={cn("min-w-0 flex-1 truncate", !selected && "text-text-soft-400")}>
+            {selected ? label(selected) : directLabel}
+          </span>
+          <ChevronDownIcon
+            className={cn("size-4 shrink-0 text-icon-soft-400 transition-transform", open && "rotate-180")}
+          />
+        </button>
+        <NetworkCheckControl entry={selected} disabled={!!value && !selected} />
+      </div>
       {open && coords && createPortal(
         <>
           <div className="fixed inset-0 z-[999]" onClick={close} />
@@ -217,6 +220,7 @@ function CreatePanel({ onCancel, onCreated }: {
   // anything is saved. Debounced — each attempt is a round trip into Rust.
   useEffect(() => {
     const text = line.trim();
+    setParsed(null);
     if (!text) { setParsed(null); return; }
     let alive = true;
     const t = setTimeout(() => {
@@ -271,6 +275,7 @@ function CreatePanel({ onCancel, onCreated }: {
           </span>
         )}
       </div>
+      <NetworkCheckControl entry={parsed} disabled={!parsed} />
       <div className="flex justify-end gap-2">
         <Button variant="neutral" mode="ghost" size="2xsmall" onClick={onCancel}>
           {t("proxySelect.cancel")}

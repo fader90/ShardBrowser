@@ -80,10 +80,40 @@ test('切换账号不会让 Docker 后台再次请求普通翻译接口', async 
     return { ok: true, json: async () => ({ text: 'Hola, encantado.' }) };
   });
   await instance.context.setTranslationServiceConfig({ requestMode: 'docker', dockerUrl: 'https://cache.example', dockerToken: 'test-token' });
-  const base = { text: 'Hola', source: 'es', target: 'zh-CN', cache: { enabled: true, ttlDays: 15 } };
+  const base = { text: 'Hola', source: 'es', target: 'zh-CN', configVersion: 'runtime-1', cache: { enabled: true, ttlDays: 15 } };
   assert.equal(await instance.context.translateRouted({ ...base, accountId: 'account-a' }), 'Hola, encantado.');
   assert.equal(await instance.context.translateRouted({ ...base, accountId: 'account-b' }), 'Hola, encantado.');
   assert.equal(calls.length, 1);
+  assert.ok(calls[0].url.endsWith('/v1/translate'));
+});
+
+test('独立Docker模式合并配置版本查询，避免每条翻译重复往返',async()=>{
+  const calls=[];
+  const instance=worker({},async(url,options)=>{
+    calls.push({url,body:JSON.parse(options.body)});
+    return {ok:true,json:async()=>url.endsWith('/v1/config')?{ok:true,version:'runtime-3'}:{ok:true,text:'Hola'}};
+  });
+  await instance.context.setTranslationServiceConfig({requestMode:'docker',dockerUrl:'https://cache.example',dockerToken:'test-token'});
+  const base={accountId:'10001@c.us',source:'zh-CN',target:'es',cache:{enabled:false}};
+  assert.equal(await instance.context.translateRouted({...base,text:'第一句'}),'Hola');
+  assert.equal(await instance.context.translateRouted({...base,text:'第二句'}),'Hola');
+  assert.equal(calls.filter(call=>call.url.endsWith('/v1/config')).length,1);
+  assert.equal(calls.filter(call=>call.url.endsWith('/v1/translate')).length,2);
+});
+
+test('Docker普通翻译复用同步到的配置版本，不额外请求/v1/config', async () => {
+  const calls=[];
+  const instance=worker({},async(url,options)=>{
+    calls.push({url,body:JSON.parse(options.body)});
+    return {ok:true,json:async()=>({ok:true,text:'Hola'})};
+  });
+  await instance.context.setTranslationServiceConfig({requestMode:'docker',dockerUrl:'https://cache.example',dockerToken:'test-token'});
+  const base={accountId:'10001@c.us',text:'你好',source:'zh-CN',target:'es',cache:{enabled:true,ttlDays:15}};
+  assert.equal(await instance.context.translateRouted({...base,configVersion:'runtime-1'}),'Hola');
+  assert.equal(await instance.context.translateRouted({...base,configVersion:'runtime-2'}),'Hola');
+  assert.equal(await instance.context.translateRouted({...base,configVersion:'runtime-1'}),'Hola');
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(call=>call.url.endsWith('/v1/translate')));
 });
 
 test('模型或远程配置版本变化会生成新的缓存键', () => {
@@ -95,4 +125,18 @@ test('模型或远程配置版本变化会生成新的缓存键', () => {
   const runtimeChanged = context.stableTranslationCacheKey('es', 'zh-CN', 'Hola');
   assert.notEqual(modelChanged, original);
   assert.notEqual(runtimeChanged, modelChanged);
+});
+
+test('同步模式尚无配置版本时直发翻译，复用连接且不缓存未知版本',async()=>{
+  const calls=[];
+  const instance=worker({},async()=>{throw Error('不应查询配置');});
+  await instance.context.setTranslationServiceConfig({requestMode:'docker'});
+  const connection={enabled:true,url:'https://cache.example',token:'test-token'};
+  instance.context.syncConnection=async()=>connection;
+  instance.context.syncTranslate=async(message,current)=>{
+    assert.equal(current,connection);calls.push(message);return 'Hola';
+  };
+  const base={accountId:'10001@c.us',text:'你好',source:'zh-CN',target:'es',cache:{enabled:true}};
+  await instance.context.translateRouted(base);await instance.context.translateRouted(base);
+  assert.equal(calls.length,2);
 });

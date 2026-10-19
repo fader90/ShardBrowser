@@ -4,7 +4,9 @@ mod api;
 mod automation;
 mod backup;
 mod bookmarks;
+#[cfg(test)]
 mod chain_proxy;
+mod proxy_engine;
 mod brand_browser;
 mod cdp;
 mod cookies;
@@ -1423,6 +1425,13 @@ async fn proxy_geo(
 }
 
 #[tauri::command]
+async fn network_check(entry: Option<proxy::ProxyEntry>) -> Result<proxy::NetworkCheck, String> {
+    proxy::network_check(entry.as_ref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn proxy_full_test(entry: proxy::ProxyEntry) -> Result<proxy::TestSnapshot, String> {
     proxy::full_test(&entry).await.map_err(|e| e.to_string())
 }
@@ -2269,6 +2278,7 @@ pub fn run() {
             proxy_check,
             proxy_check_udp,
             proxy_geo,
+            network_check,
             proxy_full_test,
             proxy_history,
             proxy_last_test,

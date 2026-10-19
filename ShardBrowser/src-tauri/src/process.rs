@@ -169,6 +169,7 @@ impl Tracker {
                 pid: e.pid,
                 cdp: e.cdp.clone(),
                 uptime_ms: e.started_at.elapsed().as_millis() as u64,
+                upstream_proxy: e.proxy_shutdown.is_some(),
             })
             .collect()
     }
@@ -201,4 +202,5 @@ pub struct RunningProfile {
     /// Milliseconds since the engine was spawned; frontend formats as
     /// "1h 23m" / "12m 30s" / "45s".
     pub uptime_ms: u64,
+    pub upstream_proxy: bool,
 }

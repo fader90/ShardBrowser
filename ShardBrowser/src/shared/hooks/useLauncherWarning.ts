@@ -11,6 +11,10 @@ export function useLauncherWarning() {
     let disposed = false;
     let un: (() => void) | undefined;
     listen<string>("launcher-warning", (e) => {
+      if (e.payload === "launcherWarning.cachedNetworkConfig") {
+        toast.info(t("launcherWarning.cachedNetworkConfig"));
+        return;
+      }
       if (e.payload === "launcherWarning.udpProbeUnavailable") {
         toast.info(t("launcherWarning.udpProbeUnavailable"));
       } else {

@@ -241,6 +241,7 @@ pub async fn launch_profile_synced(
     let bin = resolve_binary()?;
     let stored = profile::load_raw(profile_id)?;
     let udd = profile::user_data_dir(profile_id)?;
+    crate::licensing::refresh_for_launch().await?;
 
     // Stored proxy by id, else ephemeral inline (quick profiles, not in store).
     let bound_proxy: Option<proxy::ProxyEntry> = stored
@@ -250,10 +251,10 @@ pub async fn launch_profile_synced(
         .and_then(|pid| proxy::get(pid).ok().flatten())
         .or_else(|| stored.meta.inline_proxy.clone());
 
-    let upstream = crate::licensing::next_upstream_proxy();
+    let upstream = crate::licensing::next_upstream_proxy()?;
     let mut proxy_shutdown = None;
-    let browser_proxy = if let Some(upstream) = upstream.as_deref() {
-        let relay = crate::chain_proxy::ChainProxy::start(upstream.to_string(), bound_proxy.clone()).await?;
+    let browser_proxy = if let Some(upstream) = upstream.clone() {
+        let relay = crate::proxy_engine::ProxyEngine::start(upstream, bound_proxy.clone()).await?;
         let address = relay.address;
         proxy_shutdown = Some(relay.into_shutdown());
         Some(format!("http://{address}"))

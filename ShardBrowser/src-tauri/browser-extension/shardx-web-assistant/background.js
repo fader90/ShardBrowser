@@ -1,7 +1,7 @@
 "use strict";
 if (typeof importScripts === "function") importScripts("sync-client.js", "sync-background.js", "edge-tts-vendor.js", "edge-tts.js");
 
-const BACKGROUND_VERSION = "1.7.24";
+const BACKGROUND_VERSION = "1.7.26";
 const TRANSLATION_CACHE_KEY = "shardx.webAssistant.translationCache.v2";
 const TRANSLATION_SERVICE_CONFIG_KEY = "shardx.webAssistant.translationServiceConfig.v1";
 const TRANSLATION_SERVICE_CONFIG_VERSION = 2;
@@ -18,6 +18,9 @@ const translationInflight = new Map();
 let cacheWriteQueue = Promise.resolve();
 const DEFAULT_GOOGLE_TRANSLATION_SERVICE = "google-free";
 const TRANSLATION_PROVIDERS = ["google", "gemini", "groq", "zhipu"];
+const DOCKER_TRANSLATION_CONFIG_TTL_MS = 5_000;
+const dockerTranslationVersionCache = new Map();
+const dockerTranslationVersionRequests = new Map();
 const DEFAULT_GEMINI_TRANSLATION_MODEL = "gemini-3.1-flash-lite";
 const DEFAULT_GROQ_TRANSLATION_MODEL = "openai/gpt-oss-20b";
 const DEFAULT_TRANSLATION_SERVICE_CONFIG = {
@@ -37,6 +40,22 @@ const DEFAULT_TRANSLATION_SERVICE_CONFIG = {
 };
 let translationServiceConfig = { ...DEFAULT_TRANSLATION_SERVICE_CONFIG };
 let translationServiceConfigLoaded = false;
+
+async function resolveDockerTranslationVersion(key, loadConfig) {
+  const cached=dockerTranslationVersionCache.get(key);
+  if(cached && cached.expiresAt>Date.now())return cached.version;
+  let request=dockerTranslationVersionRequests.get(key);
+  if(!request){
+    request=Promise.resolve().then(loadConfig).then(config=>{
+      const version=String(config?.version || "unknown");
+      dockerTranslationVersionCache.set(key,{version,expiresAt:Date.now()+DOCKER_TRANSLATION_CONFIG_TTL_MS});
+      while(dockerTranslationVersionCache.size>100)dockerTranslationVersionCache.delete(dockerTranslationVersionCache.keys().next().value);
+      return version;
+    }).finally(()=>dockerTranslationVersionRequests.delete(key));
+    dockerTranslationVersionRequests.set(key,request);
+  }
+  return request;
+}
 const AI_FORMATS = new Set(["gemini", "openai-responses", "openai-chat"]);
 const AI_CACHE_BACKOFF_MS = 60_000;
 const DEFAULT_AI_MODEL = "gemini-3.1-flash-lite";
@@ -164,7 +183,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message.type === "shardx-translate") {
     translateRouted(message)
-      .then((result) => sendResponse({ ok: true, result, provider: translationServiceConfig.provider }))
+      .then((result) => sendResponse({ ok: true, result, provider: translationServiceConfig.provider, requestId: message.requestId, server: message.translationTiming }))
       .catch((error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
@@ -372,29 +391,37 @@ async function translateRouted(message) {
   const service = await getTranslationServiceConfig();
   if (service.requestMode !== "docker") return translate(message.text,message.source,message.target,message.cache);
   const connection = typeof syncConnection === "function" ? await syncConnection() : { enabled: false };
-  let remoteVersion = "local-docker";
+  let remoteVersion = String(message.configVersion || "");
   let remoteRequest;
   if (connection.enabled && connection.url && connection.token) {
-    const config = await syncFetch(connection,"/v1/config",{accountId:syncAccount(message.accountId)});
-    remoteVersion = config.version;
-    remoteRequest = () => syncTranslate(message);
+    remoteRequest = () => syncTranslate(message,connection);
   } else {
     if (!service.dockerUrl || !service.dockerToken) throw new Error("Docker 翻译模式需要填写服务地址和访问令牌。");
     validateHttpUrl(service.dockerUrl, "Docker 翻译服务地址");
+    if (!message.configVersion) {
+      remoteVersion=await resolveDockerTranslationVersion(`direct|${service.dockerUrl}|${message.accountId || ""}`,()=>requestJson(`${service.dockerUrl}/v1/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${service.dockerToken}` },
+        body: JSON.stringify({ accountId: message.accountId || "" }),
+        credentials: "omit",
+      }, "Docker 翻译配置"));
+    }
     remoteRequest = async () => {
       const data = await requestJson(`${service.dockerUrl}/v1/translate`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${service.dockerToken}` },
-        body: JSON.stringify({ accountId: message.accountId || "", text: message.text, source: message.source, target: message.target }),
+        body: JSON.stringify({ accountId: message.accountId || "", requestId: message.requestId, text: message.text, source: message.source, target: message.target }),
         credentials: "omit",
       }, "Docker 翻译");
       if (!data?.text) throw new Error("Docker 翻译未返回有效译文。");
+      message.translationTiming={requestId:data.requestId,timing:data.timing};
       return data.text;
     };
   }
   const normalizedText = String(message.text || "").replace(/\s+/g, " ").trim().toLocaleLowerCase();
-  const key = ["docker",connection.url || service.dockerUrl,remoteVersion,message.source,message.target,normalizedText].join("|");
-  if (message.cache?.enabled !== false) {
+  const key = ["docker",connection.enabled ? connection.url : service.dockerUrl,remoteVersion || message.accountId || "",message.source,message.target,normalizedText].join("|");
+  const cacheEnabled=message.cache?.enabled!==false && Boolean(remoteVersion);
+  if (cacheEnabled) {
     const cached = await readTranslationCache(key,Math.max(1,Number(message.cache?.ttlDays)||15)*86400000);
     if (cached) return cached;
   }
@@ -404,7 +431,7 @@ async function translateRouted(message) {
     translationInflight.set(key,request);
   }
   const result = await request;
-  if (message.cache?.enabled !== false) await writeTranslationCache(key,result);
+  if (cacheEnabled) await writeTranslationCache(key,result);
   return result;
 }
 

@@ -69,7 +69,9 @@ export function LicenseCard() {
         {info?.last_verified_at && <dl className="mb-0 grid grid-cols-[auto_1fr] gap-x-5 gap-y-1">
           <dt>{t("license.expiry")}</dt><dd className="m-0">{info.expires_at === null ? t("license.permanent") : date(info.expires_at)}</dd>
           <dt>{t("license.lastVerified")}</dt><dd className="m-0">{date(info.last_verified_at)}</dd>
+          <dt>{t("license.upstreamProxy")}</dt><dd className="m-0">{info.upstream_proxy_enabled ? t("license.upstreamEnabled", { count: info.upstream_proxy_count }) : t("license.upstreamDisabled")}</dd>
         </dl>}
+        <p className="mb-0 mt-2">{t("license.upstreamApplyHint")}</p>
       </div>
       {info?.device_id && <div><p className="mb-1 mt-0 text-label-xs text-text-sub-600">{t("license.deviceId")}</p><CopyField value={info.device_id} /></div>}
       <form className="flex flex-col gap-3" onSubmit={e => { e.preventDefault(); if (!busy) void act(false); }}>

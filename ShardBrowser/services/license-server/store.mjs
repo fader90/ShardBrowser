@@ -45,8 +45,12 @@ export class LicenseStore {
     );`);
     if (!this.db.prepare('SELECT 1 FROM service_settings WHERE key=?').get('network')) {
       this.db.prepare('INSERT INTO service_settings(key,value,updated_at) VALUES(?,?,?)')
-        .run('network', JSON.stringify({ enabled: false, proxies: [], rotation: 'round_robin', geo_provider: 'ipwho.is' }), this.clock());
+        .run('network', JSON.stringify({ enabled: false, proxies: [], rotation: 'round_robin', rotation_enabled: false, selected_proxy_id: '', pre_proxy_id: '', geo_provider: 'ipwho.is' }), this.clock());
     }
+    this.db.exec(`CREATE TABLE IF NOT EXISTS license_network_settings (
+      license_id TEXT PRIMARY KEY REFERENCES licenses(id) ON DELETE CASCADE,
+      value TEXT NOT NULL, updated_at INTEGER NOT NULL
+    );`);
     if (!this.db.prepare('PRAGMA table_info(licenses)').all().some(c => c.name === 'revision')) {
       this.db.exec('ALTER TABLE licenses ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
     }
@@ -55,31 +59,95 @@ export class LicenseStore {
     }
   }
   audit(action, target) { this.db.prepare('INSERT INTO audit(at,action,target) VALUES(?,?,?)').run(this.clock(), action, target); }
-  networkSettings() {
-    const value = JSON.parse(this.db.prepare('SELECT value FROM service_settings WHERE key=?').get('network').value);
-    return { enabled: value.enabled, rotation: value.rotation, geo_provider: value.geo_provider,
-      proxies: value.proxies.map(({ id, label, endpoint, username, password }) => ({ id, label, endpoint, username_configured: Boolean(username), password_configured: Boolean(password) })) };
+  rawNetworkSettings(licenseId) {
+    if (licenseId) {
+      this.get(licenseId);
+      const row = this.db.prepare('SELECT value FROM license_network_settings WHERE license_id=?').get(licenseId);
+      if (row) return { value: JSON.parse(row.value), inherit_global: false };
+    }
+    return { value: JSON.parse(this.db.prepare('SELECT value FROM service_settings WHERE key=?').get('network').value), inherit_global: Boolean(licenseId) };
   }
-  signedNetworkSettings() {
-    const value = JSON.parse(this.db.prepare('SELECT value FROM service_settings WHERE key=?').get('network').value);
-    return { enabled: value.enabled, rotation: value.rotation, geo_provider: value.geo_provider,
-      proxies: value.proxies.map(({ endpoint, username, password }) => {
-        const url = new URL(endpoint);
-        url.username = username;
-        url.password = password;
-        return url.toString();
-      }) };
+  normalizeNetworkSettings(value) {
+    const proxies = Array.isArray(value.proxies) ? value.proxies : [];
+    return {
+      enabled: Boolean(value.enabled),
+      proxies,
+      rotation_enabled: typeof value.rotation_enabled === 'boolean' ? value.rotation_enabled : ['round_robin', 'random'].includes(value.rotation),
+      selected_proxy_id: Object.hasOwn(value, 'selected_proxy_id') ? value.selected_proxy_id : (proxies[0]?.id || ''),
+      pre_proxy_id: proxies.some(proxy => proxy.id === value.pre_proxy_id) ? value.pre_proxy_id : '',
+      geo_provider: ['ipwho.is', 'ipapi.co', 'ip-api.com'].includes(value.geo_provider) ? value.geo_provider : 'ipwho.is',
+    };
+  }
+  networkSettings(licenseId = '') {
+    const { value: raw, inherit_global } = this.rawNetworkSettings(licenseId);
+    const value = this.normalizeNetworkSettings(raw);
+    return {
+      scope: licenseId ? 'license' : 'global', license_id: licenseId || null, inherit_global,
+      enabled: value.enabled, rotation_enabled: value.rotation_enabled,
+      selected_proxy_id: value.selected_proxy_id, pre_proxy_id: value.pre_proxy_id,
+      geo_provider: value.geo_provider,
+      proxies: value.proxies.map(({ id, label, endpoint, username, password }) => ({ id, label, endpoint,
+        username_configured: Boolean(username), password_configured: Boolean(password) })),
+    };
+  }
+  proxyUrl({ endpoint, username, password, obfs_password }) {
+    const url = new URL(endpoint);
+    if (url.protocol === 'hysteria2:') {
+      url.username = password || username || '';
+      url.password = '';
+      if (obfs_password) url.searchParams.set('obfs-password', obfs_password);
+    } else {
+      url.username = username || '';
+      url.password = password || '';
+    }
+    return url.toString();
+  }
+  signedNetworkSettings(licenseId) {
+    const { value: raw } = this.rawNetworkSettings(licenseId);
+    const value = this.normalizeNetworkSettings(raw);
+    const byId = new Map(value.proxies.map(proxy => [proxy.id, proxy]));
+    const selected = byId.get(value.selected_proxy_id);
+    const candidates = value.rotation_enabled
+      ? value.proxies.filter(proxy => proxy.id !== value.pre_proxy_id)
+      : (selected ? [selected] : []);
+    return {
+      enabled: value.enabled,
+      rotation_enabled: value.rotation_enabled,
+      proxies: candidates.map(proxy => this.proxyUrl(proxy)),
+      selected_proxy: selected && selected.id !== value.pre_proxy_id ? this.proxyUrl(selected) : '',
+      pre_proxy: byId.has(value.pre_proxy_id) ? this.proxyUrl(byId.get(value.pre_proxy_id)) : '',
+      geo_provider: value.geo_provider,
+    };
   }
   updateNetworkSettings(input) {
+    // Older admin clients used a strategy string. Keep saved deployments and
+    // clients compatible while the current editor uses an explicit switch.
+    if (input && !Object.hasOwn(input, 'rotation_enabled') && ['round_robin', 'random'].includes(input.rotation)) {
+      input = { ...input, rotation_enabled: true, selected_proxy_id: input.proxies?.[0]?.id || '', pre_proxy_id: '' };
+    }
     if (!input || typeof input !== 'object' || Array.isArray(input)
-        || typeof input.enabled !== 'boolean'
+        || !['global', 'license'].includes(input.scope || 'global')
+        || (input.scope === 'license' && (typeof input.license_id !== 'string' || !/^[a-f0-9-]{36}$/.test(input.license_id)))) {
+      throw new LicenseError('invalid_network_settings');
+    }
+    const licenseId = input.scope === 'license' ? input.license_id : '';
+    if (licenseId) this.get(licenseId);
+    if (licenseId && input.inherit_global === true) {
+      this.db.prepare('DELETE FROM license_network_settings WHERE license_id=?').run(licenseId);
+      this.audit('network_config_inherit', licenseId);
+      return { ...this.networkSettings(licenseId), updated_at: this.clock() };
+    }
+    if (typeof input.enabled !== 'boolean'
+        || typeof input.rotation_enabled !== 'boolean'
         || !Array.isArray(input.proxies) || input.proxies.length > 20
-        || !['round_robin', 'random'].includes(input.rotation)
+        || typeof input.selected_proxy_id !== 'string' || typeof input.pre_proxy_id !== 'string'
         || !['ipwho.is', 'ipapi.co', 'ip-api.com'].includes(input.geo_provider)) {
       throw new LicenseError('invalid_network_settings');
     }
-    const existing = JSON.parse(this.db.prepare('SELECT value FROM service_settings WHERE key=?').get('network').value);
-    const oldById = new Map(existing.proxies.map(proxy => [proxy.id, proxy]));
+    const oldValue = this.rawNetworkSettings(licenseId).value;
+    const existing = this.normalizeNetworkSettings(oldValue);
+    const globalProxies = licenseId ? this.normalizeNetworkSettings(this.rawNetworkSettings('').value).proxies : [];
+    const oldById = new Map([...globalProxies, ...existing.proxies].map(proxy => [proxy.id, proxy]));
     const ids = new Set();
     const proxies = input.proxies.map(raw => {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new LicenseError('invalid_network_proxy');
@@ -90,24 +158,50 @@ export class LicenseStore {
       const endpoint = String(raw.endpoint || '').trim();
       let parsed;
       try { parsed = new URL(endpoint); } catch { throw new LicenseError('invalid_network_proxy'); }
-      if (!['socks5:', 'socks5h:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password
-          || !parsed.hostname || !parsed.port || !['', '/'].includes(parsed.pathname) || parsed.search || parsed.hash) {
+      const allowedSchemes = ['socks5:', 'socks5h:', 'http:', 'https:', 'hysteria2:'];
+      const allowedParams = parsed.protocol === 'hysteria2:' ? new Set(['sni', 'insecure', 'obfs', 'obfs-password']) : new Set(['sni', 'insecure']);
+      const supportsParams = ['hysteria2:', 'https:'].includes(parsed.protocol);
+      const badParam = supportsParams && [...parsed.searchParams.keys()].some(key => !allowedParams.has(key));
+      if (!allowedSchemes.includes(parsed.protocol) || parsed.username || parsed.password
+          || !parsed.hostname || !(parsed.port || ['http:', 'https:'].includes(parsed.protocol)) || !['', '/'].includes(parsed.pathname) || parsed.hash
+          || (!supportsParams && parsed.search) || badParam
+          || (parsed.searchParams.has('insecure') && !['0', '1', 'false', 'true'].includes(parsed.searchParams.get('insecure')))) {
         throw new LicenseError('invalid_network_proxy');
       }
       const prior = oldById.get(id);
       const username = String(raw.username || '').trim() || prior?.username || '';
-      const password = String(raw.password ?? '').trim() || prior?.password || '';
+      const password = String(raw.password ?? '') || prior?.password || '';
       if (username.length > 256 || password.length > 512 || /[\r\n]/.test(username + password)) throw new LicenseError('invalid_network_proxy');
-      return { id, label: label || parsed.hostname, endpoint: `${parsed.protocol}//${parsed.host}`, username, password };
+      const obfs_password = parsed.searchParams.get('obfs-password') || prior?.obfs_password || '';
+      if (parsed.protocol === 'hysteria2:') {
+        if (!(password || username) || (parsed.searchParams.has('insecure') && !['0','1','false','true'].includes(parsed.searchParams.get('insecure')))
+            || (parsed.searchParams.has('obfs') && (parsed.searchParams.get('obfs') !== 'salamander' || !obfs_password))) throw new LicenseError('invalid_network_proxy');
+        parsed.searchParams.delete('obfs-password');
+      }
+      const storedEndpoint = `${parsed.protocol}//${parsed.host}${supportsParams ? parsed.search : ''}`;
+      return { id, label: label || parsed.hostname, endpoint: storedEndpoint, username, password, ...(obfs_password ? { obfs_password } : {}) };
     });
-    if (input.enabled && !proxies.length) throw new LicenseError('network_proxy_required');
-    const value = { enabled: input.enabled, proxies, rotation: input.rotation, geo_provider: input.geo_provider };
+    const selectedProxyId = input.selected_proxy_id;
+    const preProxyId = input.pre_proxy_id;
+    if ((selectedProxyId && !ids.has(selectedProxyId)) || (preProxyId && !ids.has(preProxyId))
+        || (selectedProxyId && selectedProxyId === preProxyId)) throw new LicenseError('invalid_network_proxy');
+    if (input.enabled && (input.rotation_enabled ? proxies.filter(proxy => proxy.id !== preProxyId).length === 0 : !selectedProxyId)) {
+      throw new LicenseError('network_proxy_required');
+    }
+    const preNode = proxies.find(proxy => proxy.id === preProxyId);
+    const primaries = input.rotation_enabled ? proxies.filter(proxy => proxy.id !== preProxyId) : proxies.filter(proxy => proxy.id === selectedProxyId);
+    if (input.enabled && preNode && ['http:', 'https:'].includes(new URL(preNode.endpoint).protocol)
+        && primaries.some(proxy => new URL(proxy.endpoint).protocol === 'hysteria2:')) throw new LicenseError('network_chain_requires_udp');
+    const value = { enabled: input.enabled, proxies, rotation_enabled: input.rotation_enabled,
+      selected_proxy_id: selectedProxyId, pre_proxy_id: preProxyId, geo_provider: input.geo_provider };
     this.transaction(() => {
-      this.db.prepare('INSERT INTO service_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
-      .run('network', JSON.stringify({ ...value, proxies }), this.clock());
-      this.audit('network_config', 'global');
+      if (licenseId) this.db.prepare('INSERT INTO license_network_settings(license_id,value,updated_at) VALUES(?,?,?) ON CONFLICT(license_id) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
+        .run(licenseId, JSON.stringify(value), this.clock());
+      else this.db.prepare('INSERT INTO service_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
+        .run('network', JSON.stringify(value), this.clock());
+      this.audit('network_config', licenseId || 'global');
     });
-    return { ...this.networkSettings(), updated_at: this.clock() };
+    return { ...this.networkSettings(licenseId), updated_at: this.clock() };
   }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -301,7 +395,7 @@ export class LicenseStore {
       refresh_after: now + REFRESH_SECONDS, expires_at: license.expires_at,
       device_id: activation.device_id, activation_id: activation.id,
       label: license.label, status, nonce: requestNonce,
-      network_config_encrypted: this.encryptNetworkSettings(this.signedNetworkSettings(), activationToken),
+      network_config_encrypted: this.encryptNetworkSettings(this.signedNetworkSettings(license.id), activationToken),
     };
     const b64 = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
     const payload = b64({ alg: 'EdDSA', typ: 'JWT' }) + '.' + b64(claims);

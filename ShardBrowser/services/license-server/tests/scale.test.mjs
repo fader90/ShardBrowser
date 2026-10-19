@@ -82,3 +82,17 @@ test('migrated activation credentials continue refreshing with the same owner si
     assert.equal(next.status,'active');assert.equal(next.sub,issued.id);assert.equal(next.activation_id,claims.activation_id);
   }finally{restored.close();}
 });
+
+test('pending pages use an ordered index and exclude activated, disabled or expired licenses',t=>{
+  const {data,store}=fixture(t,225);
+  const rows=data.page({limit:100}).licenses;
+  store.db.prepare('UPDATE licenses SET activated_at=? WHERE id=?').run(Math.floor(Date.now()/1000),rows[0].id);
+  store.db.prepare('UPDATE licenses SET disabled=1 WHERE id=?').run(rows[1].id);
+  store.db.prepare('UPDATE licenses SET expires_at=1 WHERE id=?').run(rows[2].id);
+  const result=data.page({filter:'pending',limit:100});
+  assert.ok(result.licenses.length>0);
+  assert.ok(result.licenses.every(row=>row.activated_at===null && !row.disabled && (row.expires_at===null || row.expires_at>Date.now()/1000)));
+  const plan=store.db.prepare('EXPLAIN QUERY PLAN SELECT id FROM licenses WHERE disabled=0 AND activated_at IS NULL AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at DESC,id DESC LIMIT 15').all(Math.floor(Date.now()/1000));
+  assert.doesNotMatch(JSON.stringify(plan),/TEMP B-TREE/,'pending pages must not sort every matching row');
+  assert.match(JSON.stringify(plan),/USING INDEX/);
+});

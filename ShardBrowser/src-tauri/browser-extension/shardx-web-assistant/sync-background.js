@@ -134,10 +134,12 @@ function handleSyncMessage(message) {
   syncWork = task.catch(()=>{});
   return task;
 }
-async function syncTranslate(message) {
-  const connection = await syncConnection();
+async function syncTranslate(message, currentConnection) {
+  const connection = currentConnection || await syncConnection();
   if (!connection.enabled || !syncConfigured(connection)) return null;
-  return (await syncFetch(connection,"/v1/translate",{accountId:syncAccount(message.accountId),text:message.text,source:message.source,target:message.target})).text;
+  const data=await syncFetch(connection,"/v1/translate",{accountId:syncAccount(message.accountId),requestId:message.requestId,text:message.text,source:message.source,target:message.target});
+  message.translationTiming={requestId:data.requestId,timing:data.timing};
+  return data.text;
 }
 
 async function syncAiConfig(value) {

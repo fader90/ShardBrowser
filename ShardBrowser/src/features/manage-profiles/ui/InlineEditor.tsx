@@ -228,14 +228,14 @@ export function InlineEditor({
             </>
           )}
 
-          <label className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1">
             <span className="text-label-base font-medium text-text-strong-900">{t("inlineEditor.proxyLabel")}</span>
             <ProxySelect
               value={f.proxy_id}
               proxies={proxies}
               onChange={(id) => u("proxy_id", id)}
             />
-          </label>
+          </div>
 
           <ColorSwatches
             label={t("inlineEditor.colorLabel")}

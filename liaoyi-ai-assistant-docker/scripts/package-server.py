@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""打包服务器部署文件；保留已有 ZIP，排除本机密钥、数据库和配置备份。"""
+"""打包服务器部署文件；正式归档仅保留该服务最新 ZIP。"""
 import hashlib
 import json
+import argparse
 import re
 import zipfile
+import io
+import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -14,6 +17,9 @@ extension_manifest_path = root.parent / 'shardx-web-assistant-local' / 'manifest
 extension_version = json.loads(extension_manifest_path.read_text())['version'] if extension_manifest_path.is_file() else 'unknown'
 if version != service_version:
     raise SystemExit('package.json 与 server.js 版本不一致，停止打包。')
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--output-dir', type=Path, help='覆盖默认正式归档中的服务分类目录')
+args = parser.parse_args()
 files = [
     '.dockerignore', '.env.example', 'DEPLOYMENT.md', 'Dockerfile', 'HOT_CONFIG.md', 'HOT_CONFIG_AUDIT.md', 'CONFIG_TRANSLATION_FIX.md', 'README.md', 'CUSTOMER_DATA_AUDIT.md', 'REALTIME_BACKUP_AUDIT.md',
     'admin-store.js', 'read-worker.js', 'proxy.js', 'security.js', 'admin/admin.css', 'admin/admin.js', 'admin/index.html', 'admin/favicon.svg',
@@ -58,7 +64,7 @@ instructions = f'''# niuniu 服务器部署包 · {version}
 8787系统配置编辑、自动备份检查与 SOCKS5 上游代理需要配合 Docker{version}；聊天自动采集配合插件{extension_version}。
 客户资料及已选/未选标签一并同步，8787客户详情可查看；升级保留原配置与数据卷。
 
-1.6.20 为翻译悬浮时钟加入聊天顶部操作区定位和10–32px热更新字号；保留上一份有效配置与历史位置配置兼容。文件未加载时不要用默认值覆盖原文件；可执行 `docker compose exec liaoyi-cache node scripts/check-config.mjs` 查看脱敏文件权限/格式诊断。
+本版本减少普通翻译请求的配置往返，并记录脱敏的上游和整次请求耗时。文件未加载时不要用默认值覆盖原文件；可执行 `docker compose exec liaoyi-cache node scripts/check-config.mjs` 查看脱敏文件权限/格式诊断。
 
 MANIFEST.json 包含逐文件 SHA-256；ZIP 旁的 .sha256 校验文件在所在分类目录执行 `shasum -a 256 -c 文件名.zip.sha256`。
 客户字段完整性见 CUSTOMER_DATA_AUDIT.md；自动备份范围与限制见 REALTIME_BACKUP_AUDIT.md；配置说明见 DEPLOYMENT.md、HOT_CONFIG.md 和 config/runtime.example.zh-CN.md。
@@ -69,22 +75,57 @@ manifest = {'service': 'liaoyi-ai-assistant-docker', 'brand': 'niuniu', 'version
             'files': [{'path': rel, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
                       for rel, data in sorted(contents.items())]}
 contents['MANIFEST.json'] = (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode()
-release_version = json.loads((root.parent / 'ShardBrowser/package.json').read_text())['version']
-dist = root.parent / 'artifacts/archive' / f'niuniu-{release_version}-final/packages/services/ai-docker'
+dist = args.output_dir or root.parent / 'artifacts/archive' / 'current/packages/services/ai-docker'
 dist.mkdir(parents=True, exist_ok=True)
 archive = dist / f'liaoyi-ai-assistant-docker-server-{version}.zip'
-with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
+buffer = io.BytesIO()
+with zipfile.ZipFile(buffer, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
     for rel, data in sorted(contents.items()):
         bundle.writestr('liaoyi-ai-assistant-docker/' + rel, data)
-with zipfile.ZipFile(archive) as bundle:
+with zipfile.ZipFile(buffer) as bundle:
     if bundle.testzip():
         raise SystemExit('ZIP 完整性验证失败。')
     for rel, data in contents.items():
         if bundle.read('liaoyi-ai-assistant-docker/' + rel) != data:
             raise SystemExit(f'打包内容不一致：{rel}')
+history = root.parent / '.artifacts-archive' / 'package-versions' / str(time.time_ns()) / 'ai-docker'
+previous = list(dist.glob('liaoyi-ai-assistant-docker-server-*.zip')) + list(dist.glob('部署说明-*.md'))
+previous_readme = dist / 'README.md'
+if previous_readme.is_file():
+    history.mkdir(parents=True, exist_ok=True)
+    previous_readme.replace(history / previous_readme.name)
+for item in previous:
+    history.mkdir(parents=True, exist_ok=True)
+    item.replace(history / item.name)
+    if item.suffix == '.zip':
+        sidecar = item.with_suffix('.zip.sha256')
+        if sidecar.is_file():
+            sidecar.replace(history / sidecar.name)
+archive.write_bytes(buffer.getvalue())
 sha = hashlib.sha256(archive.read_bytes()).hexdigest()
 archive.with_suffix('.zip.sha256').write_text(f'{sha}  {archive.name}\n')
 (dist / f'部署说明-{version}.md').write_text(instructions)
+package_readme = f'''# AI/客户资料服务包 {version}
+
+文件：`{archive.name}`。
+
+升级请按 `部署说明-{version}.md` 操作。保留现有 `.env`、`config/runtime.json`、`WORKSPACE_ID` 和数据卷；服务代码更新后在原部署目录运行 `docker compose up -d --build`。不要执行 `docker compose down -v`。
+
+当前服务仅保留最新版本 ZIP。旧版本包移入工作区外层 `.artifacts-archive/package-versions/`。
+
+```sh
+shasum -a 256 -c {archive.name}.sha256
+```
+'''
+(dist / 'README.md').write_text(package_readme)
+archive_root = dist.parents[2]
+checksum_dir = archive_root / 'checksums'
+checksum_dir.mkdir(parents=True, exist_ok=True)
+checksums = []
+for package in sorted(path for path in (archive_root / 'packages').rglob('*') if path.suffix.lower() in {'.zip', '.dmg', '.exe'}):
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    checksums.append(f'{digest}  {package.relative_to(archive_root).as_posix()}')
+(checksum_dir / 'SHA256SUMS.txt').write_text('\n'.join(checksums) + '\n')
 print(f'已生成并逐文件校验：{archive}')
 print(f'文件数：{len(contents)}；大小：{archive.stat().st_size} bytes')
 print(f'SHA-256：{sha}')

@@ -374,6 +374,71 @@ mod tests {
     use tokio::time::{timeout, Duration};
 
     #[tokio::test]
+    async fn unbound_profile_connects_https_and_plain_http_via_socks_upstream() {
+        for connect in [false, true] {
+            let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = upstream.local_addr().unwrap();
+            let hop = tokio::spawn(async move {
+                let (mut socket, _) = upstream.accept().await.unwrap();
+                let mut greeting = [0; 3];
+                socket.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting, [5, 1, 0]);
+                socket.write_all(&[5, 0]).await.unwrap();
+                let mut request = [0; 5];
+                socket.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request[..4], &[5, 1, 0, 3]);
+                let mut destination = vec![0; request[4] as usize];
+                socket.read_exact(&mut destination).await.unwrap();
+                assert_eq!(destination, b"cannot-resolve-locally.invalid");
+                assert_eq!(socket.read_u16().await.unwrap(), if connect { 443 } else { 80 });
+                socket.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).await.unwrap();
+                if connect {
+                    let mut payload = [0; 4];
+                    socket.read_exact(&mut payload).await.unwrap();
+                    assert_eq!(&payload, b"ping");
+                    socket.write_all(b"pong").await.unwrap();
+                } else {
+                    let header = read_header(&mut socket, 16384).await.unwrap();
+                    assert!(header.starts_with(b"GET /check?q=1 HTTP/1.1\r\n"));
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong").await.unwrap();
+                }
+            });
+            let chain = ChainProxy::start(format!("socks5h://{address}"), None).await.unwrap();
+            let mut client = TcpStream::connect(chain.address).await.unwrap();
+            if connect {
+                client.write_all(b"CONNECT cannot-resolve-locally.invalid:443 HTTP/1.1\r\nHost: cannot-resolve-locally.invalid\r\n\r\n").await.unwrap();
+                let response = timeout(Duration::from_secs(2), read_header(&mut client, 16384)).await.unwrap().unwrap();
+                assert!(response.starts_with(b"HTTP/1.1 200"));
+                client.write_all(b"ping").await.unwrap();
+            } else {
+                client.write_all(b"GET http://cannot-resolve-locally.invalid/check?q=1 HTTP/1.1\r\nHost: cannot-resolve-locally.invalid\r\n\r\n").await.unwrap();
+            }
+            client.shutdown().await.unwrap();
+            let mut reply = Vec::new();
+            timeout(Duration::from_secs(2), client.read_to_end(&mut reply)).await.unwrap().unwrap();
+            assert!(reply.ends_with(b"pong"));
+            hop.await.unwrap();
+            let _ = chain.into_shutdown().send(());
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_failure_never_falls_back_to_direct_destination() {
+        let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unavailable = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream = unavailable.local_addr().unwrap();
+        drop(unavailable);
+        let chain = ChainProxy::start(format!("socks5h://{upstream}"), None).await.unwrap();
+        let mut client = TcpStream::connect(chain.address).await.unwrap();
+        client.write_all(format!("CONNECT {} HTTP/1.1\r\nHost: example.test\r\n\r\n", destination.local_addr().unwrap()).as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        timeout(Duration::from_secs(2), client.read_to_end(&mut response)).await.unwrap().unwrap();
+        assert!(response.is_empty());
+        assert!(timeout(Duration::from_millis(100), destination.accept()).await.is_err(), "Direct destination must never be contacted");
+        let _ = chain.into_shutdown().send(());
+    }
+
+    #[tokio::test]
     async fn plain_http_uses_absolute_form_and_upstream_credentials() {
         let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream_addr = upstream.local_addr().unwrap();

@@ -6,7 +6,7 @@ root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
 
 workflow="windows-test-build.yml"
-release_dir="$(dirname "$root_dir")/artifacts/archive/niuniu-$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')-final"
+release_dir="$(dirname "$root_dir")/artifacts/archive/current"
 output_dir="${SHARDX_WINDOWS_OUTPUT_DIR:-$release_dir/packages/desktop/windows}"
 
 for command_name in git gh curl unzip python3 shasum tr; do

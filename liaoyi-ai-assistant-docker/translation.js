@@ -9,6 +9,11 @@ export async function translateText(body, config, runtime, generate, request = f
   const providers = [...new Set([service.provider || "google", ...(service.fallbackOrder || [])])];
   const failures=[];
   for (const provider of providers) {
+    const providerStartedAt = performance.now();
+    const reportResult = (details) => {
+      try { report({ provider, source, target, proxyConfigured: Boolean(runtime.secret("SOCKS5_PROXY")), ...details }); }
+      catch (_) { /* Diagnostics must never change translation results. */ }
+    };
     try {
       if (provider === "google") {
         let result = "";
@@ -35,12 +40,14 @@ export async function translateText(body, config, runtime, generate, request = f
           if (!value?.trim()) throw Object.assign(new Error("译文为空"),{translationReason:'empty_response'});
           result += value;
         }
+        reportResult({ outcome: "success", durationMs: Math.round(performance.now() - providerStartedAt) });
         return result.trim();
       }
       const prompt = `Translate from ${source} to ${target}. Return only the translation, preserving meaning and formatting.`;
       if (provider === "gemini") {
         const result=await generate({ provider: "gemini", prompt, text, model: service.geminiModel });
         if(typeof result!=="string" || !result.trim())throw Object.assign(new Error("译文为空"),{translationReason:'empty_response'});
+        reportResult({ outcome: "success", durationMs: Math.round(performance.now() - providerStartedAt) });
         return result.trim();
       }
       if (!["groq", "zhipu"].includes(provider)) bad("翻译供应商无效");
@@ -51,17 +58,18 @@ export async function translateText(body, config, runtime, generate, request = f
         : runtime.secret("ZHIPU_API_BASE_URL", "https://open.bigmodel.cn/api/paas/v4");
       if(!baseUrl)throw Object.assign(new Error("服务端尚未配置翻译接口地址"),{translationReason:'missing_endpoint'});
       const url = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
-      const response = await request(url, { method: "POST", signal: AbortSignal.timeout(30000), headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, body: JSON.stringify({ model: service[`${provider}Model`] || (provider === "groq" ? "llama-3.3-70b-versatile" : "GLM-4-Flash"), messages: [{role:"system",content:prompt},{role:"user",content:text}] }) });
+      const response = await request(url, { method: "POST", signal: AbortSignal.timeout(30000), headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, body: JSON.stringify({ model: service[`${provider}Model`] || (provider === "groq" ? "llama-3.3-70b-versatile" : "GLM-4-Flash"), messages: [{role:"system",content:prompt},{role:"user",content:text}] }) }, provider);
       if (!response.ok) throw Object.assign(new Error("翻译上游请求失败"),{upstreamStatus:response.status});
       const result = (await response.json()).choices?.[0]?.message?.content;
       if (typeof result!=="string" || !result.trim()) throw Object.assign(new Error("译文为空"),{translationReason:'empty_response'});
+      reportResult({ outcome: "success", durationMs: Math.round(performance.now() - providerStartedAt) });
       return result.trim();
     } catch(error) {
       // 只记录状态、语言和白名单错误码，不包含消息正文、URL、密钥或代理凭据。
       const upstreamStatus=Number(error.upstreamStatus)||undefined;
       const networkCode=[error.cause?.code,error.code].find(code=>['ECONNREFUSED','ECONNRESET','ENOTFOUND','ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET','CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE'].includes(code));
       const reason=error.translationReason || (upstreamStatus?'http_error':error instanceof SyntaxError?'invalid_json':['TimeoutError','AbortError'].includes(error.name)?'timeout':'network_error');
-      const failure={provider,reason,...(upstreamStatus?{upstreamStatus}:{}),...(networkCode?{networkCode}:{}),source,target,proxyConfigured:Boolean(runtime.secret('SOCKS5_PROXY'))};
+      const failure={provider,outcome:"failure",reason,durationMs:Math.round(performance.now()-providerStartedAt),...(upstreamStatus?{upstreamStatus}:{}),...(networkCode?{networkCode}:{}),source,target,proxyConfigured:Boolean(runtime.secret('SOCKS5_PROXY'))};
       failures.push(failure);report(failure);
     }
   }

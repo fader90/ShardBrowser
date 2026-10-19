@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button, Checkbox, Modal, Select, Textarea } from "@proxyshard/shardx-ui-kit";
 import Badge from "../../../shared/ui/Badge";
 import { RefreshIcon } from "../../../shared/icons";
@@ -6,7 +6,7 @@ import { CountryFlag } from "../../../shared/ui/CountryFlag";
 import { toast } from "../../../shared/model/toast";
 import { useT } from "../../../shared/i18n";
 import type { ProxyEntry, BulkRowState } from "../../../entities/proxy";
-import { proxyBulkParse, proxyBulkSave, proxyFullTest } from "../../../entities/proxy";
+import { networkCheck, proxyBulkParse, proxyBulkSave, proxyFullTest } from "../../../entities/proxy";
 
 export function ProxyBulkImporter({ onClose }: { onClose: () => void }) {
   const t = useT();
@@ -14,50 +14,74 @@ export function ProxyBulkImporter({ onClose }: { onClose: () => void }) {
   const [kind, setKind] = useState<ProxyEntry["kind"]>("socks5");
   const [rows, setRows] = useState<BulkRowState[]>([]);
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(new Set<string>());
 
-  const parse = async () => {
+  const parse = async (verify = false) => {
     if (!text.trim()) { toast.err(t("proxyBulkImporter.nothingToParse")); return; }
+    setBusy(true);
     try {
       const parsed = await proxyBulkParse(text, kind);
       if (parsed.length === 0) { toast.err(t("proxyBulkImporter.noValidLines")); return; }
-      setRows(parsed.map((e) => ({ entry: e, selected: true, status: "idle" })));
+      const next: BulkRowState[] = parsed.map((entry) => ({ entry, selected: true, status: "idle" }));
+      setRows(next);
+      if (verify) await testAll(next);
     } catch (e) { toast.err(String(e)); }
+    finally { setBusy(false); }
   };
 
-  const testOne = async (idx: number) => {
-    setRows((rs) => rs.map((r, i) => i === idx ? { ...r, status: "testing" } : r));
-    const entry = rows[idx]?.entry;
-    if (!entry) return;
+  const testOne = async ({ entry }: BulkRowState, full = false) => {
+    if (inFlight.current.has(entry.id)) return;
+    inFlight.current.add(entry.id);
+    setRows((rs) => rs.map((r) => r.entry.id === entry.id ? { ...r, status: "testing", error: undefined } : r));
     try {
-      const snap = await proxyFullTest(entry);
-      setRows((rs) => rs.map((r, i) =>
-        i === idx
+      if (full) {
+        const snap = await proxyFullTest(entry);
+        setRows((rs) => rs.map((r) => r.entry.id === entry.id ? {
+          ...r,
+          status: snap.tcp_ms != null ? "ok" : "fail",
+          ip: snap.ip,
+          latency_ms: undefined,
+          tcp_ms: snap.tcp_ms,
+          udp_ms: snap.udp_ms,
+          country: snap.country_code || r.country,
+          error: snap.geo_error || undefined,
+          entry: { ...r.entry, country: snap.country_code || r.entry.country },
+        } : r));
+        return;
+      }
+      const result = await networkCheck(entry);
+      setRows((rs) => rs.map((r) =>
+        r.entry.id === entry.id
           ? {
             ...r,
-            status: snap.tcp_ms != null ? "ok" : "fail",
-            tcp_ms: snap.tcp_ms,
-            udp_ms: snap.udp_ms,
-            country: snap.country_code || r.country,
-            entry: { ...r.entry, country: snap.country_code || r.entry.country },
+            status: "ok",
+            ip: result.ip,
+            latency_ms: result.latency_ms,
+            tcp_ms: undefined,
+            udp_ms: undefined,
+            country: result.country_code || r.country,
+            entry: { ...r.entry, country: result.country_code || r.entry.country },
           }
           : r,
       ));
     } catch (e) {
-      setRows((rs) => rs.map((r, i) => i === idx ? { ...r, status: "fail", error: String(e) } : r));
+      setRows((rs) => rs.map((r) => r.entry.id === entry.id ? { ...r, status: "fail", ip: undefined, latency_ms: undefined, error: String(e) } : r));
+    } finally {
+      inFlight.current.delete(entry.id);
     }
   };
 
-  const testAll = async () => {
+  const testAll = async (source = rows, full = false) => {
     setBusy(true);
     const CONCURRENCY = 5;
-    const queue = rows.map((_, i) => i);
+    const queue = source;
     let cursor = 0;
     await Promise.all(
       Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
         while (cursor < queue.length) {
-          const i = queue[cursor++];
-          if (i == null) break;
-          await testOne(i);
+          const row = queue[cursor++];
+          if (!row) break;
+          await testOne(row, full);
         }
       }),
     );
@@ -76,6 +100,7 @@ export function ProxyBulkImporter({ onClose }: { onClose: () => void }) {
 
   const allSel = rows.length > 0 && rows.every((r) => r.selected);
   const selCount = rows.filter((r) => r.selected).length;
+  const testing = busy || rows.some((row) => row.status === "testing");
 
   return (
     <Modal
@@ -87,9 +112,16 @@ export function ProxyBulkImporter({ onClose }: { onClose: () => void }) {
         <div className="flex items-center justify-end gap-2">
           <Button variant="neutral" mode="stroke" size="small" onClick={onClose}>{t("proxyBulkImporter.cancel")}</Button>
           {rows.length === 0 ? (
-            <Button variant="primary" mode="filled" size="small" onClick={parse}>{t("proxyBulkImporter.parse")}</Button>
+            <>
+              <Button variant="neutral" mode="stroke" size="small" disabled={busy || !text.trim()} isLoading={busy}
+                aria-label={busy ? t("proxyNetworkCheck.checking") : t("proxyNetworkCheck.verify")}
+                leftIcon={<RefreshIcon className="size-4" />} onClick={() => void parse(true)}>
+                {t("proxyNetworkCheck.verify")}
+              </Button>
+              <Button variant="primary" mode="filled" size="small" disabled={busy} onClick={() => void parse()}>{t("proxyBulkImporter.parse")}</Button>
+            </>
           ) : (
-            <Button variant="primary" mode="filled" size="small" onClick={saveSelected}>
+            <Button variant="primary" mode="filled" size="small" disabled={testing} onClick={saveSelected}>
               {t("proxyBulkImporter.importCount", { n: selCount })}
             </Button>
           )}
@@ -103,6 +135,7 @@ export function ProxyBulkImporter({ onClose }: { onClose: () => void }) {
               label={t("proxyBulkImporter.defaultTypeLabel")}
               size="small"
               value={kind}
+              disabled={busy}
               onChange={(v) => setKind(v as ProxyEntry["kind"])}
               options={[
                 { value: "socks5", label: "SOCKS5" },
@@ -115,6 +148,7 @@ export function ProxyBulkImporter({ onClose }: { onClose: () => void }) {
               rows={12}
               className="mono"
               value={text}
+              disabled={busy}
               onChange={(e) => setText(e.target.value)}
               placeholder={t("proxyBulkImporter.pastePlaceholder")}
             />
@@ -133,17 +167,22 @@ export function ProxyBulkImporter({ onClose }: { onClose: () => void }) {
                 }
               />
               <div className="ml-auto flex gap-1.5">
-                <Button variant="neutral" mode="stroke" size="2xsmall" onClick={() => setRows([])}>{t("proxyBulkImporter.back")}</Button>
+                <Button variant="neutral" mode="stroke" size="2xsmall" disabled={testing} onClick={() => setRows([])}>{t("proxyBulkImporter.back")}</Button>
                 <Button
                   variant="neutral"
                   mode="stroke"
                   size="2xsmall"
                   leftIcon={<RefreshIcon className="size-3.5" />}
-                  onClick={testAll}
-                  disabled={busy}
+                  onClick={() => void testAll()}
+                  disabled={testing}
                   isLoading={busy}
+                  aria-label={busy ? t("proxyBulkImporter.testingAll") : t("proxyBulkImporter.testAll")}
                 >
                   {busy ? t("proxyBulkImporter.testingAll") : t("proxyBulkImporter.testAll")}
+                </Button>
+                <Button variant="neutral" mode="stroke" size="2xsmall" disabled={testing}
+                  title={t("proxyRowActions.testTitle")} onClick={() => void testAll(rows, true)}>
+                  {t("proxyBulkImporter.fullTestAll")}
                 </Button>
                 <Button
                   variant="neutral"
@@ -161,15 +200,15 @@ export function ProxyBulkImporter({ onClose }: { onClose: () => void }) {
               </div>
             </div>
             <div className="max-h-[380px] overflow-y-auto py-2  overflow-x-hidden rounded-lg bg-bg-white-0 ring-1 ring-inset ring-stroke-soft-200">
-              {rows.map((r, i) => (
+              {rows.map((r) => (
                 <div
-                  key={`${r.entry.host}:${r.entry.port}:${i}`}
-                  className={`import-cols border-b border-stroke-soft-200 px-2.5 py-1.5 text-paragraph-xs last:border-b-0${r.status === "ok" ? " bg-success-alpha-16/20" : r.status === "fail" ? " bg-error-alpha-16/20 opacity-85" : ""}`}
+                  key={r.entry.id}
+                  className={`grid grid-cols-[20px_62px_minmax(0,1fr)_auto] items-center gap-2 border-b border-stroke-soft-200 px-2.5 py-2 text-paragraph-xs last:border-b-0${r.status === "ok" ? " bg-success-alpha-16/20" : r.status === "fail" ? " bg-error-alpha-16/20 opacity-85" : ""}`}
                 >
                   <Checkbox
                     checked={r.selected}
                     onChange={() =>
-                      setRows((rs) => rs.map((x, j) => j === i ? { ...x, selected: !x.selected } : x))
+                      setRows((rs) => rs.map((x) => x.entry.id === r.entry.id ? { ...x, selected: !x.selected } : x))
                     }
                   />
                   <Badge
@@ -183,15 +222,22 @@ export function ProxyBulkImporter({ onClose }: { onClose: () => void }) {
                     {r.entry.host}:{r.entry.port}
                     {r.entry.username && <span className="text-text-soft-400"> · {r.entry.username}</span>}
                   </span>
-                  <div className="inline-flex items-center justify-end gap-1.5">
+                  <div className="col-start-3 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5" aria-live="polite">
                     {r.status === "idle" && <span className="text-text-soft-400">{t("proxyBulkImporter.notTested")}</span>}
                     {r.status === "testing" && <span className="text-text-soft-400">{t("proxyBulkImporter.testingRow")}</span>}
                     {r.status === "ok" && (
                       <>
-                        <Badge color="success" variant="filled" size="small" title={t("proxyBulkImporter.tcpTime", { ms: String(r.tcp_ms) })}>{t("proxyBulkImporter.active")}</Badge>
-                        {r.entry.kind === "socks5" && r.udp_ms != null && (
-                          <Badge color="primary" variant="filled" size="small" title={t("proxyBulkImporter.udpRelayWorks", { ms: r.udp_ms })}>UDP</Badge>
+                        <Badge color="success" variant="filled" size="small">{t("proxyBulkImporter.active")}</Badge>
+                        {r.ip && (
+                          <span className="mono break-all text-text-sub-600" title={r.ip}>
+                            {r.ip}
+                          </span>
                         )}
+                        {r.latency_ms != null && (
+                          <span className="text-text-sub-600">{t("proxyBulkImporter.latency", { ms: r.latency_ms })}</span>
+                        )}
+                        {r.tcp_ms != null && <span className="text-text-sub-600">{t("proxyTestResult.tcpOkTitle", { ms: r.tcp_ms })}</span>}
+                        {r.udp_ms != null && <Badge color="primary" variant="filled" size="small" title={t("proxyTestResult.udpOkTitle", { ms: r.udp_ms })}>UDP</Badge>}
                         {r.country && (
                           <>
                             <CountryFlag cc={r.country} />
@@ -201,19 +247,26 @@ export function ProxyBulkImporter({ onClose }: { onClose: () => void }) {
                       </>
                     )}
                     {r.status === "fail" && (
-                      <Badge color="error" variant="filled" size="small" title={r.error}>{t("proxyBulkImporter.failed")}</Badge>
+                      <span className="break-all text-error-base">{t("proxyNetworkCheck.failed", { error: r.error || t("proxyBulkImporter.failed") })}</span>
                     )}
                   </div>
+                  <div className="col-start-4 row-start-1 flex gap-1">
                   <Button
                     variant="neutral"
                     mode="stroke"
                     size="2xsmall"
-                    onlyIcon
-                    onClick={() => testOne(i)}
-                    disabled={r.status === "testing"}
+                    onClick={() => void testOne(r)}
+                    disabled={busy || r.status === "testing"}
+                    isLoading={r.status === "testing"}
+                    aria-label={r.status === "testing" ? t("proxyNetworkCheck.checking") : t("proxyNetworkCheck.verify")}
                     title={t("proxyBulkImporter.testRow")}
                     leftIcon={<RefreshIcon className="size-3.5" />}
-                  />
+                  >{t("proxyNetworkCheck.verify")}</Button>
+                  <Button variant="neutral" mode="stroke" size="2xsmall" onlyIcon
+                    disabled={busy || r.status === "testing"} onClick={() => void testOne(r, true)}
+                    title={t("proxyRowActions.testTitle")} aria-label={t("proxyRowActions.testTitle")}
+                    leftIcon={<RefreshIcon className="size-3.5" />} />
+                  </div>
                 </div>
               ))}
             </div>

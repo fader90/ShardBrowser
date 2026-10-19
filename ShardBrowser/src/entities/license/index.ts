@@ -8,6 +8,8 @@ export type LicenseStatus = {
   expires_at: number | null;
   last_verified_at: number | null;
   last_error: string | null;
+  upstream_proxy_enabled: boolean;
+  upstream_proxy_count: number;
 };
 export const licenseStatus = () => invoke<LicenseStatus>("license_status");
 export const licenseRefresh = (server?: string) =>

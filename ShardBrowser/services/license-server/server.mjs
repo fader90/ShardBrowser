@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
-import { createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
+import { createPrivateKey, createPublicKey, randomBytes, createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,21 +27,46 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
     ['/admin/app.js', ['admin/app.js', 'text/javascript; charset=utf-8']],
     ['/admin/style.css', ['admin/style.css', 'text/css; charset=utf-8']],
     ['/admin/auth.css', ['admin/auth.css', 'text/css; charset=utf-8']],
+    ['/admin/network.css', ['admin/network.css', 'text/css; charset=utf-8']],
     ['/admin/favicon.ico', ['admin/favicon.ico', 'image/x-icon']],
-  ].map(([path, [file, type]]) => [path, [readFileSync(join(here, file)), type]]));
-  const json = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(body)); };
+    ['/favicon.ico', ['admin/favicon.ico', 'image/x-icon']],
+  ].map(([path, [file, type]]) => [path, { body:readFileSync(join(here, file)), type }]));
+  // Version assets by content so a deployment never combines cached old JS
+  // with new markup. Compress once at startup, not on each request.
+  for (const [path, asset] of staticFiles) {
+    asset.revision = createHash('sha256').update(asset.body).digest('hex').slice(0,16);
+    if (asset.type.startsWith('text/html')) continue;
+    for (const html of staticFiles.values()) if (html.type.startsWith('text/html')) {
+      html.body = Buffer.from(html.body.toString().replaceAll(`"${path}"`, `"${path}?v=${asset.revision}"`));
+    }
+  }
+  for (const asset of staticFiles.values()) {
+    asset.etag = 'W/"' + createHash('sha256').update(asset.body).digest('hex') + '"';
+    if (asset.type.startsWith('text/')) asset.gzip = gzipSync(asset.body);
+  }
+  const json = (res, status, body) => {
+    if (status < 400 && res.invalidatesSummary) reader.invalidateSummary();
+    res.setHeader('Server-Timing', `app;dur=${(Number(process.hrtime.bigint()-res.startedAt)/1e6).toFixed(2)}`);
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(body));
+  };
   const server = createServer(async (req, res) => {
     const startedAt = process.hrtime.bigint();
+    res.startedAt = startedAt;
+    const requestId = randomBytes(8).toString('hex');
+    res.setHeader('X-Request-Id', requestId);
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
+    res.invalidatesSummary = req.method === 'POST' && (path === '/v1/activate' || path.startsWith('/v1/admin/licenses'));
     const loggable = !(path === '/health' || staticFiles.has(path));
     const requestedTrigger = req.headers['x-license-trigger'];
-    const trigger = new Set(['activate', 'periodic', 'manual', 'recovery']).has(requestedTrigger) ? requestedTrigger : 'unknown';
-    res.once('finish', () => {
+    const trigger = new Set(['activate', 'periodic', 'manual', 'recovery', 'launch']).has(requestedTrigger) ? requestedTrigger : 'unknown';
+    const logRequest = aborted => {
       if (!loggable) return;
       const durationMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
-      console.log(JSON.stringify({ event: 'request', method: req.method, path, status: res.statusCode, trigger, duration_ms: Math.round(durationMs * 100) / 100 }));
-    });
+      console.log(JSON.stringify({ event: aborted ? 'request_aborted' : 'request', request_id:requestId, method: req.method, path, status: aborted ? 499 : res.statusCode, trigger, duration_ms: Math.round(durationMs * 100) / 100 }));
+    };
+    res.once('finish', () => logRequest(false));
+    res.once('close', () => { if (!res.writableFinished) logRequest(true); });
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -51,11 +77,20 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
+      if ((req.method === 'GET' || req.method === 'HEAD') && path === '/') { res.writeHead(302, { Location:'/admin/' }); return res.end(); }
       if (req.method === 'GET' && path === '/health') return json(res, 200, { ok: true, service: 'niuniu-license', version: SERVICE_VERSION });
-      if (req.method === 'GET' && staticFiles.has(path)) {
-        const [body, type] = staticFiles.get(path);
-        res.setHeader('Cache-Control', 'public, max-age=300');
-        res.writeHead(200, { 'Content-Type': type }); return res.end(body);
+      if ((req.method === 'GET' || req.method === 'HEAD') && staticFiles.has(path)) {
+        const asset = staticFiles.get(path);
+        const versioned = url.searchParams.get('v') === asset.revision;
+        res.setHeader('Cache-Control', asset.type.startsWith('text/html') ? 'no-cache' : versioned ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
+        res.setHeader('Vary', 'Accept-Encoding'); res.setHeader('ETag', asset.etag);
+        res.setHeader('Content-Type', asset.type);
+        if ((req.headers['if-none-match'] || '').split(',').map(v=>v.trim()).includes(asset.etag)) { res.writeHead(304); return res.end(); }
+        const gzip = asset.gzip && (req.headers['accept-encoding'] || '').split(',').some(part => { const [name,...params]=part.trim().split(';'); return name==='gzip' && !params.some(p=>/^\s*q=0(?:\.0*)?\s*$/.test(p)); });
+        const body = gzip ? asset.gzip : asset.body;
+        if (gzip) res.setHeader('Content-Encoding','gzip');
+        res.setHeader('Content-Length',body.length);
+        res.writeHead(200); return res.end(req.method === 'HEAD' ? undefined : body);
       }
       const minute = Math.floor(Date.now() / 60000);
       for (const [k, v] of buckets) if (v.minute < minute) buckets.delete(k);
@@ -111,7 +146,12 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
         return json(res,200,await reader.query('legacy'));
       }
       if (req.method==='GET' && path==='/v1/admin/summary') return json(res,200,await reader.query('summary'));
-      if (req.method === 'GET' && path === '/v1/admin/network-config') return json(res, 200, store.networkSettings());
+      if (req.method === 'GET' && path === '/v1/admin/network-config/licenses') {
+        const query = String(url.searchParams.get('query') || '').trim();
+        if ([...query].length < 3) return json(res, 200, { licenses: [] });
+        return json(res, 200, await reader.query('page', { paged: '1', limit: '20', query, filter: 'all', type: 'all', sort: 'created' }));
+      }
+      if (req.method === 'GET' && path === '/v1/admin/network-config') return json(res, 200, store.networkSettings(url.searchParams.get('license_id') || ''));
       const detail=path.match(/^\/v1\/admin\/licenses\/([a-f0-9-]{36})$/);
       if(req.method==='GET' && detail) return json(res,200,await reader.query('detail',{id:detail[1],after:url.searchParams.get('after')}));
       if (req.method === 'GET' && path === '/v1/admin/public-key') return json(res, 200, { public_key: createPublicKey(key).export({ type: 'spki', format: 'pem' }) });

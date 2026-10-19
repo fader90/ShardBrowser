@@ -9,6 +9,7 @@ export function migrateAdminData(db) {
     CREATE INDEX IF NOT EXISTS license_expiry_sort ON licenses(coalesce(expires_at,253402300800),id);
     CREATE INDEX IF NOT EXISTS license_label ON licenses(label,id);
     CREATE INDEX IF NOT EXISTS license_state_expiry ON licenses(disabled,expires_at);
+    CREATE INDEX IF NOT EXISTS license_pending_created ON licenses(disabled,activated_at,created_at DESC,id DESC);
     CREATE INDEX IF NOT EXISTS activation_bound ON activations(license_id,unbound);
     CREATE INDEX IF NOT EXISTS activation_device ON activations(device_id,license_id);
     CREATE INDEX IF NOT EXISTS activation_history ON activations(license_id,created_at,id);`);
@@ -110,12 +111,14 @@ export class AdminReader {
     if(this.closed || this.pending.size>=8)return Promise.reject(new LicenseError('rate_limited',503));
     return new Promise((resolve,reject)=>{const id=++this.next;this.pending.set(id,{resolve,reject});this.worker.postMessage({id,method,input});});
   }
+  invalidateSummary() { if (!this.closed) this.worker.postMessage({method:'invalidate_summary'}); }
   close(){this.closed=true;this.fail();return this.worker.terminate();}
 }
 if (!isMainThread) {
   const db=new DatabaseSync(workerData.file,{readOnly:true,timeout:5000}); db.exec('PRAGMA query_only=ON');
   const data=new AdminData(db);
   parentPort.on('message',({id,method,input})=>{
+    if (method==='invalidate_summary') { data.summaryCache=null; return; }
     try { if(!['page','summary','detail','legacy'].includes(method))throw new LicenseError('invalid_value');parentPort.postMessage({id,result:data[method](input)}); }
     catch(error){parentPort.postMessage({id,error:{code:error instanceof LicenseError?error.message:'internal_error',status:error.status || 500}});}
   });

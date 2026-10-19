@@ -5,7 +5,7 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.7.24";
+  const ASSISTANT_VERSION = "1.7.26";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
@@ -2785,7 +2785,7 @@
               <label class="label">输入框 selector<input data-ai-field="inputSelector" value="${escapeHtml(aiConfig.inputSelector)}" /></label>
               <label class="label">语音 selector<input data-ai-field="voiceSelector" value="${escapeHtml(aiConfig.voiceSelector)}" /></label>
             </div>
-            <p class="hint">输入中文后，第一行翻译成目标语言，第二行再把第一行译回中文，用于核对语义是否一致。</p>
+            <p class="hint">输入校验使用普通翻译服务：第一行正译，第二行回译以核对语义。回车或点击发送只等待发送方向正译，不等待回译；语言方向相同时复用正译结果。</p>
             <div class="ai-settings-actions">
               <label class="check-row"><input type="checkbox" data-ai-field="showMessageButtons" ${aiConfig.showMessageButtons ? "checked" : ""} />显示消息译按钮</label>
               <label class="check-row"><input type="checkbox" data-ai-field="voiceEnabled" ${aiConfig.voiceEnabled ? "checked" : ""} />启用语音译</label>
@@ -4847,9 +4847,13 @@
     finally { messageTranslationInflight.delete(storageKey); }
 
     async function requestTranslation() {
+      const requestId = `tr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const startedAt = performance.now();
       const response = await extensionRequest({
         type: "shardx-translate",
         accountId: remoteSync.accountId,
+        requestId,
+        configVersion: translationServiceConfig.requestMode === "docker" ? remoteSync.configVersion : "",
         text: String(text),
         source,
         target,
@@ -4861,6 +4865,11 @@
       if (!response?.ok || !response.result || isTranslationError(response.result)) {
         throw new Error(response?.error || copy.serviceUnavailable);
       }
+      console.info("[niuniu:translation-timing]", {
+        requestId: response.server?.requestId || response.requestId || requestId,
+        clientDurationMs: Math.round(performance.now() - startedAt),
+        server: response.server,
+      });
       if (!translationResultMatchesTarget(response.result, target)) {
         throw new Error(`翻译服务未返回有效${languageLabel(target)}译文，原文未发送。`);
       }
@@ -4978,17 +4987,37 @@
       }
     }
 
-    const deadline = Date.now() + (bridgeUpdated ? 1200 : 300);
-    while (Date.now() <= deadline) {
-      if (!composer.isConnected || findComposer() !== composer) {
-        throw new Error("会话已变化，已停止替换草稿。");
-      }
-      if (composerText(composer) === text.trim()) return;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    const confirmed = await waitForComposerText(composer, text.trim(), bridgeUpdated ? 1200 : 300);
+    if (!composer.isConnected || findComposer() !== composer) {
+      throw new Error("会话已变化，已停止替换草稿。");
     }
-    if (!composer.isConnected || findComposer() !== composer || composerText(composer) !== text.trim()) {
+    if (!confirmed) {
       throw new Error("输入框未正确保存译文，已停止发送。");
     }
+  }
+
+  function waitForComposerText(composer, expected, timeoutMs) {
+    if (composerText(composer) === expected) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let settled = false;
+      const observer = new MutationObserver(check);
+      const finish = (matched) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        observer.disconnect();
+        composer.removeEventListener("input", check, true);
+        resolve(matched);
+      };
+      function check() {
+        if (!composer.isConnected || findComposer() !== composer) finish(false);
+        else if (composerText(composer) === expected) finish(true);
+      }
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      observer.observe(composer, { childList: true, subtree: true, characterData: true });
+      composer.addEventListener("input", check, true);
+      check();
+    });
   }
 
   function findSendButton(composer) {
@@ -5134,6 +5163,7 @@
     if (!state) return;
     state.sourceText = "";
     state.firstText = "";
+    state.firstTranslationKey = "";
     state.secondText = "";
     setComposerInputText(state.firstValue, "");
     setComposerInputText(state.secondValue, "");
@@ -5148,10 +5178,7 @@
   }
 
   async function requestComposerTranslation(text, source, target) {
-    const result = await requestAi("", text,"composer",{sourceLanguage:languageLabel(source),targetLanguage:languageLabel(target)});
-    const translated = parseAiTranslation(result, text).translated.replace(/^```[\s\S]*?\n|```$/g, "").trim();
-    if (!translated) throw new Error("AI 未返回有效译文");
-    return translated;
+    return fetchTranslation(text, target, source);
   }
 
   async function translateComposerInput(composer, state, direction = "roundtrip") {
@@ -5165,10 +5192,21 @@
     const firstTarget = aiConfig.inputSecondaryLanguage;
     const secondSource = inputTranslationReverseSource();
     const secondTarget = aiConfig.inputQuaternaryLanguage;
+    const conversationKey = currentConversation().key;
+    const previewKey = stableTranslationCacheKey(source, firstTarget, original);
+    const stillCurrent = () => composer.isConnected && findComposer() === composer
+      && currentConversation().key === conversationKey && composerText(composer) === original
+      && inputTranslationSource() === source && aiConfig.inputSecondaryLanguage === firstTarget
+      && inputTranslationReverseSource() === secondSource && aiConfig.inputQuaternaryLanguage === secondTarget
+      && stableTranslationCacheKey(source, firstTarget, original) === previewKey
+      && !sendingComposers.has(composer);
     try {
-      if (direction === "first" || !state.firstText) {
+      if (direction === "first" || !state.firstText || state.firstTranslationKey !== previewKey) {
         setComposerInputText(state.firstValue, "翻译中…", { pending: true });
-        state.firstText = await requestComposerTranslation(original, source, firstTarget);
+        const translated = await requestComposerTranslation(original, source, firstTarget);
+        if (!stillCurrent()) return;
+        state.firstText = translated;
+        state.firstTranslationKey = previewKey;
         setComposerInputText(state.firstValue, state.firstText);
       }
       if (direction === "first") {
@@ -5176,12 +5214,16 @@
         return;
       }
       setComposerInputText(state.secondValue, "回译中…", { pending: true });
-      state.secondText = await requestComposerTranslation(state.firstText, secondSource, secondTarget);
+      const reversed = await requestComposerTranslation(state.firstText, secondSource, secondTarget);
+      if (!stillCurrent()) return;
+      state.secondText = reversed;
       setComposerInputText(state.secondValue, state.secondText);
       setComposerInputText(state.status, "已完成双向翻译，请对比两行中文含义。");
     } catch (error) {
-      setComposerInputText(state.status, error.message || "输入翻译失败");
-      setComposerInputText(state.secondValue, "");
+      if (stillCurrent()) {
+        setComposerInputText(state.status, error.message || "输入翻译失败");
+        setComposerInputText(state.secondValue, "");
+      }
     } finally {
       state.translating = false;
       state.buttons.forEach((button) => { button.disabled = false; });
@@ -5242,6 +5284,7 @@
     state.dropListener = state.pasteListener;
     state.listener = (event) => {
       clearTimeout(state.timer);
+      if (sendingComposers.has(composer)) return;
       const original = composerText(composer);
       setComposerTranslationLayout(composer, state, Boolean(original));
       if (!original) {
@@ -5276,17 +5319,29 @@
     const original = composerText(composer);
     if (!shouldTranslateDraft(original)) return;
     const conversationKey = currentConversation().key;
+    const source = translationConfig.outgoingSource, target = translationConfig.outgoingTarget;
+    const requestKey = stableTranslationCacheKey(source, target, original);
+    const sameTranslation = () => translationConfig.outgoingSource === source && translationConfig.outgoingTarget === target
+      && stableTranslationCacheKey(source, target, original) === requestKey;
     sendingComposers.add(composer);
+    const previewState = composerInputStates.get(composer);
+    if (previewState) clearTimeout(previewState.timer);
     composerStatus(composer, copy.pendingOutgoing);
     try {
-      const translated = await fetchTranslation(original, translationConfig.outgoingTarget, translationConfig.outgoingSource);
+      const translationStartedAt = performance.now();
+      const readyPreview = previewState?.sourceText === original && previewState.firstTranslationKey === requestKey
+        ? previewState.firstText : "";
+      const translated = readyPreview || await fetchTranslation(original, target, source);
+      const translationDurationMs = Math.round(performance.now() - translationStartedAt);
       if (!composer.isConnected || findComposer() !== composer
-          || currentConversation().key !== conversationKey || composerText(composer) !== original) {
+          || currentConversation().key !== conversationKey || composerText(composer) !== original || !sameTranslation()) {
         composerStatus(composer, "会话或草稿已变化，已停止发送。", true);
         return;
       }
+      const composerStartedAt = performance.now();
       await replaceComposerText(composer, translated);
-      if (currentConversation().key !== conversationKey || composerText(composer) !== translated.trim()) {
+      const composerDurationMs = Math.round(performance.now() - composerStartedAt);
+      if (currentConversation().key !== conversationKey || composerText(composer) !== translated.trim() || !sameTranslation()) {
         throw new Error("会话或草稿已变化，已停止发送。");
       }
       if (!translationResultMatchesTarget(composerText(composer), translationConfig.outgoingTarget)) {
@@ -5302,6 +5357,8 @@
       allowNextSendClick.add(composer);
       rememberOutgoingOriginal(conversationKey, translated.trim(), original);
       try { sendButton.click(); } finally { allowNextSendClick.delete(composer); }
+      const seconds = (value) => `${(value / 1000).toFixed(2)} 秒`;
+      composerStatus(composer, `译文已提交发送 · 翻译 ${seconds(translationDurationMs)} · 输入框更新 ${seconds(composerDurationMs)}`);
     } catch (error) {
       composerStatus(composer, error.message || copy.translateFailed, true);
     } finally {

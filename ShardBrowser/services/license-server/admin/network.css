@@ -1,0 +1,20 @@
+.network-import{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:7px;background:#fff}
+#network-config-dialog{width:min(860px,calc(100vw - 32px));height:min(94dvh,1000px);max-height:94dvh;max-width:none;margin:auto;inset:0;border-radius:14px;overflow:hidden}
+#network-config-form{height:100%;display:flex;flex-direction:column}
+#network-config-form>.dialog-heading,#network-config-form>.dialog-footer{flex:none}
+#network-config-form>.drawer-body{min-height:0;flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:16px}
+#network-config-form .registry-heading{padding:6px 0}
+#network-config-form .switch-row{margin:0;align-self:center;justify-self:start}
+#network-config-form .form-grid{align-items:center}
+#network-config-form .network-proxy-list{flex:none}
+.network-import summary{cursor:pointer;font-weight:600}
+.network-import label{margin-top:12px}
+.network-import textarea{min-height:130px;font-family:ui-monospace,SFMono-Regular,monospace;line-height:1.5}
+.network-config-dialog-note{margin-bottom:15px}
+#network-pre-proxy-field[hidden],#network-license-search-field[hidden],#network-license-choice-field[hidden],#network-inherit-field[hidden]{display:none}
+.network-proxy-row{padding:15px;border:1px solid var(--line);border-radius:7px;background:#fbfcfa}
+.network-proxy-heading{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+.network-proxy-heading button{min-height:30px;padding:4px 9px;font-size:11px}
+.switch-row{display:flex;flex-direction:row;align-items:center;gap:10px;padding:10px 0}
+.switch-row input{width:17px;height:17px;min-height:0;padding:0}
+@media(max-width:760px){.network-proxy-row .form-grid{grid-template-columns:1fr;gap:12px}#network-config-dialog{width:calc(100vw - 16px);height:96dvh;max-height:96dvh}#network-config-form .form-grid{grid-template-columns:1fr}#network-config-form .switch-row{align-self:flex-start}}

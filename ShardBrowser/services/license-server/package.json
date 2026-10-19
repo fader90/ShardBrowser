@@ -1,12 +1,16 @@
 {
   "name": "niuniu-license-server",
-  "version": "1.2.5",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test tests/*.test.mjs",
-    "init": "node init.mjs"
+    "init": "node init.mjs",
+    "test:ui": "node --test tests/admin-ui.browser.mjs",
+    "test:local": "node scripts/debug-local.mjs"
   }
 }

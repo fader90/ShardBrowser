@@ -2,11 +2,12 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
+const os=require('node:os');
 const http=require('node:http');
 const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'..'),version=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8')).version;
 const scripts=['sync-client.js','sync-background.js','background.js','floating-tools.js','chat-export.js','chat-export-floating.js','voice-manager.js','content.js'];
-const out=path.resolve(root,'../artifacts/defaults');
+const out=process.env.DEFAULTS_BROWSER_ARTIFACTS || path.join(os.tmpdir(),'niuniu-defaults-browser');
 const html=`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>默认配置 SAMPLE 验证</title><link rel="icon" href="data:,"><style>body{margin:0;background:#f4f7f5;font:15px sans-serif;color:#234536}#main{margin:40px;padding:24px;background:white;border-radius:12px}header{position:relative;height:140px;display:flex;align-items:flex-start;justify-content:space-between;padding:18px 12px}header [aria-label="Search"]{margin-left:auto}header button{width:42px;height:36px;background:#fff;border:1px solid #ddd}h1{font-size:20px}</style><div id="main"><header><span data-testid="conversation-info-header-chat-title">SAMPLE 客户</span><button aria-label="Search" type="button">⌕</button><button aria-label="Menu" type="button">⋮</button></header><h1>默认配置本地验收</h1><p>无真实客户数据，不连接 WhatsApp 或上游服务。</p><footer></footer></div><div id="pane-side" data-testid="chat-list"></div>
 <script>
 // Explicitly incomplete loopback connection: production now pre-fills a

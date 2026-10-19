@@ -126,7 +126,7 @@
     "secrets.ZHIPU_API_KEY": "智谱Key；在本区可热修改。",
     "secrets.GOOGLE_TRANSLATE_API_KEY": "Google Cloud Translation API Key；普通翻译使用官方 v2 API；在本区可热修改。",
     "secrets.GOOGLE_CLOUD_TTS_API_KEY": "Google 语音 / Cloud TTS API Key；在本区可热修改。",
-    "secrets.SOCKS5_PROXY": "所有上游请求使用的SOCKS5代理地址；格式 socks5://host:port，可带URL编码的用户名密码；在本区可热修改。",
+    "secrets.SOCKS5_PROXY": "除智谱外的上游请求使用的SOCKS5代理地址；智谱翻译和模型列表固定直连；格式 socks5://host:port，可带URL编码的用户名密码；在本区可热修改。",
     "secrets.GEMINI_API_BASE_URL": "Gemini基础URL（含/v1beta）；在本区可热修改。",
     "secrets.OPENAI_CHAT_URL": "OpenAI Chat完整请求URL（含/chat/completions）；在本区可热修改。",
     "secrets.OPENAI_RESPONSES_URL": "OpenAI Responses完整请求URL（含/responses）；在本区可热修改。",

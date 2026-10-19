@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "niuniu",
-  "version": "2.0.5",
+  "version": "2.1.0",
   "identifier": "com.niuniu.launcher",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -33,7 +33,8 @@
       "signingIdentity": "-"
     },
     "resources": [
-      "browser-extension"
+      "browser-extension",
+      "resources/sing-box"
     ],
     "icon": [
       "icons/32x32.png",

@@ -7,7 +7,7 @@ import { toast } from "../../../shared/model/toast";
 import { useT } from "../../../shared/i18n";
 import { PS_SIGNATURES } from "../../../entities/proxyshard";
 import type { ProxyEntry } from "../../../entities/proxy";
-import { proxySave } from "../../../entities/proxy";
+import { NetworkCheckControl, proxySave } from "../../../entities/proxy";
 import { psActive, psSignatureSet } from "../../../entities/proxyshard";
 
 export function ProxyEditor({ initial, onClose, onSaved }: {
@@ -93,6 +93,7 @@ export function ProxyEditor({ initial, onClose, onSaved }: {
           <Field label={t("proxyEditor.usernameLabel")} value={p.username} onChange={(v: string) => setP({ ...p, username: v })} />
           <Field label={t("proxyEditor.passwordLabel")} value={p.password} onChange={(v: string) => setP({ ...p, password: v })} type="password" />
         </div>
+        <NetworkCheckControl entry={p} disabled={!p.host.trim() || !Number.isInteger(p.port) || p.port < 1 || p.port > 65535} />
         {orderId && (
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1">

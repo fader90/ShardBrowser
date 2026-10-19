@@ -7,6 +7,11 @@ let nextCursor = null;
 let loadVersion = 0;
 let loadController = null;
 let detailVersion = 0;
+let cacheVersion = 0;
+let summaryVersion = 0;
+let summaryPending = null;
+const detailCache = new Map();
+const detailPending = new Map();
 let searchTimer;
 const pageCache = new Map();
 let total = 0;
@@ -22,11 +27,19 @@ let bindTarget = null;
 let deleteTarget = null;
 let issued = null;
 let loading = false;
-let networkConfig = { enabled: false, proxies: [], rotation: 'round_robin', geo_provider: 'ipwho.is' };
+let networkConfig = { scope: 'global', enabled: false, proxies: [], rotation_enabled: false, selected_proxy_id: '', pre_proxy_id: '', geo_provider: 'ipwho.is' };
+let activeNetworkLicenseId = '';
+let networkLicenseSearchTimer;
+let networkConfigLoaded = false;
 const busyDialogs = new Set();
 const $ = id => document.getElementById(id);
 const SESSION_TOKEN_KEY = 'niuniu-license-admin-token';
 const messages = {
+  invalid_network_settings: '请检查出口开关、主节点、轮循和 Geo-IP 配置。',
+  invalid_network_proxy: '地址需为 socks5://、socks5h://、http://、https:// 或 hysteria2:// 格式。',
+  network_proxy_required: '启用软件出口前，请选择主节点或开启轮循并添加节点。',
+  network_chain_requires_udp: 'Hysteria 2 主节点使用 UDP，请选择 SOCKS5 或 Hysteria 2 前置节点，或关闭前置。HTTP/HTTPS 前置仅支持 TCP。',
+  origin_denied: '请求来源与服务地址不一致，请检查反向代理是否保留原始 Host。',
   unauthorized: '管理令牌不正确或已失效，请重新登录。', rate_limited: '操作过于频繁，请一分钟后重试。',
   search_too_short: '请输入至少 3 个字符进行搜索，可搜索客户、码尾号或设备。',
   invalid_value: '请检查客户备注、授权期限和设备数量。', not_found: '记录不存在，请刷新列表。', internal_error: '服务器处理失败，请稍后重试。',
@@ -50,57 +63,231 @@ function showWorkspace() {
   $('admin-token').value = '';
   $('login').hidden = true; $('workspace').hidden = false; $('logout').hidden = false; $('new-license').disabled = false;
   document.body.classList.remove('auth-locked');
-  void loadNetworkConfig().catch(e => message('网络出口配置读取失败：' + e.message, true));
+  $('network-config-edit').disabled = true;
+  void loadNetworkConfig().catch(e => message('网络出口配置读取失败：' + e.message, true))
+    .finally(() => { $('network-config-edit').disabled = false; });
 }
 function showNetworkConfig(value) {
+  networkConfigLoaded = true;
   networkConfig = value;
+  if (value.scope === 'global') activeNetworkLicenseId = '';
   const summary = $('network-config-summary');
-  summary.textContent = `${value.enabled ? '全局出口已启用' : '全局出口已关闭'} · ${value.proxies.length} 条前置代理 · ${value.rotation === 'random' ? '随机选择' : '顺序轮循'} · Geo-IP：${value.geo_provider}`;
+  if (value.scope === 'global') summary.textContent = `${value.enabled ? '软件出口已启用' : '软件出口已关闭'} · ${value.proxies.length} 个节点 · ${value.rotation_enabled ? '主节点顺序轮循' : '固定主节点'} · Geo-IP：${value.geo_provider}`;
 }
 function renderNetworkProxies(value) {
   const list = $('network-proxy-list'); list.replaceChildren();
   value.forEach((proxy, index) => {
     const card = node('section', null, 'network-proxy-row');
     const heading = node('div', null, 'network-proxy-heading');
-    heading.append(node('strong', proxy.label || `前置代理 ${index + 1}`));
-    const remove = button('删除', () => { value.splice(index, 1); renderNetworkProxies(value); }); remove.classList.add('danger-outline'); heading.append(remove); card.append(heading);
+    let scheme = '代理节点';
+    try { scheme = new URL(proxy.endpoint).protocol.replace(':', '').toUpperCase(); } catch {}
+    heading.append(node('strong', `${proxy.label || `代理节点 ${index + 1}`} · ${scheme}`));
+    const remove = button('删除', () => { const draft = networkDraft(); draft.splice(index, 1); renderNetworkProxies(draft); }); remove.classList.add('danger-outline'); heading.append(remove); card.append(heading);
     const grid = node('div', null, 'form-grid');
-    for (const [key, label, type, placeholder] of [['label','备注名称','text','可选名称'],['endpoint','代理地址','text','socks5h://host:port 或 http://host:port'],['username','用户名','text',proxy.username_configured ? '已配置；留空保留原用户名' : '代理用户名'],['password','密码','password',proxy.password_configured ? '已配置；留空保留原密码' : '代理认证密码']]) {
+    const protocolLabel = node('label'); protocolLabel.append(node('span', '协议'));
+    const protocolSelect = document.createElement('select');
+    for (const [key, label] of [['socks5', 'SOCKS5'], ['http', 'HTTP'], ['https', 'HTTPS'], ['hysteria2', 'Hysteria 2']]) {
+      const option = document.createElement('option'); option.value = key; option.textContent = label; protocolSelect.append(option);
+    }
+    try { const current = new URL(proxy.endpoint).protocol.replace(':', ''); protocolSelect.value = current === 'socks5h' ? 'socks5' : current; } catch {}
+    protocolSelect.dataset.networkProtocol = 'true';
+    protocolLabel.append(protocolSelect); grid.append(protocolLabel);
+    for (const [key, label, type, placeholder] of [['label','备注名称','text','可选名称'],['endpoint','代理地址','text','socks5://host:port、https://host:port 或 hysteria2://host:port'],['username','用户名 / Hysteria 认证','text',proxy.username_configured ? '已配置；留空保留' : 'SOCKS5 / HTTP 用户名；Hysteria 认证可填此处'],['password','密码 / Hysteria 认证','password',proxy.password_configured ? '已配置；留空保留' : '代理认证密码']]) {
       const field = document.createElement('label'); field.append(node('span',label)); const input = document.createElement('input'); input.type=type; input.value=proxy[key] || ''; input.placeholder=placeholder; input.autocomplete='off'; input.dataset.networkField=key; field.append(input); grid.append(field);
     }
-    card.append(grid); card.dataset.networkId=proxy.id || ''; list.append(card);
+    protocolSelect.addEventListener('change', () => {
+      const endpoint = card.querySelector('[data-network-field="endpoint"]');
+      endpoint.value = endpoint.value.replace(/^[a-z][a-z0-9+.-]*:\/\//i, protocolSelect.value + '://');
+      if (!endpoint.value) endpoint.placeholder = protocolSelect.value + '://host:port';
+    });
+    card.append(grid); card.dataset.networkId=proxy.id || '';
+    card.dataset.usernameConfigured = String(Boolean(proxy.username_configured));
+    card.dataset.passwordConfigured = String(Boolean(proxy.password_configured)); list.append(card);
   });
+  refreshNodeSelectors();
 }
-async function loadNetworkConfig() { showNetworkConfig(await api('/v1/admin/network-config')); }
-function openNetworkConfig() {
+async function loadNetworkConfig(licenseId = '') {
+  const session = token;
+  const value = await api('/v1/admin/network-config' + (licenseId ? '?license_id=' + encodeURIComponent(licenseId) : ''));
+  if (token && token === session) showNetworkConfig(value);
+  return value;
+}
+function networkDraft() {
+  return [...$('network-proxy-list').children].map(row => Object.fromEntries([
+    ['id', row.dataset.networkId || crypto.randomUUID()],
+    ['username_configured', row.dataset.usernameConfigured === 'true'],
+    ['password_configured', row.dataset.passwordConfigured === 'true'],
+    ...[...row.querySelectorAll('[data-network-field]')].map(field => [field.dataset.networkField, field.dataset.networkField === 'password' ? field.value : field.value.trim()]),
+  ]));
+}
+function refreshNodeSelectors(selected = $('network-selected-proxy').value, pre = $('network-pre-proxy').value) {
+  const draft = networkDraft();
+  for (const [id, value, placeholder] of [['network-selected-proxy', selected, '请选择固定主节点'], ['network-pre-proxy', pre, '不使用前置节点']]) {
+    const select = $(id); if (!select) continue;
+    const empty = document.createElement('option'); empty.value = ''; empty.textContent = placeholder;
+    select.replaceChildren(empty);
+    draft.forEach((proxy, index) => {
+      const option = document.createElement('option'); option.value = proxy.id;
+      option.textContent = proxy.label || `代理节点 ${index + 1}`;
+      select.append(option);
+    });
+    select.value = value && draft.some(proxy => proxy.id === value) ? value : '';
+  }
+}
+function setNetworkEditorDisabled(disabled) {
+  $('network-enabled').disabled = disabled;
+  $('network-rotation-enabled').disabled = disabled;
+  $('network-geo-provider').disabled = disabled;
+  $('network-selected-proxy').disabled = disabled || $('network-rotation-enabled').checked;
+  $('network-pre-proxy-enabled').disabled = disabled;
+  $('network-pre-proxy').disabled = disabled || !$('network-pre-proxy-enabled').checked;
+  $('network-proxy-add').disabled = disabled;
+  $('network-import-protocol').disabled = disabled;
+  $('network-import-text').disabled = disabled;
+  $('network-import-apply').disabled = disabled;
+  $('network-proxy-list').querySelectorAll('input,select,button').forEach(field => { field.disabled = disabled; });
+}
+function renderNetworkEditor(value) {
+  document.querySelector('.network-import').open = false;
+  $('network-enabled').checked = value.enabled;
+  $('network-rotation-enabled').checked = value.rotation_enabled;
+  $('network-geo-provider').value = value.geo_provider;
+  $('network-inherit-global').checked = value.inherit_global;
+  $('network-inherit-field').hidden = value.scope !== 'license';
+  $('network-inherit-global').checked = value.scope === 'license' && value.inherit_global;
+  renderNetworkProxies(value.proxies.map(proxy => ({ ...proxy, password: '' })));
+  refreshNodeSelectors(value.selected_proxy_id, value.pre_proxy_id);
+  $('network-pre-proxy-enabled').checked = Boolean(value.pre_proxy_id);
+  $('network-pre-proxy-field').hidden = !value.pre_proxy_id;
+  $('network-pre-proxy').value = value.pre_proxy_id || '';
+  $('network-selected-proxy').disabled = value.rotation_enabled || (value.scope === 'license' && value.inherit_global);
+  $('network-pre-proxy').disabled = !value.pre_proxy_id && !value.proxies.length;
+  setNetworkEditorDisabled(value.scope === 'license' && value.inherit_global);
+  $('network-inherit-global').disabled = false;
+}
+async function searchNetworkLicenses(query) {
+  const select = $('network-license-choice');
+  select.replaceChildren(Object.assign(document.createElement('option'), { value: '', textContent: query.length >= 3 ? '搜索中…' : '输入至少 3 个字符' }));
+  if (query.length < 3) return;
+  try {
+    const result = await api('/v1/admin/network-config/licenses?query=' + encodeURIComponent(query));
+    select.replaceChildren(Object.assign(document.createElement('option'), { value: '', textContent: result.licenses.length ? '选择授权' : '没有匹配的授权' }));
+    result.licenses.forEach(license => {
+      const option = document.createElement('option'); option.value = license.id; option.textContent = `${license.label} · ${license.hint}`; select.append(option);
+    });
+  } catch (error) { $('network-config-error').textContent = error.message; }
+}
+async function openNetworkConfig(licenseId = '', licenseLabel = '') {
+  const globalValue = await loadNetworkConfig();
   $('network-config-error').textContent = '';
-  $('network-enabled').checked = networkConfig.enabled;
-  $('network-rotation').value = networkConfig.rotation;
-  $('network-geo-provider').value = networkConfig.geo_provider;
-  renderNetworkProxies(networkConfig.proxies.map(proxy => ({ ...proxy, password: '' })));
+  $('network-scope').value = 'global'; activeNetworkLicenseId = '';
+  $('network-license-search-field').hidden = true; $('network-license-choice-field').hidden = true;
+  $('network-license-search').value = ''; $('network-license-choice').replaceChildren(Object.assign(document.createElement('option'), { value: '', textContent: '先搜索并选择授权' }));
+  renderNetworkEditor(globalValue);
+  if (licenseId) {
+    $('network-scope').value = 'license'; activeNetworkLicenseId = licenseId;
+    $('network-license-search-field').hidden = false; $('network-license-choice-field').hidden = false;
+    const option = document.createElement('option'); option.value = licenseId; option.textContent = licenseLabel; $('network-license-choice').append(option); $('network-license-choice').value = licenseId;
+    renderNetworkEditor(await loadNetworkConfig(licenseId));
+  }
   $('network-config-dialog').showModal();
 }
-$('network-config-edit').addEventListener('click', openNetworkConfig);
+$('network-config-edit').addEventListener('click', () => { void openNetworkConfig().catch(e => message('网络出口配置读取失败：' + e.message, true)); });
+$('network-scope').addEventListener('change', async () => {
+  const isLicense = $('network-scope').value === 'license';
+  $('network-license-search-field').hidden = !isLicense; $('network-license-choice-field').hidden = !isLicense;
+  $('network-inherit-field').hidden = !isLicense; $('network-inherit-global').checked = isLicense;
+  activeNetworkLicenseId = '';
+  if (!isLicense) { const value = await loadNetworkConfig(); renderNetworkEditor(value); }
+  else setNetworkEditorDisabled(true);
+});
+$('network-license-search').addEventListener('input', () => {
+  clearTimeout(networkLicenseSearchTimer);
+  networkLicenseSearchTimer = setTimeout(() => { void searchNetworkLicenses($('network-license-search').value.trim()); }, 250);
+});
+$('network-license-choice').addEventListener('change', async () => {
+  const id = $('network-license-choice').value;
+  activeNetworkLicenseId = id;
+  if (!id) { setNetworkEditorDisabled(true); return; }
+  try { const value = await loadNetworkConfig(id); renderNetworkEditor(value); }
+  catch (error) { $('network-config-error').textContent = error.message; }
+});
+$('network-inherit-global').addEventListener('change', async () => {
+  if ($('network-inherit-global').checked && activeNetworkLicenseId) {
+    try {
+      const value = await api('/v1/admin/network-config');
+      renderNetworkEditor({ ...value, scope: 'license', inherit_global: true });
+    } catch (error) { $('network-config-error').textContent = error.message; }
+  } else setNetworkEditorDisabled(false);
+});
+$('network-rotation-enabled').addEventListener('change', () => { $('network-selected-proxy').disabled = $('network-rotation-enabled').checked; });
+$('network-pre-proxy-enabled').addEventListener('change', () => { $('network-pre-proxy-field').hidden = !$('network-pre-proxy-enabled').checked; $('network-pre-proxy').disabled = !$('network-pre-proxy-enabled').checked; });
+$('network-proxy-list').addEventListener('input', () => refreshNodeSelectors());
 $('network-proxy-add').addEventListener('click', () => {
   const rows = [...$('network-proxy-list').children];
   if (rows.length >= 20) { $('network-config-error').textContent = '最多可配置 20 条前置代理。'; return; }
-  const proxies = rows.map(row => Object.fromEntries([
-    ['id', row.dataset.networkId],
-    ...[...row.querySelectorAll('[data-network-field]')].map(field => [field.dataset.networkField, field.value]),
-  ]));
+  const proxies = networkDraft();
   proxies.push({ id: crypto.randomUUID(), label: '', endpoint: '', username: '', password: '' });
   renderNetworkProxies(proxies);
 });
+$('network-import-apply').addEventListener('click', () => {
+  const draft = networkDraft();
+  const protocol = $('network-import-protocol').value;
+  const rows = $('network-import-text').value.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  const imported = [];
+  for (const rawLine of rows) {
+    const [source, ...commentParts] = rawLine.split(/\s+#\s*/);
+    const comment = commentParts.join(' ').trim();
+    let address = source.trim(); let endpoint = address; let username = ''; let password = '';
+    try {
+      if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) {
+        if (protocol === 'hysteria2' && address.includes('@')) endpoint = `hysteria2://${address}`;
+        else if (address.includes('@')) endpoint = `${protocol}://${address}`;
+        else {
+          const pieces = address.split(':');
+          if (pieces.length >= 4 && /^(\d+)$/.test(pieces[1])) {
+            const port = pieces[1]; username = pieces[2]; password = pieces.slice(3).join(':'); endpoint = `${protocol}://${pieces[0]}:${port}`;
+          } else endpoint = `${protocol}://${address}`;
+        }
+      }
+      endpoint = endpoint.replace(/^hy2:\/\//i, 'hysteria2://');
+      const parsed = new URL(endpoint);
+      if (!['socks5:', 'socks5h:', 'http:', 'https:', 'hysteria2:'].includes(parsed.protocol) || !parsed.hostname) throw new Error('Invalid proxy protocol');
+      let fragmentLabel = '';
+      if (parsed.hash) { fragmentLabel = decodeURIComponent(parsed.hash.slice(1)); parsed.hash = ''; }
+      if (parsed.username || parsed.password) {
+        if (parsed.protocol === 'hysteria2:') password = decodeURIComponent(parsed.username) + (parsed.password ? ':' + decodeURIComponent(parsed.password) : '');
+        else { username = decodeURIComponent(parsed.username); password = decodeURIComponent(parsed.password); }
+        parsed.username = ''; parsed.password = '';
+      }
+      endpoint = parsed.toString();
+      const label = fragmentLabel || (comment.match(/country\s*=\s*([a-z]{2})/i) || [])[1] || parsed.hostname;
+      imported.push({ id: crypto.randomUUID(), label, endpoint, username, password });
+    } catch { $('network-config-error').textContent = `第 ${imported.length + 1} 行节点格式有误，请检查地址和端口。`; return; }
+  }
+  if (!imported.length) { $('network-config-error').textContent = '没有可导入的节点。'; return; }
+  if (draft.length + imported.length > 20) { $('network-config-error').textContent = '最多可配置 20 个节点。'; return; }
+  const unique = [...draft];
+  for (const proxy of imported) if (!unique.some(other => other.endpoint === proxy.endpoint && other.username === proxy.username)) unique.push(proxy);
+  renderNetworkProxies(unique); $('network-import-text').value = '';
+  $('network-config-error').textContent = '';
+});
 $('network-config-form').addEventListener('submit', event => {
   event.preventDefault();
-  const proxies = [...$('network-proxy-list').children].map(row => Object.fromEntries([
-    ['id', row.dataset.networkId || crypto.randomUUID()],
-    ...[...row.querySelectorAll('[data-network-field]')].map(field => [field.dataset.networkField, field.value.trim()]),
-  ]));
-  const body = { enabled: $('network-enabled').checked, rotation: $('network-rotation').value, geo_provider: $('network-geo-provider').value, proxies };
+  const proxies = networkDraft();
+  const scope = $('network-scope').value;
+  if (scope === 'license' && !activeNetworkLicenseId) { $('network-config-error').textContent = '请先搜索并选择授权。'; return; }
+  const body = { scope, ...(scope === 'license' ? { license_id: activeNetworkLicenseId, inherit_global: $('network-inherit-global').checked } : {}),
+    enabled: $('network-enabled').checked, rotation_enabled: $('network-rotation-enabled').checked,
+    selected_proxy_id: $('network-selected-proxy').value, pre_proxy_id: $('network-pre-proxy-enabled').checked ? $('network-pre-proxy').value : '',
+    geo_provider: $('network-geo-provider').value, proxies };
   submit('network-config-dialog', event.submitter, 'network-config-error', async () => {
-    const saved = await api('/v1/admin/network-config', body);
-    showNetworkConfig(saved); $('network-config-dialog').close(); message('网络出口配置已保存；设备将在下次联网续验后收到更新。');
+    let saved;
+    try { saved = await api('/v1/admin/network-config', body); }
+    catch (e) { networkConfigLoaded = false; throw e; }
+    renderNetworkEditor(saved);
+    if (scope === 'global') showNetworkConfig(saved); else await loadNetworkConfig();
+    $('network-config-dialog').close(); message('网络出口配置已保存；设备联网续验或下次启动浏览器时同步，运行中的浏览器需停止后重新启动。');
   });
 });
 function clearSessionToken() {
@@ -108,19 +295,35 @@ function clearSessionToken() {
 }
 async function api(path, body, signal) {
   const controller = new AbortController();
-  if (signal) signal.addEventListener('abort', () => controller.abort(), { once:true });
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const abort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', abort, { once:true });
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
   try {
     const res = await fetch(path, { method: body === undefined ? 'GET' : 'POST', signal: controller.signal,
       headers: { Authorization: 'Bearer ' + token, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    const value = await res.json();
-    if (!res.ok) { const e = new Error(messages[value.error] || '操作失败，请刷新列表后重试。'); e.code = value.error; throw e; }
+    const requestId = res.headers.get('X-Request-Id');
+    let value;
+    try { value = await res.json(); } catch (e) {
+      if (controller.signal.aborted) throw e;
+      // A response body interrupted in transit rejects with TypeError; it is
+      // a transport failure even when the HTTP headers have already arrived.
+      if (e instanceof TypeError) throw e;
+      throw new Error(`服务返回了非 JSON 响应（HTTP ${res.status}），请检查反向代理或 CDN 返回的页面。${requestId ? ' 请求编号：' + requestId : ''}`);
+    }
+    if (!res.ok) { const e = new Error((messages[value.error] || `请求失败（HTTP ${res.status}），请刷新核对结果。`) + (requestId ? ' 请求编号：' + requestId : '')); e.code = value.error; throw e; }
+    if (body !== undefined) {
+      cacheVersion++; summaryVersion++; pageCache.clear(); detailCache.clear(); detailPending.clear(); summary.as_of = 0;
+    }
     return value;
   } catch (e) {
-    if (e.name === 'AbortError') throw new Error('请求超时。请刷新列表核对结果后再操作，避免重复提交。');
+    if (signal?.aborted) throw e;
+    if (timedOut) throw new Error('请求超时。结果尚未确认，请重新读取配置或刷新列表核对，避免重复提交。');
+    if (e instanceof TypeError) throw new Error('连接中断，未收到服务响应。请检查网络、反向代理或 CDN；保存结果尚未确认，请重新打开配置核对后再提交。');
     throw e;
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
 }
 let captchaId = '';
 async function loadCaptcha() {
@@ -152,7 +355,7 @@ function resetView() {
   selected.clear(); page = 1; cursors = [null];
   void load(false).catch(e => message(e.message,true));
 }
-function render() {
+function renderMetrics() {
   const all = summary.all;
   const counts = summary;
   for (const key of ['all','active','pending','expiring','disabled']) $('nav-' + key).textContent = counts[key];
@@ -160,6 +363,20 @@ function render() {
   $('metric-total-note').textContent = '全部客户授权';
   $('metric-active').textContent = counts.active; $('metric-expiring').textContent = counts.expiring;
   $('metric-devices').textContent = counts.devices;
+}
+async function refreshSummary() {
+  if (summaryPending?.version === summaryVersion) return;
+  const version = ++summaryVersion;
+  summaryPending = { version };
+  try {
+    const stats = await api('/v1/admin/summary');
+    if (version !== summaryVersion || !token) return;
+    summary = stats; total = stats.all; renderMetrics();
+  } catch (e) { if (version === summaryVersion && token) message('统计读取失败：' + e.message, true); }
+  finally { if (summaryPending?.version === version) summaryPending = null; }
+}
+function render() {
+  renderMetrics();
   document.querySelectorAll('[data-filter]').forEach(btn => { btn.classList.toggle('active', btn.classList.contains('nav-item') && btn.dataset.filter === filter); btn.classList.toggle('selected', btn.parentElement.classList.contains('filter-tabs') && btn.dataset.filter === filter); btn.setAttribute('aria-pressed', String(btn.dataset.filter === filter)); });
   $('registry-title').firstChild.textContent = (filter === 'all' ? '授权列表' : stateText[filter] + '授权') + ' ';
   const size = Number($('page-size').value);
@@ -178,6 +395,7 @@ function render() {
     const seats = node('td'); const seat = node('span', `${boundCount(row)} / ${row.max_devices}`, 'seat'); const bar = node('span', null, 'seat-bar'); const fill = node('span', null, 'seat-fill'); fill.style.setProperty('--fill', `${Math.min(100, boundCount(row) / row.max_devices * 100)}%`); bar.append(fill); seat.append(bar); seats.append(seat);
     const created = node('td', date(row.created_at, true));
     const controls = node('td'); const actions = node('div', null, 'row-actions'); actions.append(button('详情 / 编辑', () => openDetail(row.id)));
+    actions.append(button('网络出口', () => { void openNetworkConfig(row.id, row.label + ' · ' + row.hint).catch(error => message(error.message, true)); }));
     const canBind = !row.disabled && (row.expires_at === null || row.expires_at > Date.now() / 1000) && boundCount(row) < row.max_devices;
     if (canBind) actions.append(button('绑定设备', () => openBindDialog(row)));
     actions.append(button('续期', () => openAction('renew', [row.id]))); controls.append(actions);
@@ -205,16 +423,16 @@ async function load(refresh = true) {
   loading = true; $('reload').disabled = true; $('workspace').setAttribute('aria-busy','true');
   $('prev-page').disabled = true; $('next-page').disabled = true;
   try {
-    const [value,stats] = await Promise.all([
-      cached && Date.now()-cached.at<30000 ? cached.value : api('/v1/admin/licenses?'+key,undefined,controller.signal),
-      refresh || !summary.as_of ? api('/v1/admin/summary',undefined,controller.signal) : summary,
-    ]);
+    // Render the requested page as soon as it arrives; statistics can take
+    // longer on a large database and must not hold up navigation.
+    const value = cached && Date.now()-cached.at<30000 ? cached.value : await api('/v1/admin/licenses?'+key,undefined,controller.signal);
     if (version !== loadVersion) return;
-    licenses=value.licenses; summary=stats; total=stats.all;
+    licenses=value.licenses;
     hasMore=value.has_more; nextCursor=value.next_cursor;
     pageCache.set(key,{at:Date.now(),value}); if(pageCache.size>10)pageCache.delete(pageCache.keys().next().value);
     const ids = new Set(licenses.map(r=>r.id)); selected = new Set([...selected].filter(id=>ids.has(id)));
     $('last-loaded').textContent = '最近刷新 ' + new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
+    if (refresh || !summary.as_of || Date.now()/1000-summary.as_of>=30) void refreshSummary();
   } catch (e) { if(version===loadVersion)throw e; }
   finally {
     if(version===loadVersion){ loading=false; $('reload').disabled=false; $('workspace').setAttribute('aria-busy','false'); render(); }
@@ -224,9 +442,26 @@ async function fetchDetail(id, more = false) {
   const version=++detailVersion;
   const existing=detailRow?.id===id ? detailRow : licenses.find(row=>row.id===id);
   const after=more ? existing?.devices_cursor || 0 : 0;
-  const value=await api(`/v1/admin/licenses/${id}?after=${after}`);
+  const key = `${id}:${after}`, generation = cacheVersion;
+  let cached = detailCache.get(key);
+  let value;
+  if (cached && Date.now()-cached.at<15000) value = cached.value;
+  else {
+    let pending = detailPending.get(key);
+    if (!pending) {
+      pending = api(`/v1/admin/licenses/${id}?after=${after}`).then(result => {
+        if (cacheVersion === generation) {
+          detailCache.set(key, { at:Date.now(), value:result });
+          if (detailCache.size>20) detailCache.delete(detailCache.keys().next().value);
+        }
+        return result;
+      }).finally(() => { if (detailPending.get(key) === pending) detailPending.delete(key); });
+      detailPending.set(key, pending);
+    }
+    value = await pending;
+  }
   if(version!==detailVersion || !token)return null;
-  const row=value.license;
+  const row={ ...value.license, activations:[...value.license.activations] };
   if(more && existing)row.activations=[...existing.activations,...row.activations];
   const index=licenses.findIndex(item=>item.id===id);
   if(index>=0)licenses[index]=row;
@@ -242,7 +477,7 @@ document.querySelectorAll('[data-close]').forEach(btn => btn.addEventListener('c
 async function submit(dialogId, btn, errorId, fn) {
   if (busyDialogs.has(dialogId)) return;
   busyDialogs.add(dialogId); btn.disabled = true; $(errorId).textContent = '';
-  const fields = [...$(dialogId).querySelectorAll('input,select,textarea')].map(el => [el, el.disabled]);
+  const fields = [...$(dialogId).querySelectorAll('input,select,textarea,button')].map(el => [el, el.disabled]);
   fields.forEach(([el]) => { el.disabled = true; });
   try { await fn(); } catch (e) { $(errorId).textContent = e.message || '连接失败，请检查网络后重试。'; }
   finally { fields.forEach(([el, disabled]) => { el.disabled = disabled; }); busyDialogs.delete(dialogId); btn.disabled = false; }
@@ -435,7 +670,7 @@ document.querySelector('.brand').addEventListener('click', event => {
   event.preventDefault();
   if (token) { $('search').value = ''; $('type-filter').value = 'all'; setFilter('all'); }
 });
-$('reload').addEventListener('click', () => load().then(() => message('授权列表已刷新。')).catch(e => message(e.message, true)));
+$('reload').addEventListener('click', () => { detailCache.clear(); void load().then(() => message('授权列表已刷新。')).catch(e => message(e.message, true)); });
 for (const id of ['help-open', 'rules-open']) $(id).addEventListener('click', () => openDialog('help-dialog'));
 $('new-license').addEventListener('click', () => { $('create-error').textContent = ''; openDialog('create-dialog'); });
 $('plan').addEventListener('change', () => { const custom = $('plan').value === 'custom'; $('custom-days-field').hidden = !custom; $('custom-days').required = custom; });
@@ -476,6 +711,8 @@ $('login-form').addEventListener('submit', event => {
 $('captcha-refresh').addEventListener('click', () => { void loadCaptcha().catch(e => { $('login-error').textContent = e.message; }); });
 $('logout').addEventListener('click', () => {
   if (busyDialogs.size) return;
+  cacheVersion++; summaryVersion++; detailCache.clear(); detailPending.clear();
+  networkConfigLoaded = false; activeNetworkLicenseId = ''; networkConfig = { scope:'global', enabled:false, proxies:[], rotation_enabled:false, selected_proxy_id:'', pre_proxy_id:'', geo_provider:'ipwho.is' };
   token = ''; clearSessionToken(); licenses = []; loadVersion++; detailVersion++; loadController?.abort(); pageCache.clear(); cursors=[null]; hasMore=false; summary={all:0,active:0,pending:0,expiring:0,disabled:0,devices:0}; total = 0; selected.clear(); detailId = null; detailRow = null; action = null; preview = null; unbindTarget = null; bindTarget = null; deleteTarget = null; issued = null; filter = 'all'; page = 1;
   document.querySelectorAll('dialog').forEach(dialog => dialog.close());
   $('new-code').value = ''; $('issued-label').textContent = ''; $('detail-summary').replaceChildren(); $('device-list').replaceChildren(); $('preview-items').replaceChildren();
@@ -483,11 +720,11 @@ $('logout').addEventListener('click', () => {
   $('search').value = ''; $('type-filter').value = 'all'; $('sort').value = 'created';
   document.body.classList.add('auth-locked');
   $('login').hidden = false; $('workspace').hidden = true; $('logout').hidden = true; $('new-license').disabled = true; render(); message('已退出管理。'); $('admin-token').focus();
+  void loadCaptcha().catch(e => { $('login-error').textContent=e.message; });
 });
 fetch('/health').then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(value => {
   $('connection').lastChild.textContent = '服务运行正常'; $('service-version').textContent = 'v' + value.version;
 }).catch(() => { $('connection').classList.add('offline'); $('connection').lastChild.textContent = '服务暂不可用'; });
-void loadCaptcha().catch(e => { $('captcha-question').textContent = '验证码加载失败'; $('login-error').textContent = e.message; });
 try {
   token = sessionStorage.getItem(SESSION_TOKEN_KEY) || '';
 } catch { token = ''; }
@@ -496,10 +733,12 @@ if (token) {
   btn.disabled = true;
   load().then(() => { showWorkspace(); })
     .catch(e => {
-      if (e.code === 'unauthorized') { clearSessionToken(); token = ''; }
+      if (e.code === 'unauthorized') { clearSessionToken(); token = ''; void loadCaptcha().catch(() => {}); }
       $('login-error').textContent = e.code === 'unauthorized'
         ? '保存的管理令牌已失效，请重新输入。'
         : '暂时无法连接授权服务；会话令牌已保留，刷新页面可重试。';
       if (e.code !== 'unauthorized') token = savedToken;
     }).finally(() => { btn.disabled = false; });
+} else {
+  void loadCaptcha().catch(e => { $('captcha-question').textContent = '验证码加载失败'; $('login-error').textContent = e.message; });
 }

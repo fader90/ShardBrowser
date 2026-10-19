@@ -1,6 +1,14 @@
 # niuniu AI 助手 Docker 服务
 
-当前发布：Docker **1.6.20**、独立插件 **1.7.24**、桌面程序 **2.0.4**。`GET /health` 返回 `service: "niuniu-gateway"` 和 `version: "1.6.20"`；桌面安装包内置插件版本以桌面包说明为准。
+当前发布：Docker **1.6.22**、独立插件 **1.7.26**、桌面程序 **2.0.6**。`GET /health` 返回 `service: "niuniu-gateway"` 和 `version: "1.6.22"`；桌面安装包内置插件版本以桌面包说明为准。
+
+## 1.6.22 请求耗时关联与输入校验提速
+
+普通翻译响应包含 requestId 及配置准备、翻译处理、服务端总耗时。客户端控制台按相同编号记录总耗时；与服务端日志关联后分析网络开销。插件1.7.26输入校验使用普通翻译，发送只等待发送方向正译，复用已完成或进行中的正译，不等待回译。
+
+## 1.6.21 普通翻译提速与耗时观测
+
+Docker 模式使用插件最近同步的热配置版本标记，避免每条翻译先额外访问 `/v1/config`；独立 Docker 连接的版本查询按连接短时合并。翻译上游继续并行处理不同用户请求。日志新增 `translation_provider_succeeded`、`translation_request_complete` 和对应失败事件，包含各上游及请求总耗时、语言和字符数，不包含消息正文、密钥或代理凭据。
 
 ## 1.6.20 聊天顶部悬浮时间与热更新字号
 
@@ -18,7 +26,7 @@
 
 ## 1.6.14 Docker SOCKS5 上游代理
 
-- Docker 服务支持通过 `SOCKS5_PROXY` 统一代理 Google、Gemini、OpenAI、Groq、智谱和 Google Cloud TTS 的上游请求。格式为 `socks5://host:port`，认证时使用 URL 编码的 `socks5://user:password@host:port`。
+- Docker 服务通过 `SOCKS5_PROXY` 代理 Google、Gemini、OpenAI、Groq 和 Google Cloud TTS 的上游请求；智谱翻译（含兜底）和模型列表固定直连，包括自定义 `ZHIPU_API_BASE_URL`。格式为 `socks5://host:port`，认证时使用 URL 编码的 `socks5://user:password@host:port`。
 - 可在 `.env` 中设置 `SOCKS5_PROXY`，也可在 `config/runtime.json` 的 `secrets.SOCKS5_PROXY` 中热更新。配置值只保存在服务端；`POST /v1/service/status` 仅显示是否配置及格式是否有效。
 - `.env` 变化需要 `docker compose up -d --force-recreate`；`runtime.json.secrets` 变化下一次上游请求生效。更新代码与依赖需执行 `docker compose up -d --build`，保留原 `.env`、`runtime.json` 和数据卷。
 
@@ -64,7 +72,7 @@
 
 本轮新增all类型需先执行一次 `docker compose up -d --build`，并重新加载扩展/刷新WhatsApp；之后提示词与缓存开关继续支持热更新。插件升级会清理一次本地AI请求缓存；识别连接账号后清理一次账号级Docker共享缓存。历史客户/聊天与已保存消息译文保留。完整说明见插件README新增版本章节。
 
-当前服务版本：1.6.20。服务器端可视化客户资料与聊天备份管理台。
+当前服务版本：1.6.22。服务器端可视化客户资料与聊天备份管理台。
 
 ## 中文配置与热更新
 
@@ -124,7 +132,7 @@ CACHE_MAX_ENTRIES_PER_NAMESPACE=100000
 
 `.env` 中八个默认/兜底模型和两个缓存参数支持热更新。修改模型在下一状态/AI请求读取；缓存TTL和容量在下一次缓存写入应用。Compose以可写方式挂载项目目录，管理台和编辑器的原子替换都能生效。`runtime.json.ai` 明确指定的模型优先于.env；希望跟随.env时删除对应JSON字段。`secrets` 区可热覆盖Key与上游URL，未设置的字段继承启动环境/默认值，不要填写空占位。
 
-当前插件 `v1.7.24` 会读取 Docker `1.6.20` 的服务配置；选择“Docker 服务端”后，文本、语音模型、SOCKS5 出口和 Gemini TTS 配置跟随服务端热更新，浏览器直连模式仍可独立选择模型。
+当前插件 `v1.7.26` 会读取 Docker `1.6.22` 的服务配置；选择“Docker 服务端”后，文本、语音模型、SOCKS5 出口和 Gemini TTS 配置跟随服务端热更新，浏览器直连模式仍可独立选择模型。
 
 `*_FALLBACK_TEXT_MODEL` 和 `*_FALLBACK_VOICE_MODEL` 是实际调用失败后的兜底模型。主模型发生超时、限流、模型不存在、上游错误或没有返回内容时，服务端最多自动降级一次；上游返回 401/403、服务端未配置 Key，或主模型与兜底模型相同时不会重复请求。切换过程会记录 `ai_model_fallback`，兜底仍失败时记录 `ai_model_fallback_failed`。
 

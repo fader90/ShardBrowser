@@ -41,16 +41,30 @@ pub(crate) struct Claims {
     #[serde(default)]
     network_config_encrypted: String,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NetworkConfig {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub proxies: Vec<String>,
+    #[serde(default = "default_rotation_enabled")]
+    pub rotation_enabled: bool,
+    #[serde(default)]
+    pub selected_proxy: String,
+    #[serde(default)]
+    pub pre_proxy: String,
     #[serde(default = "default_rotation")]
     pub rotation: String,
     #[serde(default = "default_geo_provider")]
     pub geo_provider: String,
+}
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self { enabled: false, proxies: Vec::new(), rotation_enabled: false, selected_proxy: String::new(), pre_proxy: String::new(), rotation: default_rotation(), geo_provider: default_geo_provider() }
+    }
+}
+fn default_rotation_enabled() -> bool {
+    true
 }
 fn default_rotation() -> String {
     "round_robin".into()
@@ -59,6 +73,11 @@ fn default_geo_provider() -> String {
     "ipwho.is".into()
 }
 static NETWORK_PROXY_CURSOR: AtomicUsize = AtomicUsize::new(0);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyRoute {
+    pub primary: String,
+    pub pre_proxy: Option<String>,
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
@@ -82,6 +101,7 @@ struct Local {
     baseline: u64,
     started: Instant,
     last_attempt: Option<Instant>,
+    last_refresh_completed: Option<Instant>,
 }
 #[derive(Clone, Serialize)]
 pub struct Status {
@@ -92,6 +112,8 @@ pub struct Status {
     pub expires_at: Option<u64>,
     pub last_verified_at: Option<u64>,
     pub last_error: Option<String>,
+    pub upstream_proxy_enabled: bool,
+    pub upstream_proxy_count: usize,
 }
 static LOCAL: OnceLock<Mutex<Local>> = OnceLock::new();
 static NETWORK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -250,12 +272,22 @@ fn decrypt_network_config(value: &str, activation_token: &str) -> Result<Network
     ensure!(config.proxies.len() <= 20, "invalid network proxy count");
     ensure!(matches!(config.rotation.as_str(), "round_robin" | "random"), "invalid network rotation");
     ensure!(matches!(config.geo_provider.as_str(), "ipwho.is" | "ipapi.co" | "ip-api.com"), "invalid network Geo-IP provider");
-    if config.enabled { ensure!(!config.proxies.is_empty(), "global proxy is enabled without an upstream"); }
-    for proxy in &config.proxies {
+    if config.enabled {
+        ensure!(
+            if config.rotation_enabled { !config.proxies.is_empty() } else { !config.selected_proxy.is_empty() },
+            "global proxy is enabled without a selected upstream"
+        );
+    }
+    for proxy in config.proxies.iter().chain([&config.selected_proxy, &config.pre_proxy].into_iter().filter(|value| !value.is_empty())) {
         let url = url::Url::parse(proxy)?;
-        ensure!(matches!(url.scheme(), "socks5" | "socks5h" | "http"), "invalid upstream proxy scheme");
+        ensure!(matches!(url.scheme(), "socks5" | "socks5h" | "http" | "https" | "hysteria2"), "invalid upstream proxy scheme");
         ensure!(url.host_str().is_some() && url.port_or_known_default().is_some(), "invalid upstream proxy address");
-        ensure!(matches!(url.path(), "" | "/") && url.query().is_none() && url.fragment().is_none(), "invalid upstream proxy URL parts");
+        ensure!(matches!(url.path(), "" | "/") && url.fragment().is_none(), "invalid upstream proxy URL parts");
+        if matches!(url.scheme(), "hysteria2" | "https") {
+            ensure!(url.query_pairs().all(|(key, _)| matches!(key.as_ref(), "sni" | "insecure") || (url.scheme() == "hysteria2" && matches!(key.as_ref(), "obfs" | "obfs-password"))), "invalid TLS proxy options");
+        } else {
+            ensure!(url.query().is_none(), "invalid upstream proxy URL query");
+        }
     }
     Ok(config)
 }
@@ -339,6 +371,7 @@ fn local() -> &'static Mutex<Local> {
             baseline,
             started: Instant::now(),
             last_attempt: None,
+            last_refresh_completed: None,
         })
     })
 }
@@ -364,6 +397,7 @@ fn classify(claims: Option<&Claims>, now: u64, rollback: bool, invalid: bool) ->
     "active"
 }
 fn status_locked(local: &Local) -> Result<Status> {
+    let network = network_config_locked(local).ok();
     let now = unix_now().max(
         local
             .baseline
@@ -388,6 +422,8 @@ fn status_locked(local: &Local) -> Result<Status> {
         expires_at: local.claims.as_ref().and_then(|c| c.expires_at),
         last_verified_at: local.claims.as_ref().map(|c| c.iat),
         last_error: local.last_error.clone(),
+        upstream_proxy_enabled: network.as_ref().is_some_and(|n| n.enabled),
+        upstream_proxy_count: network.as_ref().map_or(0, |n| n.proxies.len().max(usize::from(!n.selected_proxy.is_empty()))),
     })
 }
 pub fn status() -> Result<Status> {
@@ -404,17 +440,35 @@ pub fn network_config() -> NetworkConfig {
         .unwrap_or_default()
 }
 
-pub fn next_upstream_proxy() -> Option<String> {
-    let config = network_config();
-    if !config.enabled || config.proxies.is_empty() {
-        return None;
+fn network_config_locked(local: &Local) -> Result<NetworkConfig> {
+    match local.claims.as_ref() {
+        Some(claims) => decrypt_network_config(&claims.network_config_encrypted, &local.saved.activation_token)
+            .map_err(|_| anyhow!("授权网络配置无效，请联网校验后重试 / Invalid license network configuration; refresh and retry")),
+        None => Ok(NetworkConfig::default()),
     }
-    let index = if config.rotation == "random" {
-        (uuid::Uuid::new_v4().as_u128() as usize) % config.proxies.len()
+}
+
+pub fn next_upstream_proxy() -> Result<Option<ProxyRoute>> {
+    let local = local().lock().map_err(|_| anyhow!("License state unavailable"))?;
+    let config = network_config_locked(&local)?;
+    if !config.enabled {
+        return Ok(None);
+    }
+    let primary = if config.rotation_enabled && !config.proxies.is_empty() {
+        let index = if config.rotation == "random" {
+            (uuid::Uuid::new_v4().as_u128() as usize) % config.proxies.len()
+        } else {
+            NETWORK_PROXY_CURSOR.fetch_add(1, Ordering::Relaxed) % config.proxies.len()
+        };
+        config.proxies[index].clone()
     } else {
-        NETWORK_PROXY_CURSOR.fetch_add(1, Ordering::Relaxed) % config.proxies.len()
+        if config.selected_proxy.is_empty() {
+            config.proxies.first().cloned().ok_or_else(|| anyhow!("Enabled proxy route has no selected node"))?
+        } else {
+            config.selected_proxy.clone()
+        }
     };
-    Some(config.proxies[index].clone())
+    Ok(Some(ProxyRoute { primary, pre_proxy: (!config.pre_proxy.is_empty()).then_some(config.pre_proxy) }))
 }
 pub fn require_launch() -> Result<()> {
     let mut local = local()
@@ -607,6 +661,20 @@ pub async fn license_activate(
         .map_err(|e| format!("{e:#}"))
 }
 pub async fn refresh(force: bool, server_override: Option<String>) -> Result<Status> {
+    refresh_inner(force, server_override, if force { "manual" } else { "periodic" }, None).await
+}
+
+/// Refresh at the launch boundary, independently of the 15 minute lease timer.
+/// Concurrent launches share the request already started by their batch.
+pub async fn refresh_for_launch() -> Result<()> {
+    let status = refresh_inner(true, None, "launch", Some(Instant::now())).await?;
+    if status.last_error.is_some() {
+        crate::notify_warning("launcherWarning.cachedNetworkConfig");
+    }
+    require_launch()
+}
+
+async fn refresh_inner(force: bool, server_override: Option<String>, trigger: &str, launch_started: Option<Instant>) -> Result<Status> {
     let _lock = NETWORK.lock().await;
     let nonce = new_nonce();
     let (server, body) = {
@@ -616,6 +684,9 @@ pub async fn refresh(force: bool, server_override: Option<String>) -> Result<Sta
         let Some(claims) = local.claims.clone() else {
             return status_locked(&local);
         };
+        if launch_started.is_some_and(|started| local.last_refresh_completed.is_some_and(|completed| completed >= started)) {
+            return status_locked(&local);
+        }
         let now = unix_now().max(
             local
                 .baseline
@@ -643,7 +714,7 @@ pub async fn refresh(force: bool, server_override: Option<String>) -> Result<Sta
         &server,
         "v1/refresh",
         body,
-        if force { "manual" } else { "periodic" },
+        trigger,
     )
     .await
     {
@@ -691,6 +762,7 @@ pub async fn refresh(force: bool, server_override: Option<String>) -> Result<Sta
         }
         Err(e) => Err(e),
     };
+    local().lock().map_err(|_| anyhow!("License state unavailable"))?.last_refresh_completed = Some(Instant::now());
     match result {
         Ok(status) => Ok(status),
         Err(e) => {
@@ -983,6 +1055,33 @@ mod tests {
         .unwrap();
         assert!(activated.can_launch);
         require_launch().unwrap();
+        assert!(next_upstream_proxy().unwrap().is_none());
+        let network_url = format!("{server}/v1/admin/network-config");
+        let network = |enabled| client.post(&network_url)
+            .bearer_auth("fixture-only-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+            .json(&serde_json::json!({"enabled":enabled,"rotation":"round_robin","geo_provider":"ipwho.is",
+                "proxies":[{"id":"upstream","label":"Test","endpoint":"socks5h://127.0.0.1:1080"}]}))
+            .send();
+        assert!(network(true).await.unwrap().status().is_success());
+        assert!(!status().unwrap().upstream_proxy_enabled, "Cached lease still has the old route");
+        let (first, second) = tokio::join!(refresh_for_launch(), refresh_for_launch());
+        first.unwrap();
+        second.unwrap();
+        assert!(status().unwrap().upstream_proxy_enabled);
+        assert_eq!(status().unwrap().upstream_proxy_count, 1);
+        assert_eq!(next_upstream_proxy().unwrap().map(|route| route.primary).as_deref(), Some("socks5h://127.0.0.1:1080"));
+        {
+            let mut guard = local().lock().unwrap();
+            let claims = guard.claims.as_mut().unwrap();
+            let valid = std::mem::replace(&mut claims.network_config_encrypted, "corrupted".into());
+            drop(guard);
+            assert!(next_upstream_proxy().is_err(), "Invalid routing must never silently become direct");
+            local().lock().unwrap().claims.as_mut().unwrap().network_config_encrypted = valid;
+        }
+        assert!(network(false).await.unwrap().status().is_success());
+        refresh_for_launch().await.unwrap();
+        assert!(!status().unwrap().upstream_proxy_enabled, "Next launch must observe server changes before the periodic timer");
+        assert!(next_upstream_proxy().unwrap().is_none());
         let error = crate::launch::launch_profile_synced("missing", false, false, None, 0, "")
             .await
             .err()
@@ -1142,6 +1241,8 @@ mod tests {
         let offline = refresh(true, None).await.unwrap();
         assert!(offline.can_launch);
         assert!(offline.last_error.is_some());
+        refresh_for_launch().await.unwrap();
+        assert!(next_upstream_proxy().unwrap().is_none());
         {
             let mut local = local().lock().unwrap();
             local.baseline = local.claims.as_ref().unwrap().exp;

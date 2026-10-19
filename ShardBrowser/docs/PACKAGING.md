@@ -2,7 +2,7 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前版本：桌面程序 **2.0.5**、内置插件 **1.7.24**、AI Docker 服务 **1.6.20**、授权服务 **1.2.5**。本机 macOS 构建默认使用 ad-hoc 签名确保包内资源签名完整；这不是 Apple Developer ID 签名或公证，正式分发仍按下文证书流程处理。
+当前版本：桌面程序 **2.0.6**、内置插件 **1.7.25**、AI Docker 服务 **1.6.22**、授权服务 **1.2.8**。本机 macOS 构建默认使用 ad-hoc 签名确保包内资源签名完整；这不是 Apple Developer ID 签名或公证，正式分发仍按下文证书流程处理。
 
 ## 2.0.5 授权版
 
@@ -12,7 +12,8 @@
 构建和授权测试需 Node.js 24。运行 `node --test services/license-server/tests/*.test.mjs`、
 `cargo test --manifest-path src-tauri/Cargo.toml --lib licensing::tests`、`npm run check:i18n`、`npm run build`。
 授权规则不得用构建参数关闭；调试版也执行同一启动检查。
-部署 ZIP 通过 `python3 scripts/package-license.py` 生成到 `artifacts/archive/niuniu-2.0.5-final/packages/services/license-server/`，不包含 `.env`、数据库或签名私钥。包内 `deploy.sh` 将私钥和服务配置保存在 `/var/lib/niuniu-license-owner`，支持覆盖解压后重复部署而不丢失授权状态。
+部署 ZIP 通过 `python3 scripts/package-license.py` 生成到正式归档 `artifacts/archive/current/packages/services/license-server/`，不包含 `.env`、数据库或签名私钥。插件和 AI Docker 包也写入同一正式归档，ZIP 文件名使用各自的最新版本号。桌面 DMG/EXE 也使用 current 下的固定分类目录，产品版本仅写入文件名。
+需要指定交付位置时，可传入 `--output-dir /绝对路径/已有归档/packages/services/license-server`。默认使用固定正式归档 `artifacts/archive/current/`，不因桌面版本号变化额外创建服务归档目录。
 
 ## 1. 打包前检查
 
@@ -77,11 +78,11 @@ npm run package:win
 4. 下载 EXE 和 `SHA256SUMS.txt`。
 5. 校验 SHA-256，并输出本机文件路径。
 
-默认输出目录是分类归档中的 `artifacts/archive/niuniu-<package.json版本>-final/packages/desktop/windows/`：
+默认输出目录是分类归档中的 `artifacts/archive/current/packages/desktop/windows/`：
 
 ```text
-/Users/macbock/Downloads/ShardX/artifacts/archive/niuniu-2.0.5-final/packages/desktop/windows/niuniu-2.0.5-windows-x64.exe
-/Users/macbock/Downloads/ShardX/artifacts/archive/niuniu-2.0.5-final/packages/desktop/windows/SHA256SUMS.txt
+/Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/niuniu-2.0.5-windows-x64.exe
+/Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/SHA256SUMS.txt
 ```
 
 可以临时指定其他输出目录：
@@ -104,8 +105,8 @@ SHARDX_FORCE_BUILD=1 npm run package:win
 
 ```bash
 cd /Users/macbock/Downloads/ShardX
-file artifacts/archive/niuniu-2.0.5-final/packages/desktop/windows/niuniu-2.0.5-windows-x64.exe
-(cd artifacts/archive/niuniu-2.0.5-final/packages/desktop/windows && shasum -a 256 -c SHA256SUMS.txt)
+file artifacts/archive/current/packages/desktop/windows/niuniu-2.0.5-windows-x64.exe
+(cd artifacts/archive/current/packages/desktop/windows && shasum -a 256 -c SHA256SUMS.txt)
 ```
 
 正确结果应包含：
@@ -257,3 +258,19 @@ find src-tauri/target -path '*/bundle/dmg/*.dmg' -print
 
 构建使用 `--no-bundle` 时不会生成 DMG；需要 DMG 必须运行完整的
 `npx tauri build --target aarch64-apple-darwin`。
+
+## 2.0.6 前置代理同步修复
+
+浏览器每次启动前主动同步授权端网络出口，不再等待 15 分钟定时续验。批量并发启动复用进行中的同步。联网失败保留离线授权与最近一次验证的网络配置，并显示提示；已验证的网络配置损坏时拒绝启动，避免静默转为本机直连。
+
+“直连”表示未绑定配置级代理：全局出口启用后，实际链路为浏览器 → 前置代理 → 目标网站。已运行的浏览器需停止后重新启动才切换出口。运行列表依据进程启动时的真实路由显示“前置代理出口”，设置页显示已同步的代理启用状态与数量，不展示凭据。
+
+本次修复包沿用现有归档目录：`artifacts/archive/current/packages/desktop/macos/niuniu-2.0.6-macos-arm64.dmg`。旧版本保留。授权服务 1.2.8 沿用 `current/packages/services/license-server/`；该服务更新补充启动同步日志 `trigger: launch` 及生效提示。客户端修复与现有 1.2.7 服务兼容。
+
+## 交付归档整理规则（2026-10-19）
+
+统一交付入口固定为 `artifacts/archive/current/`，历史平行目录已移至 `.artifacts-archive/`。上述旧路径仅用于说明历史构建；当前macOS2.0.6、插件1.7.26、AI服务1.6.22、授权服务1.2.8均按分类交付。冻结DMG内置插件仍为1.7.25，未重打桌面安装包。
+
+## 代理引擎（2.1.0 起）
+
+`prebuild` 自动运行 `scripts/prepare-proxy-engine.mjs`，校验并准备固定版本 sing-box 1.14.3。Mac ARM64、Windows x64、Linux x64 构建使用各平台原生引擎，EXE 内嵌运行文件；DMG 的 app 也包含 `resources/sing-box` 和 COPYING。直接执行 cargo 前请先运行该脚本。协议与全局/授权级配置见授权服务 README。
