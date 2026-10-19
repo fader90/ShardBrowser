@@ -425,15 +425,21 @@ mod tests {
     #[tokio::test]
     async fn upstream_failure_never_falls_back_to_direct_destination() {
         let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let unavailable = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let upstream = unavailable.local_addr().unwrap();
-        drop(unavailable);
-        let chain = ChainProxy::start(format!("socks5h://{upstream}"), None).await.unwrap();
+        // A recently closed port is unreliable on Windows because the TCP
+        // stack may keep the socket reserved. Reject the handshake directly.
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let reject = tokio::spawn(async move {
+            let (socket, _) = upstream.accept().await.unwrap();
+            drop(socket);
+        });
+        let chain = ChainProxy::start(format!("socks5h://{upstream_addr}"), None).await.unwrap();
         let mut client = TcpStream::connect(chain.address).await.unwrap();
         client.write_all(format!("CONNECT {} HTTP/1.1\r\nHost: example.test\r\n\r\n", destination.local_addr().unwrap()).as_bytes()).await.unwrap();
-        let mut response = Vec::new();
-        timeout(Duration::from_secs(2), client.read_to_end(&mut response)).await.unwrap().unwrap();
-        assert!(response.is_empty());
+        let mut first = [0; 1];
+        let result = timeout(Duration::from_secs(5), client.read(&mut first)).await.unwrap();
+        assert!(!matches!(result, Ok(1)), "The failed route must not establish a CONNECT tunnel");
+        reject.await.unwrap();
         assert!(timeout(Duration::from_millis(100), destination.accept()).await.is_err(), "Direct destination must never be contacted");
         let _ = chain.into_shutdown().send(());
     }

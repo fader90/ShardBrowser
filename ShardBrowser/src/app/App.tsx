@@ -14,6 +14,7 @@ import { SettingsPage } from "../pages/settings";
 import { useNav } from "../shared/model/navigation";
 import { useLauncherWarning } from "../shared/hooks/useLauncherWarning";
 import { LicenseNotice } from "../widgets/LicenseNotice/LicenseNotice";
+import packageInfo from "../../package.json";
 
 export function App() {
   const section = useNav((s) => s.section);
@@ -40,6 +41,12 @@ export function App() {
             {section === "trash" && <TrashPage />}
             {section === "settings" && <SettingsPage />}
           </main>
+          <div
+            aria-label={`niuniu version ${packageInfo.version}`}
+            className="pointer-events-none fixed bottom-2 right-3 z-10 select-none text-[11px] text-text-soft-400"
+          >
+            v{packageInfo.version}
+          </div>
           <ToastHost />
           <ConfirmHost />
         </div>

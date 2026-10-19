@@ -1,4 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
+import { normalizeHysteriaUrl } from './admin/proxy-url.js';
+import { NetworkCatalog } from './network-catalog.mjs';
 import { createCipheriv, createHash, randomBytes, randomUUID, timingSafeEqual, sign } from 'node:crypto';
 
 export const OFFLINE_SECONDS = 7 * 86400;
@@ -28,6 +30,7 @@ export class LicenseStore {
     this.db = new DatabaseSync(file);
     this.privateKey = privateKey;
     this.clock = clock;
+    this.networkPollBuckets = new Map();
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS licenses (
         id TEXT PRIMARY KEY, code_hash TEXT UNIQUE NOT NULL, hint TEXT NOT NULL,
@@ -57,15 +60,16 @@ export class LicenseStore {
     if (!this.db.prepare('PRAGMA table_info(activations)').all().some(c => c.name === 'confirmed')) {
       this.db.exec('ALTER TABLE activations ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1');
     }
+    this.catalog = new NetworkCatalog(this, LicenseError);
   }
   audit(action, target) { this.db.prepare('INSERT INTO audit(at,action,target) VALUES(?,?,?)').run(this.clock(), action, target); }
   rawNetworkSettings(licenseId) {
     if (licenseId) {
       this.get(licenseId);
       const row = this.db.prepare('SELECT value FROM license_network_settings WHERE license_id=?').get(licenseId);
-      if (row) return { value: JSON.parse(row.value), inherit_global: false };
+      if (row) return { value: this.catalog.hydrate(JSON.parse(row.value)), inherit_global: false };
     }
-    return { value: JSON.parse(this.db.prepare('SELECT value FROM service_settings WHERE key=?').get('network').value), inherit_global: Boolean(licenseId) };
+    return { value: this.catalog.hydrate(JSON.parse(this.db.prepare('SELECT value FROM service_settings WHERE key=?').get('network').value)), inherit_global: Boolean(licenseId) };
   }
   normalizeNetworkSettings(value) {
     const proxies = Array.isArray(value.proxies) ? value.proxies : [];
@@ -83,6 +87,7 @@ export class LicenseStore {
     const value = this.normalizeNetworkSettings(raw);
     return {
       scope: licenseId ? 'license' : 'global', license_id: licenseId || null, inherit_global,
+      revision: raw.route_revision || 0,
       enabled: value.enabled, rotation_enabled: value.rotation_enabled,
       selected_proxy_id: value.selected_proxy_id, pre_proxy_id: value.pre_proxy_id,
       geo_provider: value.geo_provider,
@@ -110,7 +115,7 @@ export class LicenseStore {
     const candidates = value.rotation_enabled
       ? value.proxies.filter(proxy => proxy.id !== value.pre_proxy_id)
       : (selected ? [selected] : []);
-    return {
+    const settings = {
       enabled: value.enabled,
       rotation_enabled: value.rotation_enabled,
       proxies: candidates.map(proxy => this.proxyUrl(proxy)),
@@ -118,46 +123,30 @@ export class LicenseStore {
       pre_proxy: byId.has(value.pre_proxy_id) ? this.proxyUrl(byId.get(value.pre_proxy_id)) : '',
       geo_provider: value.geo_provider,
     };
+    const license = this.get(licenseId);
+    settings.version = hash(JSON.stringify({ settings, revision: license.revision, disabled: license.disabled, expires_at: license.expires_at }));
+    return settings;
   }
-  updateNetworkSettings(input) {
-    // Older admin clients used a strategy string. Keep saved deployments and
-    // clients compatible while the current editor uses an explicit switch.
-    if (input && !Object.hasOwn(input, 'rotation_enabled') && ['round_robin', 'random'].includes(input.rotation)) {
-      input = { ...input, rotation_enabled: true, selected_proxy_id: input.proxies?.[0]?.id || '', pre_proxy_id: '' };
-    }
-    if (!input || typeof input !== 'object' || Array.isArray(input)
-        || !['global', 'license'].includes(input.scope || 'global')
-        || (input.scope === 'license' && (typeof input.license_id !== 'string' || !/^[a-f0-9-]{36}$/.test(input.license_id)))) {
-      throw new LicenseError('invalid_network_settings');
-    }
-    const licenseId = input.scope === 'license' ? input.license_id : '';
-    if (licenseId) this.get(licenseId);
-    if (licenseId && input.inherit_global === true) {
-      this.db.prepare('DELETE FROM license_network_settings WHERE license_id=?').run(licenseId);
-      this.audit('network_config_inherit', licenseId);
-      return { ...this.networkSettings(licenseId), updated_at: this.clock() };
-    }
-    if (typeof input.enabled !== 'boolean'
-        || typeof input.rotation_enabled !== 'boolean'
-        || !Array.isArray(input.proxies) || input.proxies.length > 20
-        || typeof input.selected_proxy_id !== 'string' || typeof input.pre_proxy_id !== 'string'
-        || !['ipwho.is', 'ipapi.co', 'ip-api.com'].includes(input.geo_provider)) {
-      throw new LicenseError('invalid_network_settings');
-    }
+  resolveNetworkProxies(rawProxies, licenseId = '') {
     const oldValue = this.rawNetworkSettings(licenseId).value;
     const existing = this.normalizeNetworkSettings(oldValue);
     const globalProxies = licenseId ? this.normalizeNetworkSettings(this.rawNetworkSettings('').value).proxies : [];
     const oldById = new Map([...globalProxies, ...existing.proxies].map(proxy => [proxy.id, proxy]));
+    for (const raw of rawProxies) if (raw?.id) {
+      const prior = this.db.prepare('SELECT value FROM network_nodes WHERE id=?').get(raw.id);
+      if (prior) oldById.set(raw.id, JSON.parse(prior.value));
+    }
     const ids = new Set();
-    const proxies = input.proxies.map(raw => {
+    return rawProxies.map(raw => {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new LicenseError('invalid_network_proxy');
       const id = typeof raw.id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(raw.id) ? raw.id : randomUUID();
       if (ids.has(id)) throw new LicenseError('invalid_network_proxy');
       ids.add(id);
       const label = String(raw.label || '').trim().slice(0, 80);
       const endpoint = String(raw.endpoint || '').trim();
+      if (endpoint.length > 2048) throw new LicenseError('invalid_network_proxy');
       let parsed;
-      try { parsed = new URL(endpoint); } catch { throw new LicenseError('invalid_network_proxy'); }
+      try { parsed = new URL(endpoint); normalizeHysteriaUrl(parsed); } catch { throw new LicenseError('invalid_network_proxy'); }
       const allowedSchemes = ['socks5:', 'socks5h:', 'http:', 'https:', 'hysteria2:'];
       const allowedParams = parsed.protocol === 'hysteria2:' ? new Set(['sni', 'insecure', 'obfs', 'obfs-password']) : new Set(['sni', 'insecure']);
       const supportsParams = ['hysteria2:', 'https:'].includes(parsed.protocol);
@@ -181,6 +170,50 @@ export class LicenseStore {
       const storedEndpoint = `${parsed.protocol}//${parsed.host}${supportsParams ? parsed.search : ''}`;
       return { id, label: label || parsed.hostname, endpoint: storedEndpoint, username, password, ...(obfs_password ? { obfs_password } : {}) };
     });
+  }
+  networkProbeProxy(input) {
+    if (!['global', 'license'].includes(input.scope || 'global')
+        || (input.scope === 'license' && (typeof input.license_id !== 'string' || !/^[a-f0-9-]{36}$/.test(input.license_id)))) {
+      throw new LicenseError('invalid_network_settings');
+    }
+    return this.resolveNetworkProxies([input.proxy], input.scope === 'license' ? input.license_id : '')[0];
+  }
+  updateNetworkSettings(input) {
+    // Older admin clients used a strategy string. Keep saved deployments and
+    // clients compatible while the current editor uses an explicit switch.
+    if (input && !Object.hasOwn(input, 'rotation_enabled') && ['round_robin', 'random'].includes(input.rotation)) {
+      input = { ...input, rotation_enabled: true, selected_proxy_id: input.proxies?.[0]?.id || '', pre_proxy_id: '' };
+    }
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+        || !['global', 'license'].includes(input.scope || 'global')
+        || (input.scope === 'license' && (typeof input.license_id !== 'string' || !/^[a-f0-9-]{36}$/.test(input.license_id)))) {
+      throw new LicenseError('invalid_network_settings');
+    }
+    const licenseId = input.scope === 'license' ? input.license_id : '';
+    if (licenseId) this.get(licenseId);
+    const current = this.rawNetworkSettings(licenseId);
+    if (Object.hasOwn(input, 'expected_revision') && input.expected_revision !== (current.value.route_revision || 0)) throw new LicenseError('revision_conflict', 409);
+    if (licenseId && input.inherit_global === true) {
+      this.db.prepare('DELETE FROM license_network_settings WHERE license_id=?').run(licenseId);
+      this.catalog.assign(licenseId, []);
+      this.audit('network_config_inherit', licenseId);
+      return { ...this.networkSettings(licenseId), updated_at: this.clock() };
+    }
+    const catalogSelection = Object.hasOwn(input, 'node_ids');
+    if (catalogSelection) {
+      if (!Array.isArray(input.node_ids) || input.node_ids.length > 20 || new Set(input.node_ids).size !== input.node_ids.length
+        || input.node_ids.some(id => typeof id !== 'string')) throw new LicenseError('invalid_network_settings');
+      input = { ...input, proxies: input.node_ids.map(id => this.catalog.proxy(id)) };
+    }
+    if (typeof input.enabled !== 'boolean'
+        || typeof input.rotation_enabled !== 'boolean'
+        || !Array.isArray(input.proxies) || input.proxies.length > 20
+        || typeof input.selected_proxy_id !== 'string' || typeof input.pre_proxy_id !== 'string'
+        || !['ipwho.is', 'ipapi.co', 'ip-api.com'].includes(input.geo_provider)) {
+      throw new LicenseError('invalid_network_settings');
+    }
+    const proxies = this.resolveNetworkProxies(input.proxies, licenseId);
+    const ids = new Set(proxies.map(proxy => proxy.id));
     const selectedProxyId = input.selected_proxy_id;
     const preProxyId = input.pre_proxy_id;
     if ((selectedProxyId && !ids.has(selectedProxyId)) || (preProxyId && !ids.has(preProxyId))
@@ -192,9 +225,15 @@ export class LicenseStore {
     const primaries = input.rotation_enabled ? proxies.filter(proxy => proxy.id !== preProxyId) : proxies.filter(proxy => proxy.id === selectedProxyId);
     if (input.enabled && preNode && ['http:', 'https:'].includes(new URL(preNode.endpoint).protocol)
         && primaries.some(proxy => new URL(proxy.endpoint).protocol === 'hysteria2:')) throw new LicenseError('network_chain_requires_udp');
-    const value = { enabled: input.enabled, proxies, rotation_enabled: input.rotation_enabled,
+    const value = { enabled: input.enabled, proxies, rotation_enabled: input.rotation_enabled, route_revision: (current.value.route_revision || 0) + 1,
       selected_proxy_id: selectedProxyId, pre_proxy_id: preProxyId, geo_provider: input.geo_provider };
     this.transaction(() => {
+      const mapping = new Map(proxies.map(proxy => [proxy.id, catalogSelection ? proxy.id : this.catalog.insert(proxy, { preserveId: true }).node.id]));
+      value.node_ids = [...mapping.values()];
+      value.selected_proxy_id = mapping.get(value.selected_proxy_id) || '';
+      value.pre_proxy_id = mapping.get(value.pre_proxy_id) || '';
+      delete value.proxies;
+      this.catalog.assign(licenseId || 'global', value.node_ids);
       if (licenseId) this.db.prepare('INSERT INTO license_network_settings(license_id,value,updated_at) VALUES(?,?,?) ON CONFLICT(license_id) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
         .run(licenseId, JSON.stringify(value), this.clock());
       else this.db.prepare('INSERT INTO service_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
@@ -362,6 +401,7 @@ export class LicenseStore {
       const { total } = this.db.prepare('SELECT count(*) AS total FROM activations WHERE license_id=? AND unbound=0').get(id);
       if (total) throw new LicenseError('unbind_before_delete', 409);
       this.db.prepare('DELETE FROM activations WHERE license_id=?').run(id);
+      this.catalog.assign(id, []);
       this.db.prepare('DELETE FROM licenses WHERE id=?').run(id);
       this.audit('delete', id);
       return { ok: true };
@@ -389,17 +429,42 @@ export class LicenseStore {
     const now = this.clock();
     const status = license.disabled || activation.unbound ? 'revoked'
       : license.expires_at !== null && license.expires_at <= now ? 'expired' : 'active';
+    const networkConfig = this.signedNetworkSettings(license.id);
     const claims = {
       iss: 'niuniu-license', aud: 'niuniu-desktop', sub: license.id,
       iat: now, exp: status === 'active' ? Math.min(now + OFFLINE_SECONDS, license.expires_at ?? Infinity) : now + OFFLINE_SECONDS,
       refresh_after: now + REFRESH_SECONDS, expires_at: license.expires_at,
       device_id: activation.device_id, activation_id: activation.id,
       label: license.label, status, nonce: requestNonce,
-      network_config_encrypted: this.encryptNetworkSettings(this.signedNetworkSettings(license.id), activationToken),
+      network_config_version: networkConfig.version,
+      network_config_encrypted: this.encryptNetworkSettings(networkConfig, activationToken),
     };
     const b64 = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
     const payload = b64({ alg: 'EdDSA', typ: 'JWT' }) + '.' + b64(claims);
     return { certificate: payload + '.' + sign(null, Buffer.from(payload), this.privateKey).toString('base64url') };
+  }
+  quickNetworkCheck(body) {
+    const requestNonce = nonce(body.nonce);
+    if (typeof body.activation_id !== 'string' || typeof body.activation_token !== 'string'
+        || body.activation_token.length > 200 || typeof body.device_id !== 'string'
+        || typeof body.network_config_version !== 'string' || body.network_config_version.length > 128) {
+      throw new LicenseError('invalid_activation', 403);
+    }
+    const activation = this.db.prepare('SELECT * FROM activations WHERE id=?').get(body.activation_id);
+    if (!activation || !constantEquals(hash(body.activation_token), activation.token_hash)
+        || body.device_id !== activation.device_id) throw new LicenseError('invalid_activation', 403);
+    const minute = Math.floor(this.clock() / 60);
+    const bucket = this.networkPollBuckets.get(activation.id) || { minute, count: 0 };
+    if (bucket.minute !== minute) { bucket.minute = minute; bucket.count = 0; }
+    if (++bucket.count > 300) throw new LicenseError('rate_limited', 429);
+    this.networkPollBuckets.set(activation.id, bucket);
+    if (this.networkPollBuckets.size > 10000) {
+      for (const [id, entry] of this.networkPollBuckets) if (entry.minute < minute - 1) this.networkPollBuckets.delete(id);
+    }
+    const license = this.get(activation.license_id);
+    const network = this.signedNetworkSettings(license.id);
+    if (body.network_config_version === network.version) return { updated: false, version: network.version };
+    return { updated: true, version: network.version, ...this.certificate(license, activation, requestNonce, body.activation_token) };
   }
   encryptNetworkSettings(settings, activationToken) {
     const key = createHash('sha256').update('niuniu-network-config-v1:').update(activationToken).digest();

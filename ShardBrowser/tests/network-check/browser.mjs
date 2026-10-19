@@ -1,10 +1,11 @@
 // Run with Node and Playwright installed (or set PLAYWRIGHT_MODULE to its entry).
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { realpathSync } from "node:fs";
 import { createServer } from "vite";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const server = await createServer({ root, server: { port: 0, strictPort: false } });
+const server = await createServer({ root, server: { port: 0, strictPort: false, fs: { allow: [root, realpathSync(`${root}/node_modules`)] } } });
 let browser;
 try {
   await server.listen();
@@ -13,6 +14,14 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(`${server.resolvedUrls.local[0]}tests/network-check/`);
+  assert.deepEqual(await page.evaluate(() => window.timezoneDefaults), {
+    fresh: "Asia/Shanghai",
+    legacy: "Asia/Shanghai",
+  });
+  const timezone = page.locator("button").filter({ hasText: "Asia/Shanghai" }).first();
+  await timezone.waitFor();
+  await timezone.click();
+  await page.getByRole("button", { name: "自动（按代理地理位置）", exact: true }).waitFor();
   const verify = () => page.getByRole("button", { name: "验证", exact: true });
   const result = (ip) => page.getByText(`IP ${ip} · 42 ms`, { exact: true });
   const batchReady = () => page.waitForFunction(() => [...document.querySelectorAll("button")]

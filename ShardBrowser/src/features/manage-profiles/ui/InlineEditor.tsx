@@ -13,7 +13,7 @@ import { ExtensionPicker } from "./ExtensionPicker";
 import { ProxySelect } from "./ProxySelect";
 import { HOST_OS } from "../../../shared/lib/utils";
 import {
-  AUTO_TZ, AUTO_LANG, TIMEZONES, LOCALES,
+  AUTO_TZ, AUTO_LANG, DEFAULT_TIMEZONE, TIMEZONES, LOCALES,
   MEMORY_OPTIONS, CPU_OPTIONS, MEDIA_COUNT_OPTIONS, REFRESH_RATE_OPTIONS,
   SCREEN_RESOLUTIONS,
   OS_OPTIONS, matchesOs, osIdFor,
@@ -250,7 +250,7 @@ export function InlineEditor({
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1">
               <CSSelect
-                value={f.timezone}
+                value={f.timezone || DEFAULT_TIMEZONE}
                 title={t("inlineEditor.timezoneLabel")}
                 onChange={(v) => u("timezone", v)}
                 options={TIMEZONES.map((tz) => ({

@@ -42,7 +42,8 @@ impl ProxyEntry {
             ProxyKind::Http => "http",
             ProxyKind::Https => "https",
         };
-        let host_port = format!("{}:{}", self.host, self.port);
+        let host = self.host.trim_matches(['[', ']']);
+        let host_port = if host.contains(':') { format!("[{host}]:{}", self.port) } else { format!("{host}:{}", self.port) };
         if self.username.is_empty() && self.password.is_empty() {
             format!("{scheme}://{host_port}")
         } else {
@@ -67,7 +68,11 @@ pub fn load() -> Result<ProxyStore> {
         return Ok(ProxyStore::default());
     }
     let body = fs::read_to_string(&path)?;
-    Ok(serde_json::from_str(&body).unwrap_or_default())
+    decode_store(&body)
+}
+
+fn decode_store(body: &str) -> Result<ProxyStore> {
+    serde_json::from_str(body).context("代理配置无法读取，原文件已保留 / Invalid proxy store; original file preserved")
 }
 
 fn save(s: &ProxyStore) -> Result<()> {
@@ -131,13 +136,36 @@ pub fn get(id: &str) -> Result<Option<ProxyEntry>> {
 
 /// SOCKS5/HTTP CONNECT probe; returns RTT in ms on success.
 pub async fn probe(entry: &ProxyEntry) -> Result<u128> {
+    tokio::time::timeout(std::time::Duration::from_secs(8), probe_inner(entry))
+        .await.context("proxy handshake timeout")?
+}
+
+async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use tokio::time::{timeout, Duration, Instant};
 
     let started = Instant::now();
-    let addr = format!("{}:{}", entry.host, entry.port);
-    let mut stream = timeout(Duration::from_secs(8), TcpStream::connect(&addr))
+    if matches!(entry.kind, ProxyKind::Https) {
+        // HTTPS proxy authentication must travel inside TLS, just as it does
+        // for real browser traffic. A plain CONNECT leaks credentials and
+        // incorrectly reports every TLS-only proxy as broken.
+        let relay = crate::proxy_engine::ProxyEngine::start(crate::licensing::ProxyRoute {
+            primary: entry.to_proxy_server_arg(), pre_proxy: None,
+        }, None).await?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(format!("http://{}", relay.address))?)
+            .timeout(Duration::from_secs(8))
+            .build()?;
+        // The local mixed listener may acknowledge CONNECT before its remote
+        // dial finishes. Complete a TLS request through the tunnel to prove
+        // that the remote proxy authenticated and forwarded the connection.
+        client.get("https://example.com/").send().await
+            .context("HTTPS proxy tunnel failed")?;
+        return Ok(started.elapsed().as_millis());
+    }
+    let mut stream = timeout(Duration::from_secs(8), TcpStream::connect((entry.host.trim_matches(['[', ']']), entry.port)))
         .await
         .context("connect timeout")??;
 
@@ -388,7 +416,7 @@ pub async fn probe_udp(entry: &ProxyEntry) -> Result<u128> {
     let started = Instant::now();
     let mut tcp = timeout(
         Duration::from_secs(8),
-        TcpStream::connect(format!("{}:{}", entry.host, entry.port)),
+        TcpStream::connect((entry.host.trim_matches(['[', ']']), entry.port)),
     )
     .await
     .context("connect timeout")??;
@@ -465,7 +493,7 @@ pub async fn probe_udp(entry: &ProxyEntry) -> Result<u128> {
     // another one — RFC 1928 names BND.ADDR as where to SEND, not as where
     // replies come from. Behind a VPN that rewrites source addresses this is
     // the difference between a working relay and a silent timeout.
-    let udp = UdpSocket::bind("0.0.0.0:0").await?;
+    let udp = UdpSocket::bind(if bind_addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }).await?;
     let mut pkt: Vec<u8> = Vec::with_capacity(32);
     // SOCKS5 UDP header: RSV(2)=0, FRAG=0, ATYP=IPv4, DST=<stun>, PORT.
     pkt.extend_from_slice(&[0, 0, 0, 0x01]);
@@ -790,6 +818,53 @@ mod network_check_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::{timeout, Duration};
+
+    #[test]
+    fn damaged_proxy_store_is_an_error_instead_of_an_empty_list() {
+        assert!(decode_store("{truncated").is_err());
+        assert!(decode_store(r#"{"proxies":"invalid"}"#).is_err());
+        assert!(decode_store(r#"{"proxies":[]}"#).unwrap().proxies.is_empty());
+    }
+
+    #[test]
+    fn ipv6_proxy_arguments_are_valid_urls_with_credentials_preserved() {
+        let mut proxy = entry("[::1]:1080".parse().unwrap(), ProxyKind::Socks5);
+        for host in ["::1", "[::1]"] {
+            proxy.host = host.into();
+            let value = url::Url::parse(&proxy.to_proxy_server_arg()).unwrap();
+            assert_eq!(value.host_str(), Some("[::1]"));
+            assert_eq!(value.port(), Some(1080));
+            assert_eq!(value.username(), "user");
+            assert_eq!(value.password(), Some("p%40ss%3Aword"));
+        }
+    }
+
+    #[tokio::test]
+    async fn ipv6_tcp_probe_connects_to_a_socks_proxy() {
+        let listener = TcpListener::bind("[::1]:0").await.unwrap();
+        let mut proxy = entry(listener.local_addr().unwrap(), ProxyKind::Socks5);
+        proxy.username.clear(); proxy.password.clear();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0; 3]; stream.read_exact(&mut hello).await.unwrap();
+            assert_eq!(hello, [5, 1, 0]); stream.write_all(&[5, 0]).await.unwrap();
+        });
+        probe(&proxy).await.unwrap(); server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn https_probe_starts_tls_instead_of_sending_plaintext_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = entry(listener.local_addr().unwrap(), ProxyKind::Https);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut first = [0; 3]; stream.read_exact(&mut first).await.unwrap();
+            assert_eq!(first[0], 22, "The first bytes must be a TLS handshake, never CONNECT or authentication");
+            assert_eq!(first[1], 3);
+        });
+        assert!(timeout(Duration::from_secs(10), probe(&proxy)).await.unwrap().is_err());
+        server.await.unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "Requires access to a public IP service"]

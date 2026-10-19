@@ -36,6 +36,7 @@ fn emit(app: &tauri::AppHandle, p: Progress) {
 
 /// Move the data root to `dst`. Returns the number of files moved.
 pub fn run(app: &tauri::AppHandle, dst: &Path) -> Result<u64> {
+    let _operation = crate::process::Tracker::shared().reserve_exclusive()?;
     if MIGRATING.swap(true, Ordering::SeqCst) {
         anyhow::bail!("a migration is already running");
     }

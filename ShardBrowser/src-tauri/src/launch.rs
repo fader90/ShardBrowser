@@ -232,24 +232,16 @@ pub async fn launch_profile_synced(
     bus_port: u16,
     bus_token: &str,
 ) -> Result<LaunchOutcome> {
-    crate::licensing::require_launch()?;
-    // One browser per profile: two children sharing a user-data dir corrupt each other's
-    // state, and the second displaces the first in the tracker, leaving it unstoppable.
-    if Tracker::shared().is_running(profile_id) {
-        anyhow::bail!("profile {profile_id} is already running");
-    }
+    let _launch_guard = Tracker::shared().reserve(profile_id)?;
+    // A cached expired/revoked lease can have been renewed on the server.
+    // Refresh first, then enforce the current verified launch decision.
+    crate::licensing::refresh_for_launch().await?;
     let bin = resolve_binary()?;
     let stored = profile::load_raw(profile_id)?;
     let udd = profile::user_data_dir(profile_id)?;
-    crate::licensing::refresh_for_launch().await?;
 
     // Stored proxy by id, else ephemeral inline (quick profiles, not in store).
-    let bound_proxy: Option<proxy::ProxyEntry> = stored
-        .meta
-        .proxy_id
-        .as_deref()
-        .and_then(|pid| proxy::get(pid).ok().flatten())
-        .or_else(|| stored.meta.inline_proxy.clone());
+    let bound_proxy = resolve_bound_proxy(&stored.meta, proxy::get)?;
 
     let upstream = crate::licensing::next_upstream_proxy()?;
     let mut proxy_shutdown = None;
@@ -309,6 +301,9 @@ pub async fn launch_profile_synced(
     // Strip `_meta` wrapper and resolve "auto" sentinels before serialising.
     let mut raw = stored.config.clone();
     raw.remove("_meta");
+    // Profiles created before timezone was part of the default form keep a
+    // stable zone on launch rather than inheriting the computer's timezone.
+    crate::ensure_default_timezone(&mut raw);
     resolve_auto_fields(&mut raw, bound_proxy.as_ref(), browser_proxy.as_deref()).await;
     // A profile made on another machine carries that machine's screen; on Win/Linux
     // the window has to fit this monitor. "real" mode skips — the core drops it anyway.
@@ -549,7 +544,12 @@ pub async fn launch_profile_synced(
     let child = cmd.spawn().context("spawn niuniu")?;
     let pid = Tracker::shared().track(profile_id.to_string(), child, stored.meta.temporary, proxy_shutdown);
 
-    profile::touch_launched(profile_id, None)?;
+    if let Err(error) = profile::touch_launched(profile_id, None) {
+        // The browser is already running and tracked; reporting a failed
+        // launch here invites retries against the same user-data directory.
+        eprintln!("[launcher] could not update launch timestamp: {error}");
+        crate::notify_warning("浏览器已启动，但启动记录无法保存，请检查磁盘空间 / Browser started, but launch history could not be saved; check disk space");
+    }
 
     let mut cdp_error = None;
     let cdp = if enable_cdp {
@@ -588,6 +588,18 @@ pub async fn launch_profile_synced(
 /// How long a launch waits for the browser to publish its debugging port. Six
 /// seconds was not enough for a cold start on Windows with a large profile.
 const CDP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn resolve_bound_proxy(
+    meta: &profile::StoredMeta,
+    lookup: impl FnOnce(&str) -> Result<Option<proxy::ProxyEntry>>,
+) -> Result<Option<proxy::ProxyEntry>> {
+    match meta.proxy_id.as_deref() {
+        Some(id) => Ok(Some(lookup(id)?.context(
+            "绑定的代理不存在，请重新选择代理 / Bound proxy is missing; select a proxy before launching",
+        )?)),
+        None => Ok(meta.inline_proxy.clone()),
+    }
+}
 
 /// Poll `<udd>/DevToolsActivePort`; line 1 = port, line 2 = ws path.
 async fn read_devtools_endpoint(udd: &Path) -> Option<process::CdpInfo> {
@@ -646,6 +658,7 @@ async fn resolve_auto_fields(
 
     // ---- geo source ----
     let mut source = "";
+    let routed_through_proxy = chained_proxy.is_some() || proxy_opt.is_some();
     let geo: Option<proxy::GeoInfo> = if let Some(chained_proxy) = chained_proxy {
         match proxy::geo_check_through_local_proxy(chained_proxy, None).await {
             Ok(info) => { source = "global-proxy-chain"; Some(info) }
@@ -721,12 +734,11 @@ async fn resolve_auto_fields(
     }};
 
     let host_warn = || {
-        if proxy_opt.is_some() {
+        if routed_through_proxy {
             crate::notify_warning(
-                "Could not read the proxy's location. Rather than hand a page \
-                 this computer's timezone, the profile starts on UTC — which \
-                 few people really keep. Test the proxy again, or set the \
-                 timezone on the profile yourself.",
+                "Could not read the proxy location. The profile uses Asia/Shanghai \
+                 rather than this computer's timezone. Test the proxy again or \
+                 set a timezone on the profile.",
             );
         }
     };
@@ -734,11 +746,7 @@ async fn resolve_auto_fields(
     // ---- concrete tz/locale/lat/lng ----
     let (resolved_tz, resolved_locale, resolved_lat, resolved_lng) = match geo {
         Some(ref g) => {
-            let tz = if !g.timezone.is_empty() {
-                g.timezone.clone()
-            } else {
-                proxy::country_to_timezone(&g.country_code).to_string()
-            };
+            let tz = resolve_geo_timezone(&g.timezone, &g.country_code, routed_through_proxy);
             let locale = proxy::country_to_locale(&g.country_code).to_string();
             let lat = if g.latitude != 0.0 {
                 Some(g.latitude)
@@ -754,14 +762,14 @@ async fn resolve_auto_fields(
         }
         None => {
             host_warn();
-            if proxy_opt.is_some() {
+            if routed_through_proxy {
                 // A profile behind a proxy must never answer with this
                 // computer's clock. Before, the Windows branch had no way to
                 // read the host zone and landed on UTC by accident; now that
                 // it can read it, handing it over would be a real leak of
                 // where the operator is. UTC is wrong too, but it is not
                 // anybody's address.
-                ("UTC".into(), "en-US".into(), None, None)
+                (crate::DEFAULT_TIMEZONE.into(), "en-US".into(), None, None)
             } else {
                 (
                     host_timezone().unwrap_or_else(|| "UTC".into()),
@@ -835,6 +843,40 @@ async fn resolve_auto_fields(
         } else {
             cfg.remove("geolocation");
         }
+    }
+}
+
+fn resolve_geo_timezone(timezone: &str, country_code: &str, routed_through_proxy: bool) -> String {
+    if !timezone.is_empty() {
+        return timezone.to_string();
+    }
+    let country_timezone = proxy::country_to_timezone(country_code);
+    if routed_through_proxy && country_timezone == "UTC" {
+        crate::DEFAULT_TIMEZONE.to_string()
+    } else {
+        country_timezone.to_string()
+    }
+}
+
+#[cfg(test)]
+mod timezone_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_or_unreadable_bound_proxy_never_becomes_direct() {
+        let meta = profile::StoredMeta { proxy_id: Some("deleted-proxy".into()), ..Default::default() };
+        assert!(resolve_bound_proxy(&meta, |_| Ok(None)).is_err());
+        assert!(resolve_bound_proxy(&meta, |_| Err(anyhow::anyhow!("unreadable proxy file"))).is_err());
+        assert!(resolve_bound_proxy(&profile::StoredMeta::default(), |_| panic!("No lookup for an explicit direct profile")).unwrap().is_none());
+    }
+
+    #[test]
+    fn missing_proxy_timezone_uses_country_or_shanghai_without_host_leak() {
+        assert_eq!(resolve_geo_timezone("", "JP", true), "Asia/Tokyo");
+        assert_eq!(resolve_geo_timezone("", "", true), "Asia/Shanghai");
+        assert_eq!(resolve_geo_timezone("", "ZZ", true), "Asia/Shanghai");
+        assert_eq!(resolve_geo_timezone("Europe/Paris", "", true), "Europe/Paris");
+        assert_eq!(resolve_geo_timezone("", "ZZ", false), "UTC");
     }
 }
 

@@ -1,9 +1,10 @@
-/// "auto" sentinel; the Rust launch resolver replaces with concrete TZ.
+/// Profile timezone defaults to Shanghai; "auto" remains an explicit proxy-geo option.
+export const DEFAULT_TIMEZONE = "Asia/Shanghai";
 export const AUTO_TZ = "auto";
 export const AUTO_LANG = "auto";
 
 export const TIMEZONES = [
-  AUTO_TZ,
+  DEFAULT_TIMEZONE, AUTO_TZ,
   "America/Chicago", "America/Denver", "America/Los_Angeles", "America/New_York",
   "America/Sao_Paulo", "America/Toronto",
   "Asia/Bangkok", "Asia/Dubai", "Asia/Hong_Kong", "Asia/Jakarta", "Asia/Kolkata",

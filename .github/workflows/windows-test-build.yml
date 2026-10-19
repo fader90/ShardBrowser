@@ -96,28 +96,27 @@ jobs:
         shell: pwsh
         run: '& $env:SCCACHE_PATH --show-stats'
 
-      - name: Upload Windows executable
+      - name: Verify license service HTTP behavior
+        run: node --test services/license-server/tests/license.test.mjs
+
+      - name: Verify full desktop lifecycle, data and proxy regression
+        env:
+          NIUNIU_TEST_MANIFEST: '1'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release --lib
+
+      - name: Record exact build source and embedded resources
+        run: node scripts/build-provenance.mjs staging/${{ steps.package.outputs.name }}.exe staging/BUILD-PROVENANCE.json
+
+      - name: Upload verified Windows executable
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}
           path: |
             ShardBrowser/staging/niuniu-*-windows-x64.exe
             ShardBrowser/staging/SHA256SUMS.txt
+            ShardBrowser/staging/BUILD-PROVENANCE.json
           if-no-files-found: error
           retention-days: 14
-
-      - name: Verify license service HTTP behavior
-        run: node --test services/license-server/tests/license.test.mjs
-
-      - name: Verify product licensing and offline behavior
-        env:
-          NIUNIU_TEST_MANIFEST: '1'
-        run: cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release --lib licensing::tests
-
-      - name: Verify bundled extension extraction and recovery
-        env:
-          NIUNIU_TEST_MANIFEST: '1'
-        run: cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release --lib launch::embedded_extension_tests::embedded_extension_extracts_all_current_files_and_rebuilds_same_size_stale_cache -- --exact
 
       - name: Save compiled dependencies for follow-up verification
         if: always() && steps.cargo-cache.outputs.cache-hit != 'true'

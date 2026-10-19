@@ -153,7 +153,7 @@ if [[ "$downloaded" != "1" ]]; then
 fi
 
 mv -f "$partial_zip" "$zip_path"
-unzip -j "$zip_path" "$exe_name" SHA256SUMS.txt -d "$stage_dir" >/dev/null
+unzip -j "$zip_path" "$exe_name" SHA256SUMS.txt BUILD-PROVENANCE.json -d "$stage_dir" >/dev/null
 
 (
   cd "$stage_dir"
@@ -164,6 +164,7 @@ unzip -j "$zip_path" "$exe_name" SHA256SUMS.txt -d "$stage_dir" >/dev/null
 
 # Publish only after verification, retaining the checksums for the other packages.
 mv -f "$stage_dir/$exe_name" "$output_dir/$exe_name"
+mv -f "$stage_dir/BUILD-PROVENANCE.json" "$output_dir/BUILD-PROVENANCE.json"
 python3 - "$output_dir" "$exe_name" <<'PY'
 from pathlib import Path
 import hashlib
@@ -178,6 +179,7 @@ if manifest.exists():
             digest, name = line.split('  ', 1)
             entries[name] = digest
 entries[filename] = hashlib.sha256((directory / filename).read_bytes()).hexdigest()
+entries['BUILD-PROVENANCE.json'] = hashlib.sha256((directory / 'BUILD-PROVENANCE.json').read_bytes()).hexdigest()
 temporary = directory / 'SHA256SUMS.txt.part'
 temporary.write_text(''.join(f'{digest}  {name}\n' for name, digest in sorted(entries.items())))
 temporary.replace(manifest)

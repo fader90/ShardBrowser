@@ -17,10 +17,10 @@ let browser;
 before(async () => { browser = await chromium.launch({ headless:true, ...(process.env.NIUNIU_BROWSER_CHANNEL ? {channel:process.env.NIUNIU_BROWSER_CHANNEL} : {}) }); });
 after(async () => { await browser?.close(); });
 const token = 'browser-regression-' + 'x'.repeat(40);
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const dir=mkdtempSync(join(tmpdir(),'niuniu-admin-ui-'));
   const key=generateKeyPairSync('ed25519').privateKey.export({format:'pem',type:'pkcs8'});
-  const server=createLicenseServer({dataDir:dir, privateKey:key, adminToken:token});
+  const server=createLicenseServer({dataDir:dir, privateKey:key, adminToken:token, ...options});
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   const base='http://127.0.0.1:'+server.address().port;
   const page=await browser.newPage(); const errors=[];
@@ -32,90 +32,118 @@ async function fixture(t) {
 const field=(page,index,key)=>page.locator('#network-proxy-list > section').nth(index).locator(`[data-network-field="${key}"]`);
 const waitFor=async(page,selector,text)=>page.waitForFunction(({selector,text})=>document.querySelector(selector).textContent.includes(text),{selector,text});
 
-test('bulk import, fixed primary, rotation switch, pre node and isolated license routing work end to end', async t => {
+const adminRequest = (base, path, body) => fetch(base + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+
+test('thousand-node library filters, paginates and keeps the authorization homepage compact', async t => {
   const f = await fixture(t), { page, base } = f;
-  const issued = await fetch(base + '/v1/admin/licenses', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify({ label: '独立代理客户', days: 30 }) }).then(response => response.json());
+  const proxies = Array.from({ length: 1000 }, (_, i) => ({ id: 'ui-node-' + i, label: `${i % 2 ? '日本' : '香港'}-${String(i).padStart(4,'0')}`, endpoint: `socks5://proxy${i}.example:1080`, password: 'private-test-pass' }));
+  assert.equal((await adminRequest(base, '/v1/admin/network-nodes', { action: 'import', proxies })).status, 200);
   await f.start();
-  await page.locator('#network-config-edit').click(); await page.locator('#network-config-dialog').waitFor({ state: 'visible' });
-  await page.locator('.network-import summary').click();
-  await page.locator('#network-import-text').fill('user:pass@proxy.example:1080 # country=JP\nother.example:8080:agent:secret\nhttps://tls.example:8443\nhy2://hy-auth@hy.example:443?sni=cdn.example');
-  await page.locator('#network-import-apply').click();
-  assert.equal(await page.locator('#network-proxy-list > section').count(), 4);
-  assert.equal(await field(page, 0, 'username').inputValue(), 'user');
-  assert.equal(await field(page, 1, 'password').inputValue(), 'secret');
-  assert.match(await field(page, 3, 'endpoint').inputValue(), /^hysteria2:/);
-  await page.locator('#network-enabled').check();
-  await page.locator('#network-selected-proxy').selectOption({ label: 'tls.example' });
-  await page.locator('#network-pre-proxy-enabled').check();
-  await page.locator('#network-pre-proxy').selectOption({ label: 'JP' });
-  await page.locator('#network-config-save').click(); await page.locator('#network-config-dialog').waitFor({ state: 'hidden' });
-  let saved = await fetch(base + '/v1/admin/network-config', { headers: { authorization: 'Bearer ' + token } }).then(response => response.json());
-  assert.equal(saved.rotation_enabled, false);
-  assert.equal(saved.pre_proxy_id, saved.proxies[0].id);
-  assert.equal(saved.selected_proxy_id, saved.proxies[2].id);
-  assert.doesNotMatch(JSON.stringify(saved), /hy-auth|secret|"username":|"password":/);
-  if (process.env.NIUNIU_NETWORK_SCREENSHOT) {
-    await page.setViewportSize({ width: 1440, height: 1100 });
-    await page.locator('#network-config-edit').click();
-    await page.locator('#network-config-dialog').waitFor({ state: 'visible' });
-    await page.screenshot({ path: process.env.NIUNIU_NETWORK_SCREENSHOT, fullPage: true });
-    await page.locator('[data-close="network-config-dialog"]').first().click();
-  }
-  await page.locator('#licenses tr').getByRole('button', { name: '网络出口', exact: true }).click();
+  assert.equal(await page.locator('.page-heading').count(), 0);
+  assert.equal(await page.locator('.network-config-card').count(), 0);
+  assert.equal(await page.locator('.topbar #new-license').count(), 1);
+  await page.locator('#network-nav').click(); await waitFor(page, '#node-stat-total', '1,000');
+  assert.equal(await page.locator('#node-rows tr').count(), 25);
+  const first = await page.locator('#node-rows tr').first().getAttribute('data-node-id');
+  await page.locator('#node-next').click(); await waitFor(page, '#node-page-number', '2 / 40');
+  assert.notEqual(await page.locator('#node-rows tr').first().getAttribute('data-node-id'), first);
+  await page.locator('#node-search').fill('日本'); await waitFor(page, '#node-page-summary', '共 500 条');
+  assert.equal(await page.locator('#node-rows tr').count(), 25);
+  await page.locator('#node-protocol').selectOption('http'); await page.locator('#node-empty').waitFor({ state: 'visible' });
+  await page.locator('#node-protocol').selectOption('all'); await page.locator('#node-rows tr').first().waitFor();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  if (process.env.NIUNIU_NETWORK_SCREENSHOT) await page.screenshot({ path: process.env.NIUNIU_NETWORK_SCREENSHOT, fullPage: false });
+  await page.locator('.nav-item[data-filter="all"]').click(); await page.locator('#license-page').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#network-page').isVisible(), false);
+});
+
+test('node import, persisted verification, editing, selection-only customer rules and safe deletion', async t => {
+  const f = await fixture(t, { probeOptions: { enginePath: '/missing/test-engine' } }), { page, base } = f;
+  await adminRequest(base, '/v1/admin/licenses', { label: '网络客户', days: 30 });
+  await f.start(); await page.locator('#network-nav').click(); await page.locator('#node-add').click();
+  await page.locator('#node-label').fill('日本 · 东京'); await page.locator('#node-endpoint').fill('socks5://user:private-pass@proxy.example:1080');
+  await page.locator('#node-save').click(); await page.locator('#node-editor').waitFor({ state: 'hidden' });
+  await waitFor(page, '#node-stat-total', '1');
+  const row = page.locator('#node-rows tr').first();
+  await row.getByRole('button', { name: '验证', exact: true }).click(); await waitFor(page, '#node-rows', '验证失败');
+  await page.locator('#node-reload').click(); await waitFor(page, '#node-rows', '验证失败');
+  await row.getByRole('button', { name: '编辑', exact: true }).click();
+  assert.equal(await page.locator('#node-password').inputValue(), ''); assert.match(await page.locator('#node-password').getAttribute('placeholder'), /已配置/);
+  await page.locator('#node-label').fill('日本 · 东京更新'); await page.locator('#node-save').click(); await page.locator('#node-editor').waitFor({ state: 'hidden' });
+  await waitFor(page, '#node-rows', '东京更新');
+  await page.locator('#node-import-open').click();
+  await page.locator('#network-import-text').fill('hysteria2://test-auth@hy.example:443?peer=www.bing.com&insecure=1&fastopen=1&upmbps=55#日本HY\nproxy.example:1080:user:private-pass');
+  await page.locator('#network-import-apply').click(); await page.locator('#node-import-dialog').waitFor({ state: 'hidden' });
+  await waitFor(page, '#message', '跳过 1'); await waitFor(page, '#node-stat-total', '2');
+  const nodes = await adminRequest(base, '/v1/admin/network-nodes').then(r => r.json());
+  assert.equal(new URL(nodes.nodes.find(n => n.protocol === 'hysteria2').endpoint).searchParams.get('sni'), 'www.bing.com');
+  await page.locator('.nav-item[data-filter="all"]').click();
+  await page.locator('#licenses').getByRole('button', { name: '网络出口', exact: true }).click();
   await page.locator('#network-config-dialog').waitFor({ state: 'visible' });
-  assert.equal(await page.locator('#network-scope').inputValue(), 'license');
+  assert.equal(await page.locator('#network-config-dialog [data-network-field]').count(), 0);
   assert.equal(await page.locator('#network-inherit-global').isChecked(), true);
   await page.locator('#network-inherit-global').uncheck();
-  await page.locator('#network-enabled').uncheck();
+  await page.locator('#route-node-search').fill('东京更新'); await waitFor(page, '#route-node-results', '东京更新');
+  await page.locator('#route-node-results .route-result-row').filter({ hasText: '东京更新' }).getByRole('button', { name: '选择', exact: true }).click();
+  await waitFor(page, '#route-pool-count', '1 / 20');
+  await page.locator('#network-enabled').check();
+  if (process.env.NIUNIU_NETWORK_SCREENSHOT) await page.screenshot({ path: process.env.NIUNIU_NETWORK_SCREENSHOT + '.customer.png' });
   await page.locator('#network-config-save').click(); await page.locator('#network-config-dialog').waitFor({ state: 'hidden' });
-  const isolated = await fetch(base + '/v1/admin/network-config?license_id=' + issued.id, { headers: { authorization: 'Bearer ' + token } }).then(response => response.json());
-  assert.equal(isolated.enabled, false); assert.equal(isolated.inherit_global, false);
-  saved = await fetch(base + '/v1/admin/network-config', { headers: { authorization: 'Bearer ' + token } }).then(response => response.json());
-  assert.equal(saved.enabled, true, 'license override must not change the global route');
+  await waitFor(page, '#licenses', '东京更新'); assert.match(await page.locator('#licenses').innerText(), /已启用/);
+  if (process.env.NIUNIU_NETWORK_SCREENSHOT) await page.screenshot({ path: process.env.NIUNIU_NETWORK_SCREENSHOT + '.licenses.png' });
+  const licenseId = (await adminRequest(base, '/v1/admin/licenses?paged=1').then(r => r.json())).licenses[0].id;
+  const route = await adminRequest(base, '/v1/admin/network-config?license_id=' + licenseId).then(r => r.json());
+  assert.equal(route.inherit_global, false); assert.equal(route.proxies.length, 1);
+  await page.locator('#network-nav').click(); await waitFor(page, '#node-stat-total', '2');
+  const used = page.locator('#node-rows tr').filter({ hasText: '东京更新' });
+  await used.getByRole('button', { name: '删除', exact: true }).click(); await page.locator('#node-delete-form').getByRole('button', { name: '确认删除' }).click();
+  await waitFor(page, '#node-delete-error', '使用'); await page.locator('[data-close="node-delete-dialog"]').click();
+  await page.setViewportSize({ width: 420, height: 900 });
+  assert.equal(await page.locator('#network-page').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+});
+
+test('route response loss preserves the draft and reopening reads the committed rule without retrying', async t => {
+  const f = await fixture(t), { page, base } = f;
+  await adminRequest(base, '/v1/admin/network-nodes', { action: 'import', proxies: [{ id: 'saved-only', label: '已保存的日本', endpoint: 'socks5://saved.example:1080' }] });
+  await f.start(); await page.locator('#network-nav').click(); await page.locator('#network-config-edit').click();
+  await page.locator('#route-node-results').getByRole('button', { name: '选择', exact: true }).click();
+  await page.locator('#network-enabled').check(); let posts = 0;
+  await page.route('**/v1/admin/network-routes', async route => { posts++; await route.fetch(); await route.abort('connectionfailed'); });
+  await page.locator('#network-config-save').click(); await waitFor(page, '#network-config-error', '连接中断');
+  assert.equal(posts, 1); assert.equal(await page.locator('#network-enabled').isChecked(), true);
+  assert.match(await page.locator('#route-selected-nodes').innerText(), /已保存的日本/);
+  await page.locator('[data-close="network-config-dialog"]').first().click();
   await page.locator('#network-config-edit').click(); await page.locator('#network-config-dialog').waitFor({ state: 'visible' });
-  await page.locator('#network-rotation-enabled').check();
-  assert.equal(await page.locator('#network-selected-proxy').isDisabled(), true);
-  await page.locator('#network-config-save').click(); await page.locator('#network-config-dialog').waitFor({ state: 'hidden' });
-  await page.locator('#licenses tr').getByRole('button', { name: '网络出口', exact: true }).click();
-  await page.locator('#network-config-dialog').waitFor({ state: 'visible' });
-  await page.locator('#network-inherit-global').check();
-  await page.waitForFunction(() => document.querySelector('#network-enabled').checked && document.querySelector('#network-enabled').disabled);
-  await page.locator('#network-config-save').click(); await page.locator('#network-config-dialog').waitFor({ state: 'hidden' });
-  saved = await fetch(base + '/v1/admin/network-config?license_id=' + issued.id, { headers: { authorization: 'Bearer ' + token } }).then(response => response.json());
-  assert.equal(saved.inherit_global, true); assert.equal(saved.rotation_enabled, true);
+  assert.equal(await page.locator('#network-enabled').isChecked(), true);
+  assert.match(await page.locator('#route-selected-nodes').innerText(), /已保存的日本/); assert.equal(posts, 1);
 });
 
-test('one network dialog; edits survive add/delete; proxy saves and reloads with secrets redacted',async t=>{
-  const f=await fixture(t),{page}=f; await f.start();
-  const ids=await page.locator('[id]').evaluateAll(elements=>elements.map(e=>e.id));
-  assert.equal(new Set(ids).size,ids.length,'all page IDs must be unique');
-  await page.locator('#network-config-edit').click();await page.locator('#network-enabled').check();
-  await page.locator('#network-proxy-add').click();
-  await field(page,0,'label').fill('日本');await field(page,0,'endpoint').fill('socks5h://proxy.example:1080');
-  await field(page,0,'username').fill('proxyuser');await field(page,0,'password').fill('  secret-preserve-spaces  ');
-  await page.locator('#network-proxy-add').click();
-  await field(page,1,'endpoint').fill('http://other.example:8080');
-  await field(page,0,'label').fill('修改后的日本');
-  await page.locator('#network-proxy-list > section').nth(1).getByRole('button',{name:'删除'}).click();
-  assert.equal(await field(page,0,'label').inputValue(),'修改后的日本');
-  assert.equal(await field(page,0,'password').inputValue(),'  secret-preserve-spaces  ');
-  await page.locator('#network-selected-proxy').selectOption({ label: '修改后的日本' });
-  await page.locator('#network-config-save').click();await page.locator('#network-config-dialog').waitFor({state:'hidden'});
-  await page.locator('#network-config-edit').click();assert.equal(await field(page,0,'password').inputValue(),'');
-  assert.match(await field(page,0,'password').getAttribute('placeholder'),/已配置/);
-  assert.equal(await field(page,0,'label').inputValue(),'修改后的日本');
-  await page.locator('#network-config-save').click();await page.locator('#network-config-dialog').waitFor({state:'hidden'});
+test('route validation and reverse-proxy failures remain actionable without losing the selected nodes', async t => {
+  const f = await fixture(t), { page, base } = f;
+  await adminRequest(base, '/v1/admin/network-nodes', { action: 'import', proxies: [{ id: 'invalid-test-node', endpoint: 'socks5://saved.example:1080' }] });
+  await f.start(); await page.locator('#network-nav').click(); await page.locator('#network-config-edit').click();
+  await page.locator('#network-enabled').check();
+  await page.locator('#network-config-save').click(); await waitFor(page, '#network-config-error', '请选择主节点');
+  await page.locator('#route-node-results').getByRole('button', { name: '选择', exact: true }).click();
+  await page.route('**/v1/admin/network-routes', route => route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' }));
+  await page.locator('#network-config-save').click(); await waitFor(page, '#network-config-error', 'HTTP 502');
+  assert.match(await page.locator('#route-selected-nodes').innerText(), /invalid-test-node|saved\.example/);
+  assert.equal(await page.locator('#network-config-save').isEnabled(), true);
 });
 
-test('interrupted POST keeps the draft, explains uncertain result and never auto-retries a save',async t=>{
-  const f=await fixture(t),{page}=f;await f.start();
-  let posts=0;
-  await page.route('**/v1/admin/network-config',route=>{if(route.request().method()==='POST'){posts++;return route.abort('connectionfailed');}return route.continue();});
-  await page.locator('#network-config-edit').click();await page.locator('#network-proxy-add').click();
-  await field(page,0,'endpoint').fill('socks5h://proxy.example:1080');await field(page,0,'password').fill('draft-secret');
-  await page.locator('#network-config-save').click();await waitFor(page,'#network-config-error','连接中断');
-  assert.equal(posts,1);assert.equal(await field(page,0,'password').inputValue(),'draft-secret');
-  assert.equal(await page.locator('#network-config-save').isEnabled(),true);
+test('batch checks have bounded concurrency and cancellation stops queued work', async t => {
+  const f = await fixture(t), { page, base } = f;
+  await adminRequest(base, '/v1/admin/network-nodes', { action: 'import', proxies: Array.from({ length: 8 }, (_, i) => ({ id: 'batch-' + i, endpoint: `http://node${i}.example:8080` })) });
+  let active = 0, peak = 0, requests = 0;
+  await page.route('**/v1/admin/network-config/test', async route => {
+    requests++; active++; peak = Math.max(peak, active); await new Promise(resolve => setTimeout(resolve, 350)); active--;
+    await route.fulfill({ json: { status: 'available', latency_ms: 12, exit_ip: '203.0.113.1', checked_at: new Date().toISOString() } }).catch(() => {});
+  });
+  await f.start(); await page.locator('#network-nav').click(); await waitFor(page, '#node-stat-total', '8');
+  await page.locator('#node-test-page').click(); await page.waitForTimeout(80); await page.locator('#node-test-cancel').click();
+  await page.waitForTimeout(450); assert.ok(requests <= 3); assert.ok(peak <= 3);
+  await page.locator('#node-test-cancel').waitFor({ state: 'hidden' });
 });
 
 test('slow summary does not block the list; cached navigation and detail clicks avoid duplicate reads',async t=>{
@@ -136,49 +164,4 @@ test('slow summary does not block the list; cached navigation and detail clicks 
   await page.locator('#licenses').getByRole('button',{name:'详情 / 编辑'}).click();await page.locator('#detail-dialog').waitFor({state:'visible'});
   assert.equal(details,1,'repeat detail open within cache lifetime should not hit the server');
   await page.locator('[data-close="detail-dialog"]').click();await page.locator('#logout').click();await waitFor(page,'#captcha-question','+');
-});
-
-test('a lost save response forces a server read when reopening, including already committed changes',async t=>{
-  const f=await fixture(t),{page}=f;await f.start();
-  await page.route('**/v1/admin/network-config',async route=>{
-    if(route.request().method()==='POST'){await route.fetch();await route.abort('connectionfailed');return;}
-    await route.continue();
-  });
-  await page.locator('#network-config-edit').click();await page.locator('#network-proxy-add').click();
-  await field(page,0,'label').fill('响应丢失但已保存');await field(page,0,'endpoint').fill('socks5h://proxy.example:1080');
-  await page.locator('#network-config-save').click();await waitFor(page,'#network-config-error','连接中断');
-  await page.locator('[data-close="network-config-dialog"]').first().click();
-  await page.locator('#network-config-edit').click();
-  assert.equal(await field(page,0,'label').inputValue(),'响应丢失但已保存');
-});
-
-test('reverse-proxy HTML errors and server validation have distinct actionable messages',async t=>{
-  const f=await fixture(t),{page}=f;await f.start();
-  await page.locator('#network-config-edit').click();await page.locator('#network-enabled').check();
-  await page.locator('#network-config-save').click();await waitFor(page,'#network-config-error','请选择主节点');
-  await page.route('**/v1/admin/network-config',route=>route.request().method()==='POST'
-    ? route.fulfill({status:502,contentType:'text/html',body:'<h1>Bad gateway</h1>'}) : route.continue());
-  await page.locator('#network-config-save').click();await waitFor(page,'#network-config-error','HTTP 502');
-  assert.doesNotMatch(await page.locator('#network-config-error').textContent(),/Unexpected token|Failed to fetch/);
-});
-
-
-test('an interrupted HTTP response body is a connection error even after 200 headers arrive',async t=>{
-  const f=await fixture(t),{page,base}=f;
-  const upstream=new URL(base);
-  const gateway=createHttpServer((req,res)=>{
-    if(req.method==='POST' && req.url==='/v1/admin/network-config'){
-      req.resume();req.on('end',()=>{res.writeHead(200,{'content-type':'application/json','content-length':'10000'});res.write('{');setTimeout(()=>res.destroy(),20);});return;
-    }
-    const forward=httpRequest({hostname:upstream.hostname,port:upstream.port,path:req.url,method:req.method,headers:req.headers},reply=>{res.writeHead(reply.statusCode,reply.headers);reply.pipe(res);});
-    forward.on('error',()=>res.destroy());req.pipe(forward);
-  });
-  gateway.listen(0,'127.0.0.1');await once(gateway,'listening');
-  t.after(()=>new Promise(resolve=>gateway.close(resolve)));
-  await page.goto('http://127.0.0.1:'+gateway.address().port+'/admin');
-  await page.locator('#workspace').waitFor({state:'visible'});await page.locator('#network-config-edit').click();
-  await page.locator('#network-proxy-add').click();await field(page,0,'endpoint').fill('socks5h://proxy.example:1080');
-  await page.locator('#network-config-save').click();await waitFor(page,'#network-config-error','连接中断');
-  assert.doesNotMatch(await page.locator('#network-config-error').textContent(),/非 JSON/);
-  assert.equal(await page.locator('#network-config-save').isEnabled(),true);
 });

@@ -2,7 +2,19 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前版本：桌面程序 **2.0.6**、内置插件 **1.7.25**、AI Docker 服务 **1.6.22**、授权服务 **1.2.8**。本机 macOS 构建默认使用 ad-hoc 签名确保包内资源签名完整；这不是 Apple Developer ID 签名或公证，正式分发仍按下文证书流程处理。
+当前桌面源码：程序 **2.1.2**、内置插件 **1.7.27**。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+
+## 2.1.1 授权与桌面流程修复
+
+2.1.1 修复启动授权同步顺序、同一配置并发启动、失效绑定代理静默直连、运行中数据删除、IPv6 代理检测、HTTPS 代理探测及大签名授权响应被 32 KiB 限额误拒等问题。两平台共用提交 `2f7be3cb31646a660d8261549d9dd5573633b9a6`，内置插件均为 1.7.26。Windows 原生 CI 运行完整 Rust 回归后才发布 EXE；修复验证记录见 `artifacts/archive/current/docs/DESKTOP-FLOW-AUDIT-2.1.1.md`。
+
+客户端更新保留现有浏览器数据。已运行浏览器需退出并重新启动，才能应用新版启动和代理逻辑。macOS DMG 为 ad-hoc 签名，未进行 Apple 公证。Windows EXE 未进行 Authenticode 签名。
+
+## 2.1.2 桌面流程与品牌修复
+
+Windows 浏览器运行时同时清除任务栏窗口菜单中的裸 `ShardX` 名称和带配置名称的标题；品牌标记升级后，旧运行时会重新提取再打标。工作区导入/导出和数据目录迁移会阻止并发启动及另一轮工作区操作。网络路由后台检查改为每 5 秒一次；旧授权服务缺少快速检查接口时，启动时回退到标准续验，后台探测降为每分钟一次。
+
+本版完整审计与校验结果见 `artifacts/archive/current/docs/DESKTOP-FLOW-AUDIT-2.1.2.md`。Windows EXE 使用原生 Windows Actions 构建；本机 macOS 只能验证其 PE 格式、校验值和来源清单，不能替代 Windows 实机验收。
 
 ## 2.0.5 授权版
 
@@ -74,14 +86,14 @@ npm run package:win
 
 1. 检查远程分支是否包含当前提交。
 2. 查找当前提交已有的成功构建；没有时触发 Windows Actions。
-3. 等待 `niuniu-<package.json版本>-windows-x64` artifact，当前为 `niuniu-2.0.5-windows-x64`。
-4. 下载 EXE 和 `SHA256SUMS.txt`。
-5. 校验 SHA-256，并输出本机文件路径。
+3. 等待 `niuniu-<package.json版本>-windows-x64` artifact，当前为 `niuniu-2.1.2-windows-x64`。
+4. 下载 EXE、`SHA256SUMS.txt` 与 `BUILD-PROVENANCE.json`。
+5. 校验 SHA-256 并输出本机文件路径。
 
 默认输出目录是分类归档中的 `artifacts/archive/current/packages/desktop/windows/`：
 
 ```text
-/Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/niuniu-2.0.5-windows-x64.exe
+/Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/niuniu-2.1.2-windows-x64.exe
 /Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/SHA256SUMS.txt
 ```
 
@@ -105,7 +117,7 @@ SHARDX_FORCE_BUILD=1 npm run package:win
 
 ```bash
 cd /Users/macbock/Downloads/ShardX
-file artifacts/archive/current/packages/desktop/windows/niuniu-2.0.5-windows-x64.exe
+file artifacts/archive/current/packages/desktop/windows/niuniu-2.1.2-windows-x64.exe
 (cd artifacts/archive/current/packages/desktop/windows && shasum -a 256 -c SHA256SUMS.txt)
 ```
 
@@ -259,7 +271,7 @@ find src-tauri/target -path '*/bundle/dmg/*.dmg' -print
 构建使用 `--no-bundle` 时不会生成 DMG；需要 DMG 必须运行完整的
 `npx tauri build --target aarch64-apple-darwin`。
 
-## 2.0.6 前置代理同步修复
+## 历史：2.0.6 前置代理同步修复
 
 浏览器每次启动前主动同步授权端网络出口，不再等待 15 分钟定时续验。批量并发启动复用进行中的同步。联网失败保留离线授权与最近一次验证的网络配置，并显示提示；已验证的网络配置损坏时拒绝启动，避免静默转为本机直连。
 
@@ -269,7 +281,11 @@ find src-tauri/target -path '*/bundle/dmg/*.dmg' -print
 
 ## 交付归档整理规则（2026-10-19）
 
-统一交付入口固定为 `artifacts/archive/current/`，历史平行目录已移至 `.artifacts-archive/`。上述旧路径仅用于说明历史构建；当前macOS2.0.6、插件1.7.26、AI服务1.6.22、授权服务1.2.8均按分类交付。冻结DMG内置插件仍为1.7.25，未重打桌面安装包。
+统一交付入口固定为 `artifacts/archive/current/`，历史平行目录已移至 `.artifacts-archive/`。桌面 DMG/EXE 保持在 `packages/desktop/macos/` 和 `packages/desktop/windows/` 分类目录；不按版本额外创建目录。当前桌面源码为 2.1.2，内置插件为 1.7.27。流程审计及构建校验见 `artifacts/archive/current/docs/`。
+
+## 2.1.1 流程与逻辑修复
+
+启动时先同步授权，避免合法续期后仍被旧本地过期状态拦截；同一配置启动使用互斥预留，避免并发启动争用用户数据；绑定代理缺失或本地代理文件损坏时停止启动，不转为直连；运行/准备中的配置不可删除，文件夹归档失败不会继续永久删除；修复 IPv6 代理和 TLS HTTPS 代理检测；签名授权响应上限覆盖合法最大证书及封装。完整回归记录见 `artifacts/archive/current/docs/DESKTOP-FLOW-AUDIT-2.1.1.md`。
 
 ## 代理引擎（2.1.0 起）
 

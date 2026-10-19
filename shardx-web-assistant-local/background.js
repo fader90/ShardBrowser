@@ -1,7 +1,7 @@
 "use strict";
 if (typeof importScripts === "function") importScripts("sync-client.js", "sync-background.js", "edge-tts-vendor.js", "edge-tts.js");
 
-const BACKGROUND_VERSION = "1.7.26";
+const BACKGROUND_VERSION = "1.7.27";
 const TRANSLATION_CACHE_KEY = "shardx.webAssistant.translationCache.v2";
 const TRANSLATION_SERVICE_CONFIG_KEY = "shardx.webAssistant.translationServiceConfig.v1";
 const TRANSLATION_SERVICE_CONFIG_VERSION = 2;

@@ -62,6 +62,12 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
+      - name: Repair incomplete cached Cargo sources
+        run: |
+          node scripts/repair-cargo-registry.mjs
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          node --test scripts/tests/repair-cargo-registry.test.mjs
+
       - name: Build Windows x64 executable
         run: npx tauri build --target x86_64-pc-windows-msvc --no-bundle
 

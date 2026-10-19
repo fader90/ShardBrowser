@@ -29,7 +29,7 @@ async function fixture(t, options = {}) {
     get base() { return base; },
     get server() { return server; },
     async request(path, body, auth = false, extra = {}) {
-      if (body && ['/v1/activate', '/v1/refresh'].includes(path)) body = { nonce: randomBytes(32).toString('hex'), ...body };
+      if (body && ['/v1/activate', '/v1/refresh', '/v1/network-config/check'].includes(path)) body = { nonce: randomBytes(32).toString('hex'), ...body };
       const res = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { ...(auth ? { Authorization: 'Bearer ' + adminToken } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       const text = await res.text();
       let responseBody;
@@ -48,12 +48,67 @@ function claims(reply) {
   assert.equal(JSON.parse(Buffer.from(head, 'base64url')).alg, 'EdDSA');
   return JSON.parse(Buffer.from(body, 'base64url'));
 }
-function networkClaims(reply) {
+function networkClaims(reply, activationToken = reply.activation_token) {
   const encrypted = claims(reply).network_config_encrypted.split('.').map(value => Buffer.from(value, 'base64url'));
-  const key = createHash('sha256').update('niuniu-network-config-v1:' + reply.activation_token).digest();
+  const key = createHash('sha256').update('niuniu-network-config-v1:' + activationToken).digest();
   const decipher = createDecipheriv('aes-256-gcm', key, encrypted[0]); decipher.setAuthTag(encrypted[1]);
   return JSON.parse(Buffer.concat([decipher.update(encrypted[2]), decipher.final()]));
 }
+test('quick network check returns no certificate when unchanged and signed config immediately when route changes', async t => {
+  const f = await fixture(t);
+  const key = await f.create();
+  const activated = await f.request('/v1/activate', { code: key.code, device_id: device, device_name: 'Fast route device' });
+  const initialClaims = claims(activated.body);
+  const initialConfig = networkClaims(activated.body);
+  assert.equal(initialClaims.network_config_version, initialConfig.version);
+  const request = { activation_id: initialClaims.activation_id, activation_token: activated.body.activation_token, device_id: device, network_config_version: initialConfig.version, nonce: randomBytes(32).toString('hex') };
+  const unchanged = await f.request('/v1/network-config/check', request);
+  assert.equal(unchanged.status, 200); assert.equal(unchanged.body.updated, false); assert.equal(unchanged.body.version, initialConfig.version);
+  assert.equal('certificate' in unchanged.body, false);
+  const changed = await f.request('/v1/admin/network-config', {
+    enabled: true, rotation_enabled: false, selected_proxy_id: 'new-exit', pre_proxy_id: '', geo_provider: 'ipwho.is',
+    proxies: [{ id: 'new-exit', label: 'new exit', endpoint: 'socks5h://new.example:1080', username: 'u', password: 'p' }],
+  }, true);
+  assert.equal(changed.status, 200);
+  const quick = await f.request('/v1/network-config/check', request);
+  assert.equal(quick.status, 200); assert.equal(quick.body.updated, true);
+  const freshClaims = claims(quick.body);
+  const freshConfig = networkClaims(quick.body, activated.body.activation_token);
+  assert.equal(freshClaims.nonce, request.nonce);
+  assert.equal(freshClaims.network_config_version, quick.body.version);
+  assert.notEqual(quick.body.version, initialConfig.version);
+  assert.equal(freshConfig.selected_proxy, 'socks5h://u:p@new.example:1080');
+  const again = await f.request('/v1/network-config/check', { ...request, network_config_version: quick.body.version });
+  assert.equal(again.body.updated, false, 'the same version is not repeatedly signed or written');
+  assert.equal((await f.request('/v1/network-config/check', { ...request, activation_token: 'bad' })).status, 403);
+});
+test('Hysteria sharing options normalize for validation, persistence and existing desktop clients', async t => {
+  const f = await fixture(t);
+  const config = { enabled: true, rotation_enabled: false, selected_proxy_id: 'share', pre_proxy_id: '', geo_provider: 'ipwho.is', proxies: [
+    { id: 'share', label: '分享节点', endpoint: 'hysteria2://proxy.example:443?peer=www.bing.com&insecure=1&fastopen=1&upmbps=55&downmbps=200&keepalive=60', password: 'test-share-auth' },
+  ] };
+  const saved = await f.request('/v1/admin/network-config', config, true);
+  assert.equal(saved.status, 200);
+  const url = new URL(saved.body.proxies[0].endpoint);
+  assert.equal(url.searchParams.get('sni'), 'www.bing.com'); assert.equal(url.searchParams.get('insecure'), '1');
+  assert.deepEqual([...url.searchParams.keys()].sort(), ['insecure', 'sni']);
+  assert.doesNotMatch(JSON.stringify(saved.body), /test-share-auth/);
+  const issued = await f.create();
+  const activated = await f.request('/v1/activate', { code: issued.code, device_id: device, device_name: 'Share import test' });
+  assert.equal(activated.status, 200);
+  const delivered = new URL(networkClaims(activated.body).selected_proxy);
+  assert.equal(decodeURIComponent(delivered.username), 'test-share-auth');
+  assert.equal(delivered.searchParams.get('sni'), 'www.bing.com');
+  assert.deepEqual([...delivered.searchParams.keys()].sort(), ['insecure', 'sni']);
+  for (const suffix of ['&unknown=1', '&fastopen=bad', '&upmbps=-1', '&keepalive=oops']) {
+    const bad = structuredClone(config); bad.proxies[0].endpoint += suffix;
+    assert.equal((await f.request('/v1/admin/network-config', bad, true)).status, 400);
+  }
+  config.proxies[0].endpoint += '&sni=explicit.example';
+  const explicit = await f.request('/v1/admin/network-config', config, true);
+  assert.equal(explicit.status, 200);
+  assert.equal(new URL(explicit.body.proxies[0].endpoint).searchParams.get('sni'), 'explicit.example');
+});
 test('global routing and per-license overrides select nodes, disable rotation, and keep Hysteria secrets private', async t => {
   const f = await fixture(t);
   const first = await f.create({ label: '网络路由甲客户' });

@@ -340,9 +340,7 @@ fn add_portable_cookies<W: Write + std::io::Seek>(
 }
 
 pub fn export_workspace(path: &Path) -> Result<u64> {
-    if !process::Tracker::shared().running().is_empty() {
-        anyhow::bail!("close every running profile before exporting the workspace");
-    }
+    let _operation = process::Tracker::shared().reserve_exclusive()?;
     if !path
         .extension()
         .and_then(|value| value.to_str())
@@ -857,9 +855,7 @@ fn read_portable_cookies(
 }
 
 pub fn import_workspace(path: &Path) -> Result<ImportReport> {
-    if !process::Tracker::shared().running().is_empty() {
-        anyhow::bail!("close every running profile before importing a workspace");
-    }
+    let _operation = process::Tracker::shared().reserve_exclusive()?;
     let validation = validate_archive(path)?;
     let portable_cookies = read_portable_cookies(path, &validation)?;
     let config = store::config_root()?;

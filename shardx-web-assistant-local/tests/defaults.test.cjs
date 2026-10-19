@@ -163,15 +163,17 @@ test('全部上下文包含100条之前的历史，不加入当前/未来消息�
   c.current=[{text:'另一个会话',outgoing:false}];c.aiConfig.contextMessageCount='all';const other=c.aiContextForMessage(null,'新输入');assert.ok(other.includes('另一个会话'));assert.ok(!other.includes('消息_0'));
 });
 
-test('默认提示词与服务端模板一致；回复模板使用插件能解析的三项JSON结构',()=>{
+test('插件与服务端使用相同默认提示词，回复解析兼容方案A/B/C和中文释义',()=>{
   const source=read('content.js'),start=source.indexOf('  const DEFAULT_AI_CONFIG = {'),end=source.indexOf('\n  };',start)+5;
   const c=vm.createContext({DEFAULT_VOICE_SELECTOR:'test-selector',DEFAULT_DOCKER_AI_URL:'https://browser.88honpay.com',DEFAULT_DOCKER_AI_TOKEN:'944dac6d-e9b5-40c0-bb21-2b3bb9975b28'});vm.runInContext(source.slice(start,end)+'\nglobalThis.defaults=DEFAULT_AI_CONFIG',c);
   const example=JSON.parse(fs.readFileSync(path.join(root,'../liaoyi-ai-assistant-docker/config/runtime.example.json'),'utf8'));
   for(const key of ['rolePrompt','replyPrompt','contextMessageCount','cacheEnabled','remoteCacheEnabled'])assert.equal(c.defaults[key],example.ai[key]);
-  const reply=c.defaults.replyPrompt.slice(c.defaults.replyPrompt.lastIndexOf('{"suggestions"'));
-  const parser=contentFunctions(['parseReplySuggestions']);const suggestions=parser.parseReplySuggestions(reply);
+  assert.match(c.defaults.replyPrompt,/【方案 A（直接权威型）】/);
+  const parser=contentFunctions(['parseReplySuggestions']);
+  const suggestions=parser.parseReplySuggestions('【方案 A（直接权威型）】：Con gusto puedo orientarle.\n【中文释义】：我很乐意为您提供指导。\n【方案 B（温和答疑型）】：Comprendo su duda.\n【中文释义】：我理解您的疑问。\n【方案 C（促成推进型）】：¿Desea que revisemos su caso?\n【中文释义】：您希望我们一起看看您的情况吗？');
   assert.equal(suggestions.length,3);assert.ok(suggestions.every(s=>s.chinese && s.translation && s.direction));
-  assert.ok(!c.defaults.rolePrompt.includes('严格按照以下格式输出'));
+  assert.equal(suggestions[0].translation,'Con gusto puedo orientarle.');
+  assert.equal(suggestions[0].chinese,'我很乐意为您提供指导。');
 });
 
 test('旧空 AI 配置加载后页面显示默认 Docker 地址与已填令牌，保存刷新后恢复',async()=>{
@@ -232,7 +234,7 @@ test('旧空 AI 配置加载后页面显示默认 Docker 地址与已填令牌�
     assert.equal(shadow.querySelector('[data-ai-field="contextMessageCount"]').value,'all');
     assert.equal(shadow.querySelector('[data-ai-field="cacheEnabled"]').checked,true);
     assert.equal(shadow.querySelector('[data-ai-field="remoteCacheEnabled"]').checked,true);
-    assert.match(shadow.querySelector('[data-ai-field="replyPrompt"]').value,/suggestions/);
+    assert.match(shadow.querySelector('[data-ai-field="replyPrompt"]').value,/【方案 A（直接权威型）】/);
     shadow.querySelector('.save-ai').click();
     await new Promise(r=>setTimeout(r,0));
     assert.equal(values.aiConfig.dockerDefaultsVersion,1);

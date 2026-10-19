@@ -11,6 +11,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const OFFLINE_SECONDS: u64 = 7 * 86400;
+const MAX_CERTIFICATE_BYTES: usize = 65536;
+// A valid certificate plus its JSON wrapper and activation credential.
+const MAX_REPLY_BYTES: usize = MAX_CERTIFICATE_BYTES + 4096;
+const QUICK_NETWORK_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const LEGACY_QUICK_NETWORK_POLL_INTERVAL: Duration = Duration::from_secs(60);
+const QUICK_CHECK_UNSUPPORTED: &str = "快速配置校验暂不支持 / Quick network configuration check unsupported";
 const CONFIG: &str = include_str!("../license-config.json");
 #[derive(Deserialize)]
 struct Config {
@@ -40,9 +46,13 @@ pub(crate) struct Claims {
     nonce: String,
     #[serde(default)]
     network_config_encrypted: String,
+    #[serde(default)]
+    network_config_version: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NetworkConfig {
+    #[serde(default)]
+    pub version: String,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
@@ -60,7 +70,7 @@ pub struct NetworkConfig {
 }
 impl Default for NetworkConfig {
     fn default() -> Self {
-        Self { enabled: false, proxies: Vec::new(), rotation_enabled: false, selected_proxy: String::new(), pre_proxy: String::new(), rotation: default_rotation(), geo_provider: default_geo_provider() }
+        Self { version: String::new(), enabled: false, proxies: Vec::new(), rotation_enabled: false, selected_proxy: String::new(), pre_proxy: String::new(), rotation: default_rotation(), geo_provider: default_geo_provider() }
     }
 }
 fn default_rotation_enabled() -> bool {
@@ -209,7 +219,7 @@ fn read_machine_id() -> Result<String> {
     ))
 }
 fn verify_with(token: &str, public_key: &str, device: &str) -> Result<Claims> {
-    ensure!(token.len() <= 65536, "Invalid certificate size");
+    ensure!(token.len() <= MAX_CERTIFICATE_BYTES, "Invalid certificate size");
     let mut validation = Validation::new(Algorithm::EdDSA);
     // Expiry is checked against our monotonic/persisted time below, allowing
     // an expired certificate to identify the subscription during renewal.
@@ -269,6 +279,9 @@ fn decrypt_network_config(value: &str, activation_token: &str) -> Result<Network
         .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
         .map_err(|_| anyhow!("invalid network configuration"))?;
     let config: NetworkConfig = serde_json::from_slice(&plaintext)?;
+    if !config.version.is_empty() {
+        ensure!(config.version.len() <= 128 && config.version.bytes().all(|byte| byte.is_ascii_hexdigit()), "invalid network configuration version");
+    }
     ensure!(config.proxies.len() <= 20, "invalid network proxy count");
     ensure!(matches!(config.rotation.as_str(), "round_robin" | "random"), "invalid network rotation");
     ensure!(matches!(config.geo_provider.as_str(), "ipwho.is" | "ipapi.co" | "ip-api.com"), "invalid network Geo-IP provider");
@@ -531,23 +544,38 @@ async fn request(
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
+    let value = request_value(&client, server, endpoint, &body, trigger).await?;
+    serde_json::from_value(value).context("授权服务响应无效 / Invalid server response")
+}
+
+async fn request_value(
+    client: &reqwest::Client,
+    server: &str,
+    endpoint: &str,
+    body: &serde_json::Value,
+    trigger: &str,
+) -> Result<serde_json::Value> {
     let mut response = client
         .post(format!("{server}/{endpoint}"))
         .header("X-License-Trigger", trigger)
-        .json(&body)
+        .json(body)
         .send()
         .await
         .map_err(|_| service_unavailable())?;
-    let success = response.status().is_success();
+    let status = response.status();
+    let success = status.is_success();
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| service_unavailable())? {
         ensure!(
-            bytes.len() + chunk.len() <= 32768,
+            bytes.len() + chunk.len() <= MAX_REPLY_BYTES,
             "Invalid license response size"
         );
         bytes.extend_from_slice(&chunk);
     }
     if !success {
+        if is_unsupported_quick_check(endpoint, status) {
+            bail!("{QUICK_CHECK_UNSUPPORTED}");
+        }
         let code = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .and_then(|v| v.get("error").and_then(|s| s.as_str()).map(str::to_owned))
@@ -564,6 +592,79 @@ async fn request(
         bail!("{message}");
     }
     serde_json::from_slice(&bytes).context("授权服务响应无效 / Invalid server response")
+}
+
+fn is_unsupported_quick_check(endpoint: &str, status: reqwest::StatusCode) -> bool {
+    endpoint == "v1/network-config/check"
+        && matches!(
+            status,
+            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+        )
+}
+
+static QUICK_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+pub async fn check_network_config_now() -> Result<bool> {
+    let _lock = NETWORK.lock().await;
+    let (server, body, nonce) = {
+        let local = local().lock().map_err(|_| anyhow!("License state unavailable"))?;
+        let Some(claims) = local.claims.as_ref() else { return Ok(false); };
+        let route = network_config_locked(&local)?;
+        let nonce = new_nonce();
+        let server = server_url(&local.saved.server_url)?;
+        let body = serde_json::json!({
+            "activation_id": claims.activation_id,
+            "activation_token": local.saved.activation_token,
+            "device_id": claims.device_id,
+            "network_config_version": route.version,
+            "nonce": nonce,
+        });
+        (server, body, nonce)
+    };
+    let client = QUICK_CLIENT.get_or_init(|| reqwest::Client::builder()
+        .connect_timeout(Duration::from_millis(500))
+        .timeout(Duration::from_millis(900))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build().expect("quick license client configuration is valid"));
+    let response = request_value(client, &server, "v1/network-config/check", &body, "quick").await?;
+    if response.get("updated").and_then(serde_json::Value::as_bool) != Some(true) { return Ok(false); }
+    let certificate = response.get("certificate").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| anyhow!("Invalid quick network configuration response"))?;
+    let status = accept_reply(
+        Reply { certificate: certificate.to_owned(), activation_token: None },
+        server, false, &nonce, None, None,
+    )?;
+    local().lock().map_err(|_| anyhow!("License state unavailable"))?.last_refresh_completed = Some(Instant::now());
+    eprintln!("[license] network config hot-updated; enabled={}", status.upstream_proxy_enabled);
+    Ok(true)
+}
+
+pub async fn watch_network_config() {
+    watch_network_config_with_interval(QUICK_NETWORK_POLL_INTERVAL).await;
+}
+
+async fn watch_network_config_with_interval(interval: Duration) {
+    let mut poll_interval = interval;
+    loop {
+        let started = Instant::now();
+        match check_network_config_now().await {
+            Ok(_) => poll_interval = interval,
+            Err(error) => {
+                let message = error.to_string();
+                if message.contains(QUICK_CHECK_UNSUPPORTED) {
+                    poll_interval = LEGACY_QUICK_NETWORK_POLL_INTERVAL;
+                } else if !message.contains("授权服务连接失败")
+                    && !message.contains("快速配置校验受限")
+                    && !message.contains("操作频繁")
+                    && !message.contains("Too many requests")
+                {
+                    eprintln!("[license] quick network config check failed: {message}");
+                }
+            }
+        }
+        tokio::time::sleep(poll_interval.saturating_sub(started.elapsed())).await;
+    }
 }
 fn accept_reply(
     reply: Reply,
@@ -597,8 +698,12 @@ fn accept_reply(
     } else {
         local.saved.activation_token.clone()
     };
-    decrypt_network_config(&claims.network_config_encrypted, &token)
+    let network_config = decrypt_network_config(&claims.network_config_encrypted, &token)
         .context("授权网络配置无法解密 / Invalid encrypted network configuration")?;
+    ensure!(
+        claims.network_config_version.is_empty() || claims.network_config_version == network_config.version,
+        "授权网络配置版本不匹配 / Network configuration version mismatch"
+    );
     let saved = Saved {
         server_url: server,
         certificate: reply.certificate,
@@ -664,12 +769,21 @@ pub async fn refresh(force: bool, server_override: Option<String>) -> Result<Sta
     refresh_inner(force, server_override, if force { "manual" } else { "periodic" }, None).await
 }
 
-/// Refresh at the launch boundary, independently of the 15 minute lease timer.
-/// Concurrent launches share the request already started by their batch.
+/// Check only the signed route version at launch. A changed license revision or
+/// network route returns a fresh certificate; an unchanged route is a tiny
+/// no-op and the full lease renewal remains on its own slower cadence.
 pub async fn refresh_for_launch() -> Result<()> {
-    let status = refresh_inner(true, None, "launch", Some(Instant::now())).await?;
-    if status.last_error.is_some() {
-        crate::notify_warning("launcherWarning.cachedNetworkConfig");
+    match check_network_config_now().await {
+        Ok(_) => {}
+        Err(error) if error.to_string().contains(QUICK_CHECK_UNSUPPORTED) => {
+            refresh_inner(true, None, "launch", None).await?;
+        }
+        Err(error) => {
+            eprintln!("[license] launch quick-check failed; use the signed cached route: {error:#}");
+            if status().is_ok_and(|status| status.can_launch) {
+                crate::notify_warning("launcherWarning.cachedNetworkConfig");
+            }
+        }
     }
     require_launch()
 }
@@ -972,6 +1086,26 @@ mod tests {
         assert!(!message.contains("http"));
         assert!(!message.contains("127.0.0.1"));
     }
+
+    #[test]
+    fn only_missing_quick_check_routes_trigger_legacy_compatibility() {
+        assert!(is_unsupported_quick_check(
+            "v1/network-config/check",
+            reqwest::StatusCode::NOT_FOUND
+        ));
+        assert!(is_unsupported_quick_check(
+            "v1/network-config/check",
+            reqwest::StatusCode::METHOD_NOT_ALLOWED
+        ));
+        assert!(!is_unsupported_quick_check(
+            "v1/network-config/check",
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        ));
+        assert!(!is_unsupported_quick_check(
+            "v1/refresh",
+            reqwest::StatusCode::NOT_FOUND
+        ));
+    }
     #[tokio::test]
     async fn real_service_activation_launch_gate_offline_renewal_and_unbinding() {
         use std::io::BufRead;
@@ -1062,8 +1196,20 @@ mod tests {
             .json(&serde_json::json!({"enabled":enabled,"rotation":"round_robin","geo_provider":"ipwho.is",
                 "proxies":[{"id":"upstream","label":"Test","endpoint":"socks5h://127.0.0.1:1080"}]}))
             .send();
+        let watcher = tokio::spawn(watch_network_config_with_interval(Duration::from_millis(25)));
+        let quick_started = Instant::now();
         assert!(network(true).await.unwrap().status().is_success());
         assert!(!status().unwrap().upstream_proxy_enabled, "Cached lease still has the old route");
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if status().is_ok_and(|status| status.upstream_proxy_enabled) { break; }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("Background fast-check should apply a changed route within one second");
+        assert!(quick_started.elapsed() < Duration::from_secs(1), "Fast network config propagation must complete in under one second: {:?}", quick_started.elapsed());
+        watcher.abort(); let _ = watcher.await;
+        assert!(status().unwrap().upstream_proxy_enabled);
+        assert!(!check_network_config_now().await.unwrap(), "Unchanged routes use the lightweight no-update response");
         let (first, second) = tokio::join!(refresh_for_launch(), refresh_for_launch());
         first.unwrap();
         second.unwrap();
@@ -1079,9 +1225,20 @@ mod tests {
             local().lock().unwrap().claims.as_mut().unwrap().network_config_encrypted = valid;
         }
         assert!(network(false).await.unwrap().status().is_success());
-        refresh_for_launch().await.unwrap();
+        assert!(check_network_config_now().await.unwrap(), "Disabling the per-device route is applied without manual license verification");
         assert!(!status().unwrap().upstream_proxy_enabled, "Next launch must observe server changes before the periodic timer");
         assert!(next_upstream_proxy().unwrap().is_none());
+        let large_pool = serde_json::json!({
+            "enabled":true,"rotation":"round_robin","rotation_enabled":true,"selected_proxy_id":"","pre_proxy_id":"","geo_provider":"ipwho.is",
+            "proxies":(0..20).map(|i| serde_json::json!({"id":format!("large-{i}"),"label":"UTF8 credentials","endpoint":"http://proxy.example:8080","username":"账".repeat(20),"password":"密".repeat(100)})).collect::<Vec<_>>()
+        });
+        assert!(client.post(&network_url).bearer_auth("fixture-only-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+            .json(&large_pool).send().await.unwrap().status().is_success());
+        refresh_for_launch().await.unwrap();
+        assert!(status().unwrap().upstream_proxy_enabled, "A valid large signed proxy pool must be received completely: {:?}", status().unwrap().last_error);
+        assert!(local().lock().unwrap().saved.certificate.len() > 32768);
+        assert!(network(false).await.unwrap().status().is_success());
+        refresh_for_launch().await.unwrap();
         let error = crate::launch::launch_profile_synced("missing", false, false, None, 0, "")
             .await
             .err()
@@ -1167,7 +1324,10 @@ mod tests {
             .unwrap()
             .status()
             .is_success());
-        let renewed = refresh(true, None).await.unwrap();
+        assert_eq!(status().unwrap().state, "expired");
+        let launch_error = crate::launch::launch_profile("missing", false, false).await.err().unwrap();
+        assert!(!launch_error.to_string().contains("授权已到期"), "Online renewal must be checked before the cached launch gate");
+        let renewed = status().unwrap();
         assert!(renewed.can_launch);
         assert!(renewed.expires_at.unwrap() > initial_expiry);
         assert!(
@@ -1186,7 +1346,9 @@ mod tests {
                 .status()
                 .is_success()
         );
-        assert!(refresh(true, None).await.unwrap().can_launch);
+        assert_eq!(status().unwrap().state, "revoked");
+        let _ = crate::launch::launch_profile("missing", false, false).await;
+        assert!(status().unwrap().can_launch, "Restoring a license must recover on launch without a manual refresh");
         let activation_id = local()
             .lock()
             .unwrap()

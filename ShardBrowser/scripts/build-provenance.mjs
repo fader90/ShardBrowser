@@ -1,0 +1,52 @@
+import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+
+const [binary, output] = process.argv.slice(2);
+if (!binary || !output) throw new Error('Usage: node scripts/build-provenance.mjs BINARY OUTPUT');
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const readJson = async name => JSON.parse(await readFile(name, 'utf8'));
+const normalizedHash = bytes => {
+  try { return hash(Buffer.from(new TextDecoder('utf-8', { fatal: true }).decode(bytes).replaceAll('\r\n', '\n'))); }
+  catch { return hash(bytes); }
+};
+async function files(directory, prefix = '', normalize = false) {
+  const result = {};
+  for (const entry of (await readdir(path.join(directory, prefix), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    const relative = path.posix.join(prefix, entry.name);
+    if (entry.isDirectory()) Object.assign(result, await files(directory, relative, normalize));
+    else if (entry.isFile()) result[relative] = (normalize ? normalizedHash : hash)(await readFile(path.join(directory, relative)));
+  }
+  return result;
+}
+const extension = 'src-tauri/browser-extension/shardx-web-assistant';
+const manifest = await readJson(`${extension}/manifest.json`);
+for (const [name, constant] of [['background.js', 'BACKGROUND_VERSION'], ['content.js', 'ASSISTANT_VERSION']]) {
+  const source = await readFile(`${extension}/${name}`, 'utf8');
+  const version = source.match(new RegExp(`${constant}\\s*=\\s*"([^"]+)"`))?.[1];
+  if (version !== manifest.version) throw new Error(`${name} version mismatch`);
+}
+const tracked = execFileSync('git', ['ls-files', '-z', 'src', 'src-tauri/src', 'src-tauri/build.rs', 'src-tauri/license-config.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'package.json', 'package-lock.json'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+const sourceFiles = {};
+const normalizedSourceFiles = {};
+for (const name of tracked) {
+  const bytes = await readFile(name);
+  sourceFiles[name] = hash(bytes);
+  normalizedSourceFiles[name] = normalizedHash(bytes);
+}
+const provenance = {
+  commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+  app_version: (await readJson('package.json')).version,
+  extension_version: manifest.version,
+  target: process.platform === 'win32' ? 'x86_64-pc-windows-msvc' : process.platform === 'darwin' ? `${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin` : `${process.arch}-linux`,
+  binary: { name: path.basename(binary), sha256: hash(await readFile(binary)) },
+  source_files: sourceFiles,
+  source_files_lf: normalizedSourceFiles,
+  extension_files: await files(extension),
+  extension_files_lf: await files(extension, '', true),
+  frontend_files: await files('dist'),
+  proxy_engine_files: await files('src-tauri/resources/sing-box'),
+};
+await writeFile(output, JSON.stringify(provenance, null, 2) + '\n');
+console.log(`Recorded build provenance: desktop ${provenance.app_version}, extension ${manifest.version}, commit ${provenance.commit}`);

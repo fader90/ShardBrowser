@@ -6,10 +6,11 @@ import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LicenseStore, LicenseError, constantEquals } from './store.mjs';
 import { migrateAdminData, AdminReader } from './admin-data.mjs';
+import { probeProxy } from './proxy-probe.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const SERVICE_VERSION = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version;
-export function createLicenseServer({ dataDir, privateKey, adminToken, clock, rateLimit = 120, expectedPublicKey }) {
+export function createLicenseServer({ dataDir, privateKey, adminToken, clock, rateLimit = 120, expectedPublicKey, probeOptions }) {
   if (typeof adminToken !== 'string' || adminToken.length < 32 || adminToken.startsWith('replace-')) throw new Error('ADMIN_TOKEN must contain at least 32 random characters');
   const key = createPrivateKey(privateKey);
   if (key.asymmetricKeyType !== 'ed25519') throw new Error('Expected Ed25519 private key');
@@ -21,10 +22,21 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
   const buckets = new Map();
   const failedAuth = new Map();
   const captchas = new Map();
+  let activeProbes = 0;
+  const networkSummary = licenseId => {
+    const config = store.networkSettings(licenseId);
+    const main = config.proxies.find(proxy => proxy.id === config.selected_proxy_id);
+    const pre = config.proxies.find(proxy => proxy.id === config.pre_proxy_id);
+    return { enabled: config.enabled, inherit_global: config.inherit_global, rotation_enabled: config.rotation_enabled,
+      pre_enabled: Boolean(config.pre_proxy_id), pre_label: pre?.label || '',
+      label: config.rotation_enabled ? `轮循 · ${config.proxies.filter(proxy => proxy.id !== config.pre_proxy_id).length} 个节点` : main?.label || '' };
+  };
   const staticFiles = new Map([
     ['/admin', ['admin/index.html', 'text/html; charset=utf-8']],
     ['/admin/', ['admin/index.html', 'text/html; charset=utf-8']],
     ['/admin/app.js', ['admin/app.js', 'text/javascript; charset=utf-8']],
+    ['/admin/network.js', ['admin/network.js', 'text/javascript; charset=utf-8']],
+    ['/admin/proxy-url.js', ['admin/proxy-url.js', 'text/javascript; charset=utf-8']],
     ['/admin/style.css', ['admin/style.css', 'text/css; charset=utf-8']],
     ['/admin/auth.css', ['admin/auth.css', 'text/css; charset=utf-8']],
     ['/admin/network.css', ['admin/network.css', 'text/css; charset=utf-8']],
@@ -57,7 +69,8 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
     res.invalidatesSummary = req.method === 'POST' && (path === '/v1/activate' || path.startsWith('/v1/admin/licenses'));
-    const loggable = !(path === '/health' || staticFiles.has(path));
+    const quickNetworkCheck = path === '/v1/network-config/check';
+    const loggable = !(path === '/health' || staticFiles.has(path) || quickNetworkCheck);
     const requestedTrigger = req.headers['x-license-trigger'];
     const trigger = new Set(['activate', 'periodic', 'manual', 'recovery', 'launch']).has(requestedTrigger) ? requestedTrigger : 'unknown';
     const logRequest = aborted => {
@@ -100,7 +113,8 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
       const bucket = buckets.get(ip) || { minute, count: 0 };
       if (buckets.size >= 10000 && !buckets.has(ip)) throw new LicenseError('rate_limited', 429);
       buckets.set(ip, bucket);
-      if (++bucket.count > rateLimit) { res.setHeader('Retry-After', '60'); throw new LicenseError('rate_limited', 429); }
+      const maxForIp = rateLimit * (quickNetworkCheck ? 160 : 1);
+      if (++bucket.count > maxForIp) { res.setHeader('Retry-After', '60'); throw new LicenseError('rate_limited', 429); }
       const admin = path.startsWith('/v1/admin/');
       // Captcha-gated login is the only unauthenticated admin route. The
       // challenge is short-lived, single-use, and bound to the client IP.
@@ -141,7 +155,11 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
         failedAuth.delete(ip); return json(res, 200, { ok: true });
       }
       if (req.method === 'GET' && path === '/v1/admin/licenses') {
-        if (url.searchParams.get('paged')==='1') return json(res,200,await reader.query('page',Object.fromEntries(url.searchParams)));
+        if (url.searchParams.get('paged')==='1') {
+          const page = await reader.query('page',Object.fromEntries(url.searchParams));
+          page.licenses = page.licenses.map(row => ({ ...row, network: networkSummary(row.id) }));
+          return json(res,200,page);
+        }
         // Compatibility for older administrative clients; bounded to one page.
         return json(res,200,await reader.query('legacy'));
       }
@@ -152,6 +170,7 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
         return json(res, 200, await reader.query('page', { paged: '1', limit: '20', query, filter: 'all', type: 'all', sort: 'created' }));
       }
       if (req.method === 'GET' && path === '/v1/admin/network-config') return json(res, 200, store.networkSettings(url.searchParams.get('license_id') || ''));
+      if (req.method === 'GET' && path === '/v1/admin/network-nodes') return json(res, 200, store.catalog.list(Object.fromEntries(url.searchParams)));
       const detail=path.match(/^\/v1\/admin\/licenses\/([a-f0-9-]{36})$/);
       if(req.method==='GET' && detail) return json(res,200,await reader.query('detail',{id:detail[1],after:url.searchParams.get('after')}));
       if (req.method === 'GET' && path === '/v1/admin/public-key') return json(res, 200, { public_key: createPublicKey(key).export({ type: 'spki', format: 'pem' }) });
@@ -161,7 +180,7 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
       let size = 0;
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > (path === '/v1/admin/licenses/bulk' || path === '/v1/admin/network-config' ? 32768 : 8192)) throw new LicenseError('body_too_large', 413);
+        if (size > (path === '/v1/admin/network-nodes' ? 8 * 1024 * 1024 : path === '/v1/admin/licenses/bulk' || path === '/v1/admin/network-config' ? 32768 : 8192)) throw new LicenseError('body_too_large', 413);
         chunks.push(chunk);
       }
       let body;
@@ -169,6 +188,31 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new LicenseError('invalid_json');
       if (path === '/v1/activate') return json(res, 200, store.activate(body));
       if (path === '/v1/refresh') return json(res, 200, store.refresh(body));
+      if (quickNetworkCheck) return json(res, 200, store.quickNetworkCheck(body));
+      if (path === '/v1/admin/network-config/test') {
+        const storedNode = body.node_id ? store.catalog.raw(body.node_id) : null;
+        const proxy = storedNode ? JSON.parse(storedNode.value) : store.networkProbeProxy(body);
+        if (activeProbes >= 4) throw new LicenseError('probe_busy', 429);
+        const controller = new AbortController();
+        const abort = () => { if (!res.writableFinished) controller.abort(); };
+        res.once('close', abort); activeProbes++;
+        try {
+          const result = await probeProxy(proxy, { ...probeOptions, signal: controller.signal });
+          return json(res, 200, storedNode ? store.catalog.checked(storedNode.id, storedNode.revision, result) : result);
+        }
+        finally { activeProbes--; res.removeListener('close', abort); }
+      }
+      if (path === '/v1/admin/network-nodes') {
+        if (body.action === 'import') return json(res, 200, store.catalog.import(body.proxies));
+        if (body.action === 'delete') return json(res, 200, store.catalog.delete(body.ids));
+        throw new LicenseError('invalid_action');
+      }
+      const nodeMatch = path.match(/^\/v1\/admin\/network-nodes\/([a-zA-Z0-9-]{1,64})$/);
+      if (nodeMatch) return json(res, 200, store.catalog.edit(nodeMatch[1], body));
+      if (path === '/v1/admin/network-routes') {
+        if (!Object.hasOwn(body, 'node_ids') && body.inherit_global !== true) throw new LicenseError('invalid_network_settings');
+        return json(res, 200, store.updateNetworkSettings(body));
+      }
       if (req.method === 'POST' && path === '/v1/admin/network-config') return json(res, 200, store.updateNetworkSettings(body));
       if (path === '/v1/admin/licenses') return json(res, 201, store.create(body));
       if (path === '/v1/admin/licenses/bulk') return json(res, 200, store.bulk(body));
@@ -187,8 +231,21 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
   });
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
-  server.maxConnections = 200;
-  server.on('close', () => { void reader.close(); store.close(); });
+  server.maxConnections = 10000;
+  // Windows keeps SQLite files locked until the reader worker exits.
+  // Complete close callbacks only after both database handles are released.
+  let resourcesClosed = Promise.resolve();
+  server.on('close', () => {
+    resourcesClosed = reader.close().finally(() => store.close());
+  });
+  const closeHttp = server.close.bind(server);
+  server.close = callback => closeHttp(error => {
+    if (error) { callback?.(error); return; }
+    resourcesClosed.then(() => callback?.(), error => {
+      if (callback) callback(error);
+      else console.error('[license] shutdown failed:', error.name);
+    });
+  });
   return server;
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

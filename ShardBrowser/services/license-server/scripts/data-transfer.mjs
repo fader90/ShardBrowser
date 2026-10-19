@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
 const logicalTables = {
-  license: ['licenses','activations','audit'],
+  license: ['licenses','activations','audit','service_settings','license_network_settings','network_nodes','network_node_usage'],
   chat: ['customer_records','customer_sequences','chat_messages','chat_conversations','cache_entries'],
 };
 const quote = value => '"'+value.replaceAll('"','""')+'"';

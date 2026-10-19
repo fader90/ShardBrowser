@@ -4,7 +4,7 @@ import { ThemeProvider } from "@proxyshard/shardx-ui-kit";
 import { InlineEditor } from "../../src/features/manage-profiles/ui/InlineEditor";
 import { ProxyEditor } from "../../src/features/manage-proxies/ui/ProxyEditor";
 import { ProxyBulkImporter } from "../../src/features/manage-proxies/ui/ProxyBulkImporter";
-import { defaultForm } from "../../src/entities/profile/model/form";
+import { defaultForm, fromStored } from "../../src/entities/profile/model/form";
 import { useLang } from "../../src/shared/i18n";
 import type { ProxyEntry } from "../../src/entities/proxy";
 import "../../src/app/styles/index.css";
@@ -19,6 +19,7 @@ const proxies = [entry("proxy.example"), entry("slow.example"), entry("fail.exam
 const fixture = window as any;
 fixture.calls = [];
 fixture.pending = [];
+fixture.timezoneDefaults = { fresh: defaultForm().timezone, legacy: fromStored({}).timezone };
 fixture.__TAURI_INTERNALS__ = {
   async invoke(command: string, args: any = {}) {
     fixture.calls.push({ command, args });

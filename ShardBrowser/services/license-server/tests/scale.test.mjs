@@ -63,7 +63,7 @@ test('snapshot restore preserves row identifiers, credentials and indexes and re
   const restored=new LicenseStore(target,key);try{assert.deepEqual(restored.db.prepare('SELECT rowid,* FROM licenses ORDER BY rowid').all(),before);assert.equal(new AdminData(restored.db).page({query:'Customer'}).licenses.length,12);}finally{restored.close();}
   await assert.rejects(()=>restoreBundle(bundle,target),/already exists/);
   await exportBundle(bundle,join(dir,'logical.jsonl'));
-  assert.equal(readFileSync(join(dir,'logical.jsonl'),'utf8').trim().split('\n').filter(line=>JSON.parse(line).row).length,12);
+  assert.equal(readFileSync(join(dir,'logical.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line)).filter(entry=>entry.table==='licenses' && entry.row).length,12);
   const manifest=join(bundle,'manifest.json');const content=JSON.parse(readFileSync(manifest));content.sha256='0'.repeat(64);writeFileSync(manifest,JSON.stringify(content));
   await assert.rejects(()=>verifyBundle(bundle),/SHA-256/);
 });
