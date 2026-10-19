@@ -1,0 +1,148 @@
+name: niuniu Windows Build
+
+on:
+  push:
+    branches:
+      - codex/windows-exe-test
+  workflow_dispatch:
+
+concurrency:
+  group: windows-test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ShardBrowser
+    env:
+      CARGO_TERM_COLOR: always
+      SCCACHE_GHA_ENABLED: 'true'
+      RUSTC_WRAPPER: sccache
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            ShardBrowser/package-lock.json
+            ShardBrowser/ui-kit/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Set up compiler cache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      # Include the commit in the key so each successful source change saves an
+      # updated target tree. A new commit restores the most recent compatible
+      # tree instead of being permanently pinned to the first cache entry.
+      - name: Cache Cargo registry and rolling Windows build
+        id: cargo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ShardBrowser/src-tauri/target
+          key: win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}-
+            win-x64-cargo-v2-
+
+      - name: Install frontend dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Build Windows x64 executable
+        run: npx tauri build --target x86_64-pc-windows-msvc --no-bundle
+
+      - name: Stage portable executable
+        id: package
+        shell: pwsh
+        run: |
+          $releaseDir = "src-tauri/target/x86_64-pc-windows-msvc/release"
+          $binary = "$releaseDir/niuniu.exe"
+          if (-not (Test-Path $binary)) {
+            throw "Could not find the built niuniu executable in $releaseDir"
+          }
+          New-Item -ItemType Directory -Force -Path staging | Out-Null
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $packageName = "niuniu-$version-windows-x64"
+          "name=$packageName" >> $env:GITHUB_OUTPUT
+          $output = "staging/$packageName.exe"
+          Copy-Item $binary $output
+          $hash = (Get-FileHash $output -Algorithm SHA256).Hash.ToLowerInvariant()
+          $checksum = [System.IO.Path]::GetFullPath("staging/SHA256SUMS.txt")
+          [System.IO.File]::WriteAllText(
+            $checksum,
+            "$hash  $packageName.exe`n",
+            [System.Text.Encoding]::ASCII
+          )
+          Write-Host "SHA-256: $hash"
+
+      - name: Show compiler cache statistics
+        shell: pwsh
+        run: '& $env:SCCACHE_PATH --show-stats'
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            ShardBrowser/staging/niuniu-*-windows-x64.exe
+            ShardBrowser/staging/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Verify license service HTTP behavior
+        run: node --test services/license-server/tests/license.test.mjs
+
+      - name: Verify product licensing and offline behavior
+        env:
+          NIUNIU_TEST_MANIFEST: '1'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release --lib licensing::tests
+
+      - name: Verify bundled extension extraction and recovery
+        env:
+          NIUNIU_TEST_MANIFEST: '1'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release --lib launch::embedded_extension_tests::embedded_extension_extracts_all_current_files_and_rebuilds_same_size_stale_cache -- --exact
+
+      - name: Save compiled dependencies for follow-up verification
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ShardBrowser/src-tauri/target
+          key: win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}-${{ github.sha }}
+
+      - name: Diagnose Windows test runner startup failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $since = (Get-Date).AddMinutes(-15)
+          $events = Get-WinEvent -FilterHashtable @{
+            LogName = "Application"
+            ProviderName = "Application Error"
+            StartTime = $since
+          } -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -like "*shardx_launcher_lib-*" } |
+            Select-Object -First 5 -ExpandProperty Message
+          if ($events) {
+            $events | ForEach-Object { Write-Host $_ }
+          } else {
+            Write-Host "No matching Application Error event was recorded."
+          }

@@ -2,9 +2,9 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前版本：桌面程序 **2.0.4**、内置插件 **1.7.24**、AI Docker 服务 **1.6.20**、授权服务 **1.2.5**。本机 macOS 构建默认使用 ad-hoc 签名确保包内资源签名完整；这不是 Apple Developer ID 签名或公证，正式分发仍按下文证书流程处理。
+当前版本：桌面程序 **2.0.5**、内置插件 **1.7.24**、AI Docker 服务 **1.6.20**、授权服务 **1.2.5**。本机 macOS 构建默认使用 ad-hoc 签名确保包内资源签名完整；这不是 Apple Developer ID 签名或公证，正式分发仍按下文证书流程处理。
 
-## 2.0.4 授权版
+## 2.0.5 授权版
 
 所有 DMG / EXE 共用 `src-tauri/license-config.json` 中的 Ed25519 公钥，不包含私钥。
 默认授权地址为 `https://dmg.88honpay.com`，设置页隐藏服务地址，状态灯旁仅显示 `dmg` 作为服务标识。激活和续验使用构建时配置及已保存的授权地址。旧安装保存的 `http://127.0.0.1:8790` 会迁移到新默认地址，其他自定义授权地址保留。
@@ -12,7 +12,7 @@
 构建和授权测试需 Node.js 24。运行 `node --test services/license-server/tests/*.test.mjs`、
 `cargo test --manifest-path src-tauri/Cargo.toml --lib licensing::tests`、`npm run check:i18n`、`npm run build`。
 授权规则不得用构建参数关闭；调试版也执行同一启动检查。
-部署 ZIP 通过 `python3 scripts/package-license.py` 生成到 `artifacts/archive/niuniu-2.0.4-final/packages/services/license-server/`，不包含 `.env`、数据库或签名私钥。包内 `deploy.sh` 将私钥和服务配置保存在 `/var/lib/niuniu-license-owner`，支持覆盖解压后重复部署而不丢失授权状态。
+部署 ZIP 通过 `python3 scripts/package-license.py` 生成到 `artifacts/archive/niuniu-2.0.5-final/packages/services/license-server/`，不包含 `.env`、数据库或签名私钥。包内 `deploy.sh` 将私钥和服务配置保存在 `/var/lib/niuniu-license-owner`，支持覆盖解压后重复部署而不丢失授权状态。
 
 ## 1. 打包前检查
 
@@ -73,15 +73,15 @@ npm run package:win
 
 1. 检查远程分支是否包含当前提交。
 2. 查找当前提交已有的成功构建；没有时触发 Windows Actions。
-3. 等待 `niuniu-<package.json版本>-windows-x64` artifact，当前为 `niuniu-2.0.4-windows-x64`。
+3. 等待 `niuniu-<package.json版本>-windows-x64` artifact，当前为 `niuniu-2.0.5-windows-x64`。
 4. 下载 EXE 和 `SHA256SUMS.txt`。
 5. 校验 SHA-256，并输出本机文件路径。
 
 默认输出目录是分类归档中的 `artifacts/archive/niuniu-<package.json版本>-final/packages/desktop/windows/`：
 
 ```text
-/Users/macbock/Downloads/ShardX/artifacts/archive/niuniu-2.0.4-final/packages/desktop/windows/niuniu-2.0.4-windows-x64.exe
-/Users/macbock/Downloads/ShardX/artifacts/archive/niuniu-2.0.4-final/packages/desktop/windows/SHA256SUMS.txt
+/Users/macbock/Downloads/ShardX/artifacts/archive/niuniu-2.0.5-final/packages/desktop/windows/niuniu-2.0.5-windows-x64.exe
+/Users/macbock/Downloads/ShardX/artifacts/archive/niuniu-2.0.5-final/packages/desktop/windows/SHA256SUMS.txt
 ```
 
 可以临时指定其他输出目录：
@@ -104,8 +104,8 @@ SHARDX_FORCE_BUILD=1 npm run package:win
 
 ```bash
 cd /Users/macbock/Downloads/ShardX
-file artifacts/archive/niuniu-2.0.4-final/packages/desktop/windows/niuniu-2.0.4-windows-x64.exe
-(cd artifacts/archive/niuniu-2.0.4-final/packages/desktop/windows && shasum -a 256 -c SHA256SUMS.txt)
+file artifacts/archive/niuniu-2.0.5-final/packages/desktop/windows/niuniu-2.0.5-windows-x64.exe
+(cd artifacts/archive/niuniu-2.0.5-final/packages/desktop/windows && shasum -a 256 -c SHA256SUMS.txt)
 ```
 
 正确结果应包含：
@@ -135,8 +135,8 @@ Windows 实机还应打开 EXE，创建或导入一个 workspace，启动浏览�
 ```bash
 cd /Users/macbock/Downloads/ShardX/ShardBrowser
 git status --short
-git tag v2.0.4
-git push origin v2.0.4
+git tag v2.0.5
+git push origin v2.0.5
 ```
 
 `v*` tag 会自动触发 Release workflow。完成后，在 GitHub Releases 页面下载
@@ -148,7 +148,7 @@ git push origin v2.0.4
 ### 手动运行 Release workflow
 
 也可以在 GitHub Actions 页面选择 `Release`，点击 `Run workflow`，填写 tag，
-例如 `v2.0.4`。手动运行不会替代版本检查，tag 仍应指向正确的提交。
+例如 `v2.0.5`。手动运行不会替代版本检查，tag 仍应指向正确的提交。
 
 ### 签名和公证
 
