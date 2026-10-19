@@ -44,6 +44,7 @@ instructions = f'''# niuniu 服务器部署包 · {version}
 
 1. 解压至临时目录，将服务端代码、admin/、runtime-defaults.json、scripts/check-config.mjs、Dockerfile、package.json、package-lock.json 等更新文件复制到原部署目录。
 2. 保留原 `.env`、`config/runtime.json`、WORKSPACE_ID、Compose 项目名和数据卷。不要用默认配置覆盖生产密钥或自定义设置。
+   本版默认值已与 runtime-defaults.json 对齐；已有部署的 runtime.json 不会被覆盖，需按实际需要合并新默认字段。普通翻译主服务为智谱，fallbackOrder 为 Groq、Google、Gemini。
 3. 在原部署目录执行 `docker compose up -d --build`，然后执行 `docker compose ps`。
 4. `curl http://127.0.0.1:8787/health` 应返回版本 `{version}`。浏览器刷新 `/admin/` 后输入管理令牌。
 
@@ -64,7 +65,7 @@ instructions = f'''# niuniu 服务器部署包 · {version}
 8787系统配置编辑、自动备份检查与 SOCKS5 上游代理需要配合 Docker{version}；聊天自动采集配合插件{extension_version}。
 客户资料及已选/未选标签一并同步，8787客户详情可查看；升级保留原配置与数据卷。
 
-本版本减少普通翻译请求的配置往返，并记录脱敏的上游和整次请求耗时。文件未加载时不要用默认值覆盖原文件；可执行 `docker compose exec liaoyi-cache node scripts/check-config.mjs` 查看脱敏文件权限/格式诊断。
+本版本更新服务端默认业务配置，输入框配置默认正译/回译并沿用提供的医疗提示词。文件未加载时不要用默认值覆盖原文件；可执行 `docker compose exec liaoyi-cache node scripts/check-config.mjs` 查看脱敏文件权限/格式诊断。
 
 MANIFEST.json 包含逐文件 SHA-256；ZIP 旁的 .sha256 校验文件在所在分类目录执行 `shasum -a 256 -c 文件名.zip.sha256`。
 客户字段完整性见 CUSTOMER_DATA_AUDIT.md；自动备份范围与限制见 REALTIME_BACKUP_AUDIT.md；配置说明见 DEPLOYMENT.md、HOT_CONFIG.md 和 config/runtime.example.zh-CN.md。

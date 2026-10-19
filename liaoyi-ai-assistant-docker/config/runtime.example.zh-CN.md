@@ -17,7 +17,7 @@
 
 - `customer`：客户资料界面显示开关。`deletedTagIds` 用于永久隐藏已删除标签。
 - `translation`：普通翻译收发方向、自动翻译、缓存开关和 TTL；悬浮时间默认使用 `America/Mexico_City`（墨西哥城时间），显示在 WhatsApp 当前聊天顶部右侧操作区，默认字号20px（可设10–32px）。拖动偏移保存在浏览器本地，不随 Docker 热配置同步。
-- `translationService`：普通翻译提供商与兜底顺序。默认 `google`，失败时按 `zhipu`、`groq`、`gemini` 顺序尝试。
+- `translationService`：普通翻译提供商与兜底顺序。默认 `zhipu`，失败时按 `groq`、`google`、`gemini` 顺序尝试。
 - `ai`：文本/语音模型、TTS、温度、上下文、五类任务提示词、输入框选择器和 AI 缓存。
 - `session`：聊天导出悬浮工具、导出方向、撤回消息和导出字段。
 - `backup`：Docker 聊天备份总开关、自动备份间隔、批量大小，以及正文、发送人、时间、引用、状态、原文、译文、AI 结果、附件链接的选择。

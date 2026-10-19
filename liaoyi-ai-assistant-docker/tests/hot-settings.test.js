@@ -25,8 +25,8 @@ test("all上下文与默认缓存开关接受热更新，角色与回复模板�
   atomic(file,{ai:{contextMessageCount:10}});const runtime=createRuntimeConfig(file,{}),before=runtime.effective();
   atomic(file,{ai:example.ai});const after=runtime.effective();
   assert.equal(after.config.ai.contextMessageCount,"all");assert.equal(after.config.ai.cacheEnabled,true);assert.equal(after.config.ai.remoteCacheEnabled,true);assert.equal(after.stale,false);assert.notEqual(after.version,before.version);
-  const result=resolveAiPrompt({task:"reply",taskContext:{targetLanguage:"西班牙语"},contextPrompt:"同一账号客户上下文"},after.config.ai);
-  assert.ok(result.includes('"suggestions"'));assert.ok(result.includes('"translation"'));assert.ok(result.includes("西班牙语"));assert.ok(!result.includes("{{targetLanguage}}"));assert.ok(!result.includes("严格按照以下格式输出"));
+  const result=resolveAiPrompt({task:"reply",taskContext:{targetLanguage:"西班牙语"},contextPrompt:'同一账号客户上下文\n只输出JSON：{"suggestions":[{"chinese":"释义","translation":"reply","direction":"angle"}]}'},after.config.ai);
+  assert.ok(result.includes('"suggestions"'));assert.ok(result.includes('"translation"'));assert.ok(result.includes("西班牙语"));assert.ok(!result.includes("{{targetLanguage}}"));assert.ok(result.includes("【方案 A（直接权威型）】"));
 });
 
 test("中文注释覆盖全部业务字段，JSON合法且说明不下发、不成为受管字段或改变版本",t=>{

@@ -15,7 +15,7 @@ const GOOGLE_CLOUD_TTS_PROVIDER = "google-cloud";
 const OPENAI_RESPONSES_PROVIDER = "openai-responses";
 const OPENAI_CHAT_PROVIDER = "openai-chat";
 const PROVIDERS = new Set([GEMINI_PROVIDER, OPENAI_RESPONSES_PROVIDER, OPENAI_CHAT_PROVIDER]);
-const SERVICE_VERSION = "1.6.22";
+const SERVICE_VERSION = "1.6.24";
 const runtime = createRuntimeConfig(process.env.RUNTIME_CONFIG_PATH || "");
 
 const PORT = normalizeInteger(process.env.PORT, 8787, 1, 65535);

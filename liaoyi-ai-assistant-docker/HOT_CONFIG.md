@@ -67,14 +67,14 @@
 
 | 字段 | 类型 / 示例 | 效果 |
 | --- | --- | --- |
-| `provider` | google / gemini / groq / zhipu | 默认 google 免费接口 |
-| `fallbackOrder` | 上述服务组成的去重数组 / `zhipu, groq, gemini` | 按顺序兜底，空数组可禁用兜底 |
+| `provider` | google / gemini / groq / zhipu | 默认 zhipu 智谱 |
+| `fallbackOrder` | 上述服务组成的去重数组 / `groq, google, gemini` | 按顺序兜底，空数组可禁用兜底 |
 | `geminiModel` | 字符串 | Gemini翻译模型 |
 | `groqModel` | 字符串 | Groq翻译模型 |
 | `zhipuModel` | 字符串 | 智谱翻译模型 |
 | `configVersion` | 整数1–100 | 旧客户端兼容元数据，通常不必填写 |
 
-运行文件默认使用 `provider:google, fallbackOrder:[zhipu, groq, gemini]`，Google失败时按顺序调用兜底。配置 `secrets.GOOGLE_TRANSLATE_API_KEY` 后，Google主服务使用官方 Cloud Translation v2；未配置时使用免费 `translate_a/single` 兼容路径。服务端上游凭证放在 `secrets`，不回传浏览器。
+运行文件默认使用 `provider:zhipu, fallbackOrder:[groq, google, gemini]`，智谱失败时按顺序调用兜底。配置 `secrets.GOOGLE_TRANSLATE_API_KEY` 后，Google服务使用官方 Cloud Translation v2；未配置时使用免费 `translate_a/single` 兼容路径。服务端上游凭证放在 `secrets`，不回传浏览器。
 
 ## AI `ai`
 

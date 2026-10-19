@@ -18,13 +18,11 @@
   const profileFields={name:"客户名称",stage:"阶段",intent:"意向",source:"来源",note:"联系人备注",important:"重点客户",tags:"标签",stats:"联系统计 / 资料时间",displayConfig:"客户显示设置",identity:"账号 / 客户 JID / 关联状态"};
   const displayFields={showTags:"显示标签",showNote:"显示联系人备注",showStage:"显示客户阶段",showIntent:"显示客户意向",showSource:"显示客户来源",showStats:"显示联系统计",showImportant:"显示重点客户",floatingEnabled:"显示客户快捷悬浮球"};
   const explicitDefaults={
-    "backup.enabled":true,"backup.autoBackup":true,"backup.intervalSeconds":5,"backup.batchSize":50,
-    "backup.includeText":true,"backup.includeSender":true,"backup.includeTime":true,"backup.includeQuote":true,"backup.includeStatus":true,"backup.includeOriginal":true,"backup.includeTranslations":true,"backup.includeAiResults":true,"backup.includeAttachments":true,
     "ai.apiFormat":"gemini","ai.contextMessageCount":"all","ai.cacheEnabled":true,"ai.cacheTtlDays":15,"ai.remoteCacheEnabled":true,"ai.voiceEnabled":true,"ai.showMessageButtons":true,"ai.autoTranslateIncoming":false,"ai.autoTranslateOutgoing":false,
     "translation.autoIncoming":true,"translation.translateOnSend":true,"translation.incomingTarget":"zh-CN","translation.outgoingTarget":"es","translation.cacheEnabled":true,"translation.cacheTtlDays":15,"translation.floatingShowTime":true,"translation.floatingTimeZone":"America/Mexico_City","translation.floatingFontSize":20,"translation.floatingPosition":"chat-header",
-    "translationService.provider":"google","translationService.fallbackOrder":["zhipu","groq","gemini"],
+    "translationService.provider":"zhipu","translationService.fallbackOrder":["groq","google","gemini"],
     "customer.showTags":true,"customer.showNote":true,"customer.showStage":true,"customer.showIntent":true,"customer.showSource":true,"customer.showStats":true,"customer.showImportant":true,"customer.floatingEnabled":true,
-    "session.floatingEnabled":true,"session.floatingIncludeSessionInfo":false,"session.direction":"all","session.includeRevoked":false,
+    "session.floatingEnabled":true,"session.floatingIncludeSessionInfo":false,
   };
   const clone=value=>JSON.parse(JSON.stringify(value || {}));
   function readConfigPath(config,path){return path.split(".").reduce((value,key)=>value && typeof value==="object" ? value[key] : undefined,config);}

@@ -1,8 +1,8 @@
-# niuniu 永久资料、聊天备份与热配置（1.6.22）
+# niuniu 永久资料、聊天备份与热配置（1.6.24）
 
-当前发布：Docker **1.6.22**、独立插件 **1.7.26**、桌面程序 **2.0.6**。桌面包内置插件版本以桌面包说明为准。
+当前发布：Docker **1.6.24**、独立插件 **1.7.27**、桌面程序 **2.1.1**。桌面包内置插件版本以桌面包说明为准。
 
-升级后执行 `curl -fsS http://127.0.0.1:8787/health`，应返回 `service: "niuniu-gateway"`、`version: "1.6.22"`。仅更新插件或文档不会更新正在运行的服务器；服务端代码更新后需在原部署目录执行 `docker compose up -d --build`，保留原配置和数据卷。
+升级后执行 `curl -fsS http://127.0.0.1:8787/health`，应返回 `service: "niuniu-gateway"`、`version: "1.6.24"`。仅更新插件或文档不会更新正在运行的服务器；服务端代码更新后需在原部署目录执行 `docker compose up -d --build`，保留原配置和数据卷。
 
 ## 1.6.14 SOCKS5 上游代理
 
@@ -83,7 +83,7 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 2. config/runtime.json 已提供一套默认业务配置，首次部署可直接使用；如需恢复账号自定义设置，删除对应区或字段即可。新克隆没有该文件时，复制 config/runtime.example.json 为 config/runtime.json。
 3. 在 Docker 目录执行 docker compose up -d --build。沿用原来的 liaoyi-cache-data 数据卷及 /data/cache.db；新增永久资料表，不改旧缓存表。
 4. 远程访问使用 HTTPS 反向代理；插件本机测试允许 http://127.0.0.1:8787。公网部署按环境限制8787入站，不能只依赖浏览器页面来源做鉴权。
-5. Chrome 扩展页手动重新加载插件并刷新 WhatsApp，独立插件页面与后台应显示 `1.7.26`；Docker 服务 `/health` 应返回版本 `1.6.22`。在“客户管理 → 远程存储与同步”填写服务源地址和接口访问令牌并启用；管理后台可使用独立的 `BACKUP_ADMIN_TOKEN`。首次部署或升级服务端代码时重建镜像；之后仅改 `runtime.json` 或模型字段无需重启，`.env` 中的代理/密钥变化需重新创建容器。
+5. Chrome 扩展页手动重新加载插件并刷新 WhatsApp，独立插件页面与后台应显示 `1.7.27`；Docker 服务 `/health` 应返回版本 `1.6.24`。在“客户管理 → 远程存储与同步”填写服务源地址和接口访问令牌并启用；管理后台可使用独立的 `BACKUP_ADMIN_TOKEN`。首次部署或升级服务端代码时重建镜像；之后仅改 `runtime.json` 或模型字段无需重启，`.env` 中的代理/密钥变化需重新创建容器。
 
 每个部署/令牌对应一个可信工作空间，WORKSPACE_ID 在服务器环境中固定，默认 default；同一凭证可访问该空间内的各账号。不是按浏览器自报 namespace 做多租户授权。不同团队需独立部署/凭证/数据卷。不要随意改 WORKSPACE_ID，否则原资料暂不可见。令牌更换不会改服务端资料归属，但客户端需重新填写。
 
@@ -135,7 +135,7 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 
 - customer：showTags、showNote、showStage、showIntent、showSource、showStats、showImportant、floatingEnabled（客户快捷悬浮球，与session悬浮工具独立；位置仅保存本机）。
 - translation：autoIncoming、translateOnSend、incomingSource、incomingTarget、outgoingSource、outgoingTarget、cacheEnabled、cacheTtlDays、floatingShowTime、floatingTimeZone、floatingFontSize、floatingPosition、conversations（键使用 wa:<JID>）。悬浮时间默认显示在 WhatsApp 当前聊天顶部右侧操作区，默认字号20px，可配置10–32px；拖动偏移保存在浏览器本地，不随 Docker 配置同步。
-- translationService：provider（google/gemini/groq/zhipu）、fallbackOrder、geminiModel、groqModel、zhipuModel。默认使用 Google；失败后依次使用智谱、Groq、Gemini 兜底。Google免费接口非有SLA的正式云服务。
+- translationService：provider（google/gemini/groq/zhipu）、fallbackOrder、geminiModel、groqModel、zhipuModel。默认使用智谱；失败后依次使用 Groq、Google、Gemini 兜底。Google免费接口非有SLA的正式云服务。
 - ai：apiFormat、provider、model、voiceModel、fallbackModel、fallbackVoiceModel、thinkingMode、maxOutputTokens、temperature、sourceLanguage、targetLanguage、outgoingTargetLanguage、inputTranslationMode、inputPrimaryLanguage、inputSecondaryLanguage、inputTertiaryLanguage、inputQuaternaryLanguage、inputSelector、outgoingSelector、voiceSelector、rolePrompt、prompt、replyPrompt、translationPrompt、understandingPrompt、composerPrompt、voicePrompt、contextMessageCount、samples、cacheEnabled、cacheTtlDays、remoteCacheEnabled、voiceEnabled、showMessageButtons、autoTranslateIncoming、autoTranslateOutgoing。沿用插件现有表单/样本格式；apiFormat使用gemini、openai-chat或openai-responses。
 - session：floatingEnabled、floatingIncludeSessionInfo、direction（all/incoming/outgoing）、includeRevoked、fields（正文 text、发送人 sender、时间 time、引用 quote、状态 status、会话 session、原文 original、译文 translations、语境 context、回复 reply、附件 attachments）。
 - backup：enabled、autoBackup、intervalSeconds（5–3600）、batchSize（1–100）、includeText、includeSender、includeTime、includeQuote、includeStatus、includeOriginal、includeTranslations、includeAiResults、includeAttachments。
@@ -161,7 +161,7 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 - POST /v1/sync/pull：{accountId,since:0}；返回 records/cursor/hasMore。分页每页500条。
 - POST /v1/sync/push：{accountId,changes:[{key,baseRevision,value,deleted:false}]}；每批100条；results中的conflict/current保留冲突，不覆盖。key为contact:<JID>、tag:<id>、settings:customer/translation/translationService/ai。
 - POST /v1/config：{accountId}；返回非敏感config/version/stale/configured。不含API Key。
-- POST /v1/translate：{accountId,text,source,target}；返回{text}。Google默认免费，失败不回传原文冒充译文。
+- POST /v1/translate：{accountId,text,source,target}；返回{text}。默认智谱，失败依次尝试Groq、Google、Gemini；失败不回传原文冒充译文。
 - POST /v1/chats/backup：{accountId,chatId,name,capturedAt,messages:[{id,direction,text,...}]}；每批1–100条，capturedAt为毫秒时间戳，返回written；关闭备份返回409。
 - POST /v1/chats/list：{accountId,after:"",query:""}；返回chats/total/cursor/hasMore，每页100个会话。关键词搜索当前账号全库，不限于第一页。
 - POST /v1/chats/messages：{accountId,chatId,after:0,query:"",direction:"all"}；返回messages/total/cursor/hasMore，每页100条；改变关键词/方向时重置游标。
