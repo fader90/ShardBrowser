@@ -18,13 +18,21 @@
     "outgoingSource": "zh-CN",
     "outgoingTarget": "es",
     "cacheEnabled": true,
-    "cacheTtlDays": 15
+    "cacheTtlDays": 15,
+    "floatingShowTime": true,
+    "floatingTimeZone": "America/Mexico_City",
+    "floatingFontSize": 20,
+    "floatingPosition": "chat-header"
   },
   "translationService": {
     "provider": "google",
-    "fallbackOrder": [],
+    "fallbackOrder": [
+      "zhipu",
+      "groq",
+      "gemini"
+    ],
     "geminiModel": "gemini-3.1-flash-lite",
-    "groqModel": "llama-3.3-70b-versatile",
+    "groqModel": "openai/gpt-oss-20b",
     "zhipuModel": "GLM-4-Flash"
   },
   "ai": {

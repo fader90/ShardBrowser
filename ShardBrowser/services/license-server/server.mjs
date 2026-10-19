@@ -4,6 +4,7 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LicenseStore, LicenseError, constantEquals } from './store.mjs';
+import { migrateAdminData, AdminReader } from './admin-data.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const SERVICE_VERSION = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version;
@@ -14,17 +15,32 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
   if (expectedPublicKey && createPublicKey(key).export({ type: 'spki', format: 'pem' }).trim() !== expectedPublicKey.trim()) throw new Error('Signing key does not match shipped client public key');
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const store = new LicenseStore(join(dataDir, 'licenses.sqlite'), key, clock);
+  migrateAdminData(store.db);
+  const reader = new AdminReader(join(dataDir, 'licenses.sqlite'));
   const buckets = new Map();
   const failedAuth = new Map();
   const captchas = new Map();
   const staticFiles = new Map([
+    ['/admin', ['admin/index.html', 'text/html; charset=utf-8']],
     ['/admin/', ['admin/index.html', 'text/html; charset=utf-8']],
     ['/admin/app.js', ['admin/app.js', 'text/javascript; charset=utf-8']],
     ['/admin/style.css', ['admin/style.css', 'text/css; charset=utf-8']],
     ['/admin/auth.css', ['admin/auth.css', 'text/css; charset=utf-8']],
+    ['/admin/favicon.ico', ['admin/favicon.ico', 'image/x-icon']],
   ].map(([path, [file, type]]) => [path, [readFileSync(join(here, file)), type]]));
   const json = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(body)); };
   const server = createServer(async (req, res) => {
+    const startedAt = process.hrtime.bigint();
+    const url = new URL(req.url, 'http://localhost');
+    const path = url.pathname;
+    const loggable = !(path === '/health' || staticFiles.has(path));
+    const requestedTrigger = req.headers['x-license-trigger'];
+    const trigger = new Set(['activate', 'periodic', 'manual', 'recovery']).has(requestedTrigger) ? requestedTrigger : 'unknown';
+    res.once('finish', () => {
+      if (!loggable) return;
+      const durationMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+      console.log(JSON.stringify({ event: 'request', method: req.method, path, status: res.statusCode, trigger, duration_ms: Math.round(durationMs * 100) / 100 }));
+    });
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -33,12 +49,12 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
     res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=(), usb=()');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
-      const path = new URL(req.url, 'http://localhost').pathname;
       if (req.method === 'GET' && path === '/health') return json(res, 200, { ok: true, service: 'niuniu-license', version: SERVICE_VERSION });
       if (req.method === 'GET' && staticFiles.has(path)) {
         const [body, type] = staticFiles.get(path);
+        res.setHeader('Cache-Control', 'public, max-age=300');
         res.writeHead(200, { 'Content-Type': type }); return res.end(body);
       }
       const minute = Math.floor(Date.now() / 60000);
@@ -89,7 +105,15 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
         }
         failedAuth.delete(ip); return json(res, 200, { ok: true });
       }
-      if (req.method === 'GET' && path === '/v1/admin/licenses') return json(res, 200, { licenses: store.list(), total: store.count(), server_time: Math.floor(Date.now() / 1000) });
+      if (req.method === 'GET' && path === '/v1/admin/licenses') {
+        if (url.searchParams.get('paged')==='1') return json(res,200,await reader.query('page',Object.fromEntries(url.searchParams)));
+        // Compatibility for older administrative clients; bounded to one page.
+        return json(res,200,await reader.query('legacy'));
+      }
+      if (req.method==='GET' && path==='/v1/admin/summary') return json(res,200,await reader.query('summary'));
+      if (req.method === 'GET' && path === '/v1/admin/network-config') return json(res, 200, store.networkSettings());
+      const detail=path.match(/^\/v1\/admin\/licenses\/([a-f0-9-]{36})$/);
+      if(req.method==='GET' && detail) return json(res,200,await reader.query('detail',{id:detail[1],after:url.searchParams.get('after')}));
       if (req.method === 'GET' && path === '/v1/admin/public-key') return json(res, 200, { public_key: createPublicKey(key).export({ type: 'spki', format: 'pem' }) });
       if (req.method !== 'POST') throw new LicenseError('not_found', 404);
       if (!(req.headers['content-type'] || '').startsWith('application/json')) throw new LicenseError('json_required', 415);
@@ -97,7 +121,7 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
       let size = 0;
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > (path === '/v1/admin/licenses/bulk' ? 32768 : 8192)) throw new LicenseError('body_too_large', 413);
+        if (size > (path === '/v1/admin/licenses/bulk' || path === '/v1/admin/network-config' ? 32768 : 8192)) throw new LicenseError('body_too_large', 413);
         chunks.push(chunk);
       }
       let body;
@@ -105,6 +129,7 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new LicenseError('invalid_json');
       if (path === '/v1/activate') return json(res, 200, store.activate(body));
       if (path === '/v1/refresh') return json(res, 200, store.refresh(body));
+      if (req.method === 'POST' && path === '/v1/admin/network-config') return json(res, 200, store.updateNetworkSettings(body));
       if (path === '/v1/admin/licenses') return json(res, 201, store.create(body));
       if (path === '/v1/admin/licenses/bulk') return json(res, 200, store.bulk(body));
       const bindMatch = path.match(/^\/v1\/admin\/licenses\/([a-f0-9-]{36})\/bind$/);
@@ -123,7 +148,7 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
   server.maxConnections = 200;
-  server.on('close', () => store.close());
+  server.on('close', () => { void reader.close(); store.close(); });
   return server;
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

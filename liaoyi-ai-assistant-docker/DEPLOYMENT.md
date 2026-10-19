@@ -1,4 +1,8 @@
-# niuniu 永久资料、聊天备份与热配置（1.6.14）
+# niuniu 永久资料、聊天备份与热配置（1.6.20）
+
+当前发布：Docker **1.6.20**、独立插件 **1.7.24**、桌面程序 **2.0.4**。桌面包内置插件版本以桌面包说明为准。
+
+升级后执行 `curl -fsS http://127.0.0.1:8787/health`，应返回 `service: "niuniu-gateway"`、`version: "1.6.20"`。仅更新插件或文档不会更新正在运行的服务器；服务端代码更新后需在原部署目录执行 `docker compose up -d --build`，保留原配置和数据卷。
 
 ## 1.6.14 SOCKS5 上游代理
 
@@ -26,7 +30,7 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 
 ## 1.6.13 自动上传与更新
 
-默认聊天周期5秒，配合插件1.7.18实现已加载会话消息的自动采集、先持久化入队、分批上传和恢复重试。8787客户资料页默认每5秒检测数据变化；聊天记录阅读页保持当前消息和滚动位置，不自动重绘，点击“刷新数据”加载新消息。自定义间隔仍按原设置；统一间隔可热配置backup.intervalSeconds=5。覆盖范围与未实现项见REALTIME_BACKUP_AUDIT.md。升级需核对服务域名实际/health版本，重新加载插件并刷新WhatsApp，不改变原数据卷。
+默认聊天周期5秒，配合插件1.7.19实现已加载会话消息的自动采集、先持久化入队、分批上传和恢复重试。8787客户资料页默认每5秒检测数据变化；聊天记录阅读页保持当前消息和滚动位置，不自动重绘，点击“刷新数据”加载新消息。自定义间隔仍按原设置；统一间隔可热配置backup.intervalSeconds=5。覆盖范围与未实现项见REALTIME_BACKUP_AUDIT.md。升级需核对服务域名实际/health版本，重新加载插件并刷新WhatsApp，不改变原数据卷。
 
 ## 1.6.11 客户资料完整性
 
@@ -79,7 +83,7 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 2. config/runtime.json 已提供一套默认业务配置，首次部署可直接使用；如需恢复账号自定义设置，删除对应区或字段即可。新克隆没有该文件时，复制 config/runtime.example.json 为 config/runtime.json。
 3. 在 Docker 目录执行 docker compose up -d --build。沿用原来的 liaoyi-cache-data 数据卷及 /data/cache.db；新增永久资料表，不改旧缓存表。
 4. 远程访问使用 HTTPS 反向代理；插件本机测试允许 http://127.0.0.1:8787。公网部署按环境限制8787入站，不能只依赖浏览器页面来源做鉴权。
-5. Chrome 扩展页手动重新加载插件并刷新 WhatsApp，页面与后台应显示插件 `1.7.18`；Docker 服务版本为 `1.6.14`。在“客户管理 → 远程存储与同步”填写服务源地址和同一访问令牌并启用。首次部署或升级服务端代码时重建镜像；之后仅改 `runtime.json` 或模型字段无需重启，`.env` 中的代理/密钥变化需重新创建容器。
+5. Chrome 扩展页手动重新加载插件并刷新 WhatsApp，独立插件页面与后台应显示 `1.7.24`；Docker 服务 `/health` 应返回版本 `1.6.20`。在“客户管理 → 远程存储与同步”填写服务源地址和接口访问令牌并启用；管理后台可使用独立的 `BACKUP_ADMIN_TOKEN`。首次部署或升级服务端代码时重建镜像；之后仅改 `runtime.json` 或模型字段无需重启，`.env` 中的代理/密钥变化需重新创建容器。
 
 每个部署/令牌对应一个可信工作空间，WORKSPACE_ID 在服务器环境中固定，默认 default；同一凭证可访问该空间内的各账号。不是按浏览器自报 namespace 做多租户授权。不同团队需独立部署/凭证/数据卷。不要随意改 WORKSPACE_ID，否则原资料暂不可见。令牌更换不会改服务端资料归属，但客户端需重新填写。
 
@@ -130,12 +134,12 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 业务区：
 
 - customer：showTags、showNote、showStage、showIntent、showSource、showStats、showImportant、floatingEnabled（客户快捷悬浮球，与session悬浮工具独立；位置仅保存本机）。
-- translation：autoIncoming、translateOnSend、incomingSource、incomingTarget、outgoingSource、outgoingTarget、cacheEnabled、cacheTtlDays、conversations（键使用 wa:<JID>）。
-- translationService：provider（google/gemini/groq/zhipu）、fallbackOrder、geminiModel、groqModel、zhipuModel。默认 Google 免费且 fallbackOrder=[]，不自动走付费兜底。Google免费接口非有SLA的正式云服务，失败时保留草稿不发送原文。
+- translation：autoIncoming、translateOnSend、incomingSource、incomingTarget、outgoingSource、outgoingTarget、cacheEnabled、cacheTtlDays、floatingShowTime、floatingTimeZone、floatingFontSize、floatingPosition、conversations（键使用 wa:<JID>）。悬浮时间默认显示在 WhatsApp 当前聊天顶部右侧操作区，默认字号20px，可配置10–32px；拖动偏移保存在浏览器本地，不随 Docker 配置同步。
+- translationService：provider（google/gemini/groq/zhipu）、fallbackOrder、geminiModel、groqModel、zhipuModel。默认使用 Google；失败后依次使用智谱、Groq、Gemini 兜底。Google免费接口非有SLA的正式云服务。
 - ai：apiFormat、provider、model、voiceModel、fallbackModel、fallbackVoiceModel、thinkingMode、maxOutputTokens、temperature、sourceLanguage、targetLanguage、outgoingTargetLanguage、inputTranslationMode、inputPrimaryLanguage、inputSecondaryLanguage、inputTertiaryLanguage、inputQuaternaryLanguage、inputSelector、outgoingSelector、voiceSelector、rolePrompt、prompt、replyPrompt、translationPrompt、understandingPrompt、composerPrompt、voicePrompt、contextMessageCount、samples、cacheEnabled、cacheTtlDays、remoteCacheEnabled、voiceEnabled、showMessageButtons、autoTranslateIncoming、autoTranslateOutgoing。沿用插件现有表单/样本格式；apiFormat使用gemini、openai-chat或openai-responses。
 - session：floatingEnabled、floatingIncludeSessionInfo、direction（all/incoming/outgoing）、includeRevoked、fields（正文 text、发送人 sender、时间 time、引用 quote、状态 status、会话 session、原文 original、译文 translations、语境 context、回复 reply、附件 attachments）。
 - backup：enabled、autoBackup、intervalSeconds（5–3600）、batchSize（1–100）、includeText、includeSender、includeTime、includeQuote、includeStatus、includeOriginal、includeTranslations、includeAiResults、includeAttachments。
-- secrets：GEMINI_API_KEY、OPENAI_API_KEY、GROQ_API_KEY、ZHIPU_API_KEY、GOOGLE_CLOUD_TTS_API_KEY，以及 GEMINI_API_BASE_URL、OPENAI_CHAT_URL、OPENAI_RESPONSES_URL、OPENAI_TRANSCRIPTIONS_URL、OPENAI_MODELS_URL、GOOGLE_CLOUD_TTS_BASE_URL、GROQ_API_BASE_URL、ZHIPU_API_BASE_URL。只存服务器文件，优先于启动环境变量，支持下一请求热更新；字段缺省表示继承，空字符串明确清空。不要把真实密钥写入业务区或提交配置文件。
+- secrets：GEMINI_API_KEY、OPENAI_API_KEY、GROQ_API_KEY、ZHIPU_API_KEY、GOOGLE_TRANSLATE_API_KEY、GOOGLE_CLOUD_TTS_API_KEY，以及 GEMINI_API_BASE_URL、OPENAI_CHAT_URL、OPENAI_RESPONSES_URL、OPENAI_TRANSCRIPTIONS_URL、OPENAI_MODELS_URL、GOOGLE_CLOUD_TTS_BASE_URL、GROQ_API_BASE_URL、ZHIPU_API_BASE_URL。`GOOGLE_TRANSLATE_API_KEY` 用于普通翻译的 Cloud Translation v2；`GOOGLE_CLOUD_TTS_API_KEY` 仅用于语音合成。只存服务器文件，优先于启动环境变量，支持下一请求热更新；字段缺省表示继承，空字符串明确清空。不要把真实密钥写入业务区或提交配置文件。
 
 服务地址/访问令牌只在扩展本地；API Key不回传。远程模式下本地API Key输入框禁用，AI/普通翻译请求走Docker代理。纯本地模式仍保留旧接口配置。runtime.json已被.gitignore及Docker构建上下文排除。
 
@@ -179,3 +183,7 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 插件升级后自动清理一次AI请求缓存：本地在首次读取AI配置或执行请求时清理；共享部分在成功连接并识别账号后清理该账号的命名空间。清理失败保留待办，下次重试；成功标记持久化，不在每次启动重复清除。不会清除客户资料、聊天备份、离线备份队列和已保存的消息译文。
 
 升级服务代码并 `docker compose up -d --build`，再重新加载扩展并刷新页面；all字段需要新服务校验器和新客户端归一化/提取逻辑，不能只修改旧版JSON。
+
+## 大数据与换服务器
+
+数据查询与备份恢复步骤见 [DATA-MIGRATION.md](DATA-MIGRATION.md)。使用在线快照工具导出数据，目标新卷恢复后再启动，保留原 WORKSPACE_ID 与配置。

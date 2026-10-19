@@ -10,10 +10,20 @@ export type LicenseStatus = {
   last_error: string | null;
 };
 export const licenseStatus = () => invoke<LicenseStatus>("license_status");
-export const licenseRefresh = () => invoke<LicenseStatus>("license_refresh");
+export const licenseRefresh = (server?: string) =>
+  invoke<LicenseStatus>("license_refresh", server === undefined ? undefined : { server });
 export const licensePing = (server: string) => invoke<void>("license_ping", { server });
 export const licenseActivate = (server: string, code: string, deviceName: string) =>
   invoke<LicenseStatus>("license_activate", { server, code, deviceName });
+
+export function licenseDomainLabel(server: string): string {
+  try {
+    const labels = new URL(server).hostname.split(".").filter(Boolean);
+    return labels.length >= 3 ? labels[0] : (labels.at(-1) || "");
+  } catch {
+    return "";
+  }
+}
 
 export function licenseStateText(state: LicenseStatus["state"]): string {
   switch (state) {

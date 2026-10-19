@@ -32,7 +32,7 @@ function dictionary(value,schema) {return value && typeof value==="object" && !A
 export const CONFIG_FIELDS = {
   customer:{...Object.fromEntries(["showTags","showNote","showStage","showIntent","showSource","showStats","showImportant","floatingEnabled"].map(key=>[key,boolean])),
     deletedTagIds:value=>Array.isArray(value) && value.length<=10000 && value.every(id=>typeof id==="string" && /^[a-zA-Z0-9._-]{1,100}$/.test(id))},
-  translation:{schemaVersion:choice(3),autoIncoming:boolean,translateOnSend:boolean,incomingSource:sourceLanguage,incomingTarget:language,outgoingSource:language,outgoingTarget:language,cacheEnabled:boolean,cacheTtlDays:number(1,365,true),
+  translation:{schemaVersion:choice(3),autoIncoming:boolean,translateOnSend:boolean,incomingSource:sourceLanguage,incomingTarget:language,outgoingSource:language,outgoingTarget:language,cacheEnabled:boolean,cacheTtlDays:number(1,365,true),floatingShowTime:boolean,floatingTimeZone:shortText,floatingFontSize:number(10,32,true),floatingPosition:choice("chat-header","above-translation","below-translation"),
     conversations:value=>value && typeof value==="object" && !Array.isArray(value) && Object.entries(value).every(([key,item])=>key.length<=250 && dictionary(item,{autoIncoming:boolean,translateOnSend:boolean}))},
   translationService:{configVersion:number(1,100,true),provider:choice("google","gemini","groq","zhipu"),fallbackOrder:value=>Array.isArray(value) && value.length<=4 && new Set(value).size===value.length && value.every(choice("google","gemini","groq","zhipu")),geminiModel:shortText,groqModel:shortText,zhipuModel:shortText},
   ai:{configVersion:choice(4),apiFormat:choice("gemini","openai-chat","openai-responses"),provider:choice("gemini","openai-chat","openai-responses"),model:shortText,voiceModel:shortText,fallbackModel:shortText,fallbackVoiceModel:shortText,
@@ -45,7 +45,7 @@ export const CONFIG_FIELDS = {
   session:{floatingEnabled:boolean,floatingIncludeSessionInfo:boolean,direction:choice("all","incoming","outgoing"),includeRevoked:boolean,fields:value=>dictionary(value,fields)},
   backup:{enabled:boolean,autoBackup:boolean,intervalSeconds:number(5,3600,true),batchSize:number(1,100,true),includeText:boolean,includeSender:boolean,includeTime:boolean,includeQuote:boolean,includeStatus:boolean,includeOriginal:boolean,includeTranslations:boolean,includeAiResults:boolean,includeAttachments:boolean},
 };
-export const SECRET_FIELDS=Object.freeze(["GEMINI_API_KEY","OPENAI_API_KEY","GROQ_API_KEY","ZHIPU_API_KEY","GOOGLE_CLOUD_TTS_API_KEY","GEMINI_API_BASE_URL","OPENAI_CHAT_URL","OPENAI_RESPONSES_URL","OPENAI_TRANSCRIPTIONS_URL","OPENAI_MODELS_URL","GOOGLE_CLOUD_TTS_BASE_URL","GROQ_API_BASE_URL","ZHIPU_API_BASE_URL","SOCKS5_PROXY"]);
+export const SECRET_FIELDS=Object.freeze(["GEMINI_API_KEY","OPENAI_API_KEY","GROQ_API_KEY","ZHIPU_API_KEY","GOOGLE_TRANSLATE_API_KEY","GOOGLE_CLOUD_TTS_API_KEY","GEMINI_API_BASE_URL","OPENAI_CHAT_URL","OPENAI_RESPONSES_URL","OPENAI_TRANSCRIPTIONS_URL","OPENAI_MODELS_URL","GOOGLE_CLOUD_TTS_BASE_URL","GROQ_API_BASE_URL","ZHIPU_API_BASE_URL","SOCKS5_PROXY"]);
 const SECRET_FIELD_SET=new Set(SECRET_FIELDS);
 function checkConfig(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("热配置必须是 JSON 对象");

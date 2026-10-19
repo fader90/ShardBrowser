@@ -97,6 +97,9 @@ test("真实 HTTP 管理入口：静态页面、独立鉴权、全部账号浏�
   const url="http://127.0.0.1:"+port;
   for(let i=0;i<100;i++){try{if((await fetch(url+"/health")).ok)break;}catch{}await new Promise(r=>setTimeout(r,30));}
   const post=async(route,body={},auth=adminToken)=>{const response=await fetch(url+route,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+auth},body:JSON.stringify(body)});return {status:response.status,data:await response.json(),headers:response.headers};};
+  const health=await (await fetch(url+"/health")).json();
+  assert.equal(health.service,"niuniu-gateway");
+  assert.equal(health.version,JSON.parse(fs.readFileSync(path.join(root,"package.json"),"utf8")).version);
   const html=await fetch(url+"/admin/");assert.equal(html.status,200);assert.match(html.headers.get("content-type"),/text\/html/);assert.match(html.headers.get("content-security-policy"),/frame-ancestors 'none'/);
   const content=await html.text();assert.match(content,/客户资料中心/);assert.ok(!content.includes(adminToken));assert.ok(!content.includes("正文0"));
   for(const asset of ["admin.js","admin.css"]){const res=await fetch(url+"/admin/"+asset);assert.equal(res.status,200);assert.ok((await res.text()).length>100);}

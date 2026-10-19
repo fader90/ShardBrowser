@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomBytes, randomUUID, timingSafeEqual, sign } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes, randomUUID, timingSafeEqual, sign } from 'node:crypto';
 
 export const OFFLINE_SECONDS = 7 * 86400;
 export const REFRESH_SECONDS = 15 * 60;
@@ -28,7 +28,7 @@ export class LicenseStore {
     this.db = new DatabaseSync(file);
     this.privateKey = privateKey;
     this.clock = clock;
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS licenses (
         id TEXT PRIMARY KEY, code_hash TEXT UNIQUE NOT NULL, hint TEXT NOT NULL,
         label TEXT NOT NULL, days INTEGER, expires_at INTEGER, max_devices INTEGER NOT NULL,
@@ -40,6 +40,13 @@ export class LicenseStore {
         created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS activation_license ON activations(license_id);
       CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL);`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS service_settings (
+      key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL
+    );`);
+    if (!this.db.prepare('SELECT 1 FROM service_settings WHERE key=?').get('network')) {
+      this.db.prepare('INSERT INTO service_settings(key,value,updated_at) VALUES(?,?,?)')
+        .run('network', JSON.stringify({ enabled: false, proxies: [], rotation: 'round_robin', geo_provider: 'ipwho.is' }), this.clock());
+    }
     if (!this.db.prepare('PRAGMA table_info(licenses)').all().some(c => c.name === 'revision')) {
       this.db.exec('ALTER TABLE licenses ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
     }
@@ -48,6 +55,60 @@ export class LicenseStore {
     }
   }
   audit(action, target) { this.db.prepare('INSERT INTO audit(at,action,target) VALUES(?,?,?)').run(this.clock(), action, target); }
+  networkSettings() {
+    const value = JSON.parse(this.db.prepare('SELECT value FROM service_settings WHERE key=?').get('network').value);
+    return { enabled: value.enabled, rotation: value.rotation, geo_provider: value.geo_provider,
+      proxies: value.proxies.map(({ id, label, endpoint, username, password }) => ({ id, label, endpoint, username_configured: Boolean(username), password_configured: Boolean(password) })) };
+  }
+  signedNetworkSettings() {
+    const value = JSON.parse(this.db.prepare('SELECT value FROM service_settings WHERE key=?').get('network').value);
+    return { enabled: value.enabled, rotation: value.rotation, geo_provider: value.geo_provider,
+      proxies: value.proxies.map(({ endpoint, username, password }) => {
+        const url = new URL(endpoint);
+        url.username = username;
+        url.password = password;
+        return url.toString();
+      }) };
+  }
+  updateNetworkSettings(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+        || typeof input.enabled !== 'boolean'
+        || !Array.isArray(input.proxies) || input.proxies.length > 20
+        || !['round_robin', 'random'].includes(input.rotation)
+        || !['ipwho.is', 'ipapi.co', 'ip-api.com'].includes(input.geo_provider)) {
+      throw new LicenseError('invalid_network_settings');
+    }
+    const existing = JSON.parse(this.db.prepare('SELECT value FROM service_settings WHERE key=?').get('network').value);
+    const oldById = new Map(existing.proxies.map(proxy => [proxy.id, proxy]));
+    const ids = new Set();
+    const proxies = input.proxies.map(raw => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new LicenseError('invalid_network_proxy');
+      const id = typeof raw.id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(raw.id) ? raw.id : randomUUID();
+      if (ids.has(id)) throw new LicenseError('invalid_network_proxy');
+      ids.add(id);
+      const label = String(raw.label || '').trim().slice(0, 80);
+      const endpoint = String(raw.endpoint || '').trim();
+      let parsed;
+      try { parsed = new URL(endpoint); } catch { throw new LicenseError('invalid_network_proxy'); }
+      if (!['socks5:', 'socks5h:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password
+          || !parsed.hostname || !parsed.port || !['', '/'].includes(parsed.pathname) || parsed.search || parsed.hash) {
+        throw new LicenseError('invalid_network_proxy');
+      }
+      const prior = oldById.get(id);
+      const username = String(raw.username || '').trim() || prior?.username || '';
+      const password = String(raw.password ?? '').trim() || prior?.password || '';
+      if (username.length > 256 || password.length > 512 || /[\r\n]/.test(username + password)) throw new LicenseError('invalid_network_proxy');
+      return { id, label: label || parsed.hostname, endpoint: `${parsed.protocol}//${parsed.host}`, username, password };
+    });
+    if (input.enabled && !proxies.length) throw new LicenseError('network_proxy_required');
+    const value = { enabled: input.enabled, proxies, rotation: input.rotation, geo_provider: input.geo_provider };
+    this.transaction(() => {
+      this.db.prepare('INSERT INTO service_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
+      .run('network', JSON.stringify({ ...value, proxies }), this.clock());
+      this.audit('network_config', 'global');
+    });
+    return { ...this.networkSettings(), updated_at: this.clock() };
+  }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
@@ -73,8 +134,34 @@ export class LicenseStore {
     return row;
   }
   list() {
-    return this.db.prepare('SELECT id,hint,label,days,expires_at,max_devices,disabled,created_at,activated_at,revision FROM licenses ORDER BY created_at DESC, rowid DESC LIMIT 2000').all()
-      .map(row => ({ ...row, activations: this.db.prepare('SELECT id,device_id,device_name,created_at,last_seen,unbound,confirmed FROM activations WHERE license_id=? ORDER BY unbound, last_seen DESC').all(row.id) }));
+    const rows = this.db.prepare(`SELECT
+      l.id,l.hint,l.label,l.days,l.expires_at,l.max_devices,l.disabled,l.created_at,l.activated_at,l.revision,
+      a.id AS activation_id,a.device_id AS activation_device_id,a.device_name AS activation_device_name,
+      a.created_at AS activation_created_at,a.last_seen AS activation_last_seen,
+      a.unbound AS activation_unbound,a.confirmed AS activation_confirmed
+      FROM (SELECT rowid AS license_order,* FROM licenses ORDER BY created_at DESC, rowid DESC LIMIT 100) AS l
+      LEFT JOIN activations AS a ON a.license_id=l.id
+      ORDER BY l.created_at DESC, l.license_order DESC, a.unbound, a.last_seen DESC`).all();
+    const licenses = new Map();
+    for (const row of rows) {
+      let license = licenses.get(row.id);
+      if (!license) {
+        license = {
+          id: row.id, hint: row.hint, label: row.label, days: row.days, expires_at: row.expires_at,
+          max_devices: row.max_devices, disabled: row.disabled, created_at: row.created_at,
+          activated_at: row.activated_at, revision: row.revision, activations: [],
+        };
+        licenses.set(row.id, license);
+      }
+      if (row.activation_id !== null) {
+        license.activations.push({
+          id: row.activation_id, device_id: row.activation_device_id, device_name: row.activation_device_name,
+          created_at: row.activation_created_at, last_seen: row.activation_last_seen,
+          unbound: row.activation_unbound, confirmed: row.activation_confirmed,
+        });
+      }
+    }
+    return [...licenses.values()];
   }
   count() { return this.db.prepare('SELECT count(*) AS total FROM licenses').get().total; }
   plan(row, body) {
@@ -204,7 +291,7 @@ export class LicenseStore {
       return { ok: true, dry_run: body.dry_run, changed: plans.filter(p => !p.skip).length, skipped: plans.filter(p => p.skip).length, items: plans };
     });
   }
-  certificate(license, activation, requestNonce) {
+  certificate(license, activation, requestNonce, activationToken) {
     const now = this.clock();
     const status = license.disabled || activation.unbound ? 'revoked'
       : license.expires_at !== null && license.expires_at <= now ? 'expired' : 'active';
@@ -214,10 +301,18 @@ export class LicenseStore {
       refresh_after: now + REFRESH_SECONDS, expires_at: license.expires_at,
       device_id: activation.device_id, activation_id: activation.id,
       label: license.label, status, nonce: requestNonce,
+      network_config_encrypted: this.encryptNetworkSettings(this.signedNetworkSettings(), activationToken),
     };
     const b64 = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
     const payload = b64({ alg: 'EdDSA', typ: 'JWT' }) + '.' + b64(claims);
     return { certificate: payload + '.' + sign(null, Buffer.from(payload), this.privateKey).toString('base64url') };
+  }
+  encryptNetworkSettings(settings, activationToken) {
+    const key = createHash('sha256').update('niuniu-network-config-v1:').update(activationToken).digest();
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, nonce);
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(settings)), cipher.final()]);
+    return [nonce, cipher.getAuthTag(), ciphertext].map(value => value.toString('base64url')).join('.');
   }
   activate(body) {
     const requestNonce = nonce(body.nonce);
@@ -252,7 +347,7 @@ export class LicenseStore {
       }
       this.db.prepare('UPDATE licenses SET revision=revision+1 WHERE id=?').run(license.id);
       this.audit('activate', license.id);
-      return { ...this.certificate(license, activation, requestNonce), activation_token: token };
+      return { ...this.certificate(license, activation, requestNonce, token), activation_token: token };
     });
   }
   refresh(body) {
@@ -261,7 +356,7 @@ export class LicenseStore {
     const activation = this.db.prepare('SELECT * FROM activations WHERE id=?').get(body.activation_id);
     if (!activation || !constantEquals(hash(body.activation_token), activation.token_hash) || body.device_id !== activation.device_id) throw new LicenseError('invalid_activation', 403);
     this.db.prepare('UPDATE activations SET last_seen=? WHERE id=?').run(this.clock(), activation.id);
-    return this.certificate(this.get(activation.license_id), activation, requestNonce);
+    return this.certificate(this.get(activation.license_id), activation, requestNonce, body.activation_token);
   }
   close() { this.db.close(); }
 }

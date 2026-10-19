@@ -12,7 +12,7 @@ pub struct Settings {
     #[serde(default = "default_theme")]
     pub theme: String,
     /// Geo-IP checker provider used by the proxy "Test" button.
-    /// One of "ip-api.com" | "ipapi.co" | "ipwho.is".
+    /// One of "ipwho.is" | "ipapi.co" | "ip-api.com".
     #[serde(default)]
     pub geo_checker: Option<String>,
     /// "fingerprint" (use the screen from the bound fingerprint) or
@@ -83,7 +83,7 @@ fn defaults() -> Settings {
     Settings {
         browser_path: None,
         theme: default_theme(),
-        geo_checker: Some("ip-api.com".into()),
+        geo_checker: Some("ipwho.is".into()),
         screen_resolution_mode: Some("fingerprint".into()),
         helper_enabled: default_true(),
         camera_enabled: default_true(),

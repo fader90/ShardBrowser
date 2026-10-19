@@ -7,12 +7,13 @@
   function writeSessionToken(value){try{if(value)window.sessionStorage.setItem(SESSION_TOKEN_KEY,value);else window.sessionStorage.removeItem(SESSION_TOKEN_KEY);}catch{}}
   function showAuthenticatedNavigation(authenticated){
     document.body.dataset.authenticated=String(authenticated);
-    $('main-nav').hidden=!authenticated;$('brand-sub').hidden=!authenticated;
+    $('main-nav').hidden=!authenticated;
   }
   const state={token:readSessionToken(),captchaId:"",captchaAnswer:"",session:0,account:null,chat:null,accounts:[],chats:[],messages:[],customer:null,accountCursor:"",chatCursor:"",messageCursor:0,messageLatest:false,accountQuery:"",chatQuery:"",customerKind:"all",query:"",direction:"all",hasMore:false,view:"customers",detail:false,profileReady:false,messageReady:false,messageTotal:0,runtimeConfig:{},runtimeConfigLoaded:false,modelConfig:{},modelConfigLoaded:false,configFormDirty:new Set(),modelConfigDirty:new Set(),configMode:"form"};
   const versions={accounts:0,chats:0,messages:0,profile:0,export:0,config:0,secret:0,modelConfig:0,modelOptions:0,refresh:0};
   const loading=new Set();
-  let overviewStamp="",polling=false,runtimeDefaults={},runtimeConfigStale=false;
+  const readControllers=new Map();
+  let overviewStamp="",polling=false,runtimeDefaults={},runtimeConfigStale=false,messageLoadKey="",secretStatusLoaded=false;
   const stamp=value=>JSON.stringify([value.customerRevision,value.accountCount,value.customerCount,value.conversationCount,value.messageCount,value.lastBackupAt]);
   const profileFields={name:"客户名称",stage:"阶段",intent:"意向",source:"来源",note:"联系人备注",important:"重点客户",tags:"标签",stats:"联系统计 / 资料时间",displayConfig:"客户显示设置",identity:"账号 / 客户 JID / 关联状态"};
   const displayFields={showTags:"显示标签",showNote:"显示联系人备注",showStage:"显示客户阶段",showIntent:"显示客户意向",showSource:"显示客户来源",showStats:"显示联系统计",showImportant:"显示重点客户",floatingEnabled:"显示客户快捷悬浮球"};
@@ -20,8 +21,8 @@
     "backup.enabled":true,"backup.autoBackup":true,"backup.intervalSeconds":5,"backup.batchSize":50,
     "backup.includeText":true,"backup.includeSender":true,"backup.includeTime":true,"backup.includeQuote":true,"backup.includeStatus":true,"backup.includeOriginal":true,"backup.includeTranslations":true,"backup.includeAiResults":true,"backup.includeAttachments":true,
     "ai.apiFormat":"gemini","ai.contextMessageCount":"all","ai.cacheEnabled":true,"ai.cacheTtlDays":15,"ai.remoteCacheEnabled":true,"ai.voiceEnabled":true,"ai.showMessageButtons":true,"ai.autoTranslateIncoming":false,"ai.autoTranslateOutgoing":false,
-    "translation.autoIncoming":true,"translation.translateOnSend":true,"translation.incomingTarget":"zh-CN","translation.outgoingTarget":"es","translation.cacheEnabled":true,"translation.cacheTtlDays":15,
-    "translationService.provider":"google","translationService.fallbackOrder":[],
+    "translation.autoIncoming":true,"translation.translateOnSend":true,"translation.incomingTarget":"zh-CN","translation.outgoingTarget":"es","translation.cacheEnabled":true,"translation.cacheTtlDays":15,"translation.floatingShowTime":true,"translation.floatingTimeZone":"America/Mexico_City","translation.floatingFontSize":20,"translation.floatingPosition":"chat-header",
+    "translationService.provider":"google","translationService.fallbackOrder":["zhipu","groq","gemini"],
     "customer.showTags":true,"customer.showNote":true,"customer.showStage":true,"customer.showIntent":true,"customer.showSource":true,"customer.showStats":true,"customer.showImportant":true,"customer.floatingEnabled":true,
     "session.floatingEnabled":true,"session.floatingIncludeSessionInfo":false,"session.direction":"all","session.includeRevoked":false,
   };
@@ -33,7 +34,7 @@
   function renderExplicitConfig(config){
     state.runtimeConfig=clone(config);state.configFormDirty.clear();
     for(const field of document.querySelectorAll("[data-config-field]")){
-      const path=field.dataset.configField,value=configValue(config,path);
+      const path=field.dataset.configField,rawValue=configValue(config,path),value=path==="translation.floatingPosition" && rawValue!=="chat-header" ? "chat-header" : rawValue;
       if(field.type==="checkbox")field.checked=value===true;
       else if(field.matches("[data-model-select],[data-translation-model-select]"))setModelOptions(field,[],field.dataset.modelSelect?.includes("fallback") && value===""?"__disable_fallback__":valueOrEmpty(value),field.options[0]?.textContent || "读取模型后选择");
       else if(field.dataset.configType==="lines")field.value=Array.isArray(value)?value.join("\n"):"";
@@ -146,7 +147,7 @@
     sidebar(false);updateExportScope();
     if(state.view==="config"){loadRuntimeConfig();loadModelConfig();loadSecretStatus();}
   }
-  function openView(view){const hasChat=Boolean(state.chat || $("customer-id")?.textContent.trim() && $("customer-id").textContent.trim()!=="—");state.detail=hasChat;if(view==="messages" && hasChat)state.messageLatest=true;setView(view);if(hasChat && (view==="messages" || view==="export"))$("workbench").dataset.detail="true";if(view==="messages" && hasChat)loadMessages(false);}
+  function openView(view){const hasChat=Boolean(state.chat || $("customer-id")?.textContent.trim() && $("customer-id").textContent.trim()!=="—");state.detail=hasChat;if(view==="messages" && hasChat)state.messageLatest=true;setView(view);if(hasChat && (view==="messages" || view==="export"))$("workbench").dataset.detail="true";if(view==="messages" && hasChat && !state.messageReady)loadMessages(false);}
   function updateExportScope(){
     const filter=(state.query?'关键词「'+state.query+'」':'全部消息')+" · "+({all:"全部方向",incoming:"仅对方",outgoing:"仅我方"}[state.direction] || "全部方向");
     $("message-scope").textContent=filter+" · 按备份入库顺序显示";
@@ -238,8 +239,10 @@
     }
   }
   async function loadSecretStatus(){
+    if(secretStatusLoaded || loading.has("secret"))return;
     return task("secret",async request=>{
       renderSecretStatus(await request("secrets",{}));
+      secretStatusLoaded=true;
     },message=>{$("runtime-config-status").textContent="密钥状态读取失败："+message;});
   }
   async function saveSecrets(){
@@ -361,12 +364,12 @@
       status("显式运行配置已保存，下一次相关请求生效。 ");
     },message=>{$("runtime-config-status").textContent="保存失败："+message;}).finally(()=>{saveButton.disabled=false;});
   }
-  async function api(route,body={}) {
+  async function api(route,body={},signal) {
     const session=state.session, token=state.token;
     if(!token)throw stale();
     const headers={"Content-Type":"application/json",Authorization:"Bearer "+token};
     if(state.captchaId && state.captchaAnswer){headers["X-Admin-Captcha-Id"]=state.captchaId;headers["X-Admin-Captcha-Answer"]=state.captchaAnswer;}
-    const response=await fetch("/admin/api/"+route,{method:"POST",headers,body:JSON.stringify(body),signal:AbortSignal.timeout(30000),credentials:"omit",cache:"no-store"});
+    const response=await fetch("/admin/api/"+route,{method:"POST",headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000),credentials:"omit",cache:"no-store"});
     if(session!==state.session)throw stale();
     const data=await response.json();
     if(session!==state.session)throw stale();
@@ -376,17 +379,21 @@
     return data;
   }
   async function task(kind,work,onError) {
+    const reads=new Set(['accounts','chats','messages','profile']);
+    let controller;
+    if(reads.has(kind)){readControllers.get(kind)?.abort();controller=new AbortController();readControllers.set(kind,controller);}
     const version=++versions[kind],session=state.session;
     loading.add(kind);
     const valid=()=>version===versions[kind] && session===state.session;
-    const request=async(route,body)=>{const result=await api(route,body);if(!valid())throw stale();return result;};
+    const request=async(route,body)=>{const result=await api(route,body,controller?.signal);if(!valid())throw stale();return result;};
     try {await work(request,valid);}catch(error){if(error.auth)$("login-error").textContent=error.message;else if(!error.stale && valid()){const message=error.message || "读取失败，请重试。";status(message,true);if(onError)onError(message);}}
-    finally{if(valid()){loading.delete(kind);updateExportScope();}}
+    finally{if(readControllers.get(kind)===controller)readControllers.delete(kind);if(valid()){loading.delete(kind);updateExportScope();}}
   }
   function clearMessages() {
+    readControllers.get("messages")?.abort();readControllers.get("profile")?.abort();
     versions.messages++;versions.profile++;versions.export++;loading.delete("messages");loading.delete("profile");loading.delete("export");
     state.chat=null;state.messages=[];state.customer=null;state.messageCursor=0;state.messageLatest=false;state.hasMore=false;
-    state.profileReady=false;state.messageReady=false;state.messageTotal=0;state.detail=false;state.query="";state.direction="all";
+    state.profileReady=false;state.messageReady=false;state.messageTotal=0;state.detail=false;state.query="";state.direction="all";messageLoadKey="";
     $("workbench").dataset.detail="false";$("selection-label").textContent="尚未选择客户";
     $("profile-error").textContent="";$("profile-retry").hidden=true;$("messages-retry").hidden=true;
     $("conversation-tools").hidden=true;$("more-messages").hidden=true;
@@ -401,6 +408,7 @@
     empty("messages","选择客户后查看已备份的正文、译文与资料。");
   }
   function clearChats() {
+    readControllers.get("chats")?.abort();
     versions.chats++;state.account=null;state.chats=[];state.chatCursor="";clearMessages();
     $("chat-count").textContent="";$("account-label").textContent="先选择左侧登录账号";$("more-chats").hidden=true;
     $("association-summary").textContent="";
@@ -408,9 +416,10 @@
   }
   function logout() {
     showAuthenticatedNavigation(false);
+    for(const controller of readControllers.values())controller.abort();readControllers.clear();
     versions.refresh++;loading.clear();
     state.session++;state.token="";state.captchaId="";state.captchaAnswer="";writeSessionToken("");state.accounts=[];state.accountCursor="";clearChats();
-    state.runtimeConfigLoaded=false;state.runtimeConfig={};state.modelConfigLoaded=false;state.modelConfig={};state.configFormDirty.clear();state.modelConfigDirty.clear();
+    state.runtimeConfigLoaded=false;state.runtimeConfig={};state.modelConfigLoaded=false;state.modelConfig={};state.configFormDirty.clear();state.modelConfigDirty.clear();secretStatusLoaded=false;
     runtimeDefaults={};runtimeConfigStale=false;$('runtime-config-health').textContent='';$('model-config-health').textContent='';
     for(const field of document.querySelectorAll("[data-secret-field]"))field.value="";
     $("accounts").replaceChildren();$("console").hidden=true;$("login").hidden=false;$("logout").hidden=true;$("heading-actions").hidden=true;$("token").value="";
@@ -419,12 +428,13 @@
     sidebar(false);state.view="customers";setView("customers",false);$("token").focus();
   }
   function renderAccounts() {
-    $("accounts").replaceChildren();
+    const fragment=document.createDocumentFragment();
     for(const item of state.accounts){
       const button=node("button",undefined,"list-button");button.type="button";button.dataset.account=item.accountId;button.setAttribute("aria-current",String(state.account===item.accountId));
       button.append(node("strong",jid(item.accountId)),node("small",item.accountId),node("span",`${number(item.customerCount)} 份客户资料 · ${number(item.conversationCount)} 个会话 · ${number(item.messageCount)} 条消息`,"list-meta"),node("span","最近备份 "+date(item.lastBackupAt),"list-meta"));
-      button.addEventListener("click",()=>selectAccount(item.accountId,{source:"sidebar"}));$("accounts").append(button);
+      button.addEventListener("click",()=>selectAccount(item.accountId,{source:"sidebar"}));fragment.append(button);
     }
+    $("accounts").replaceChildren(fragment);
     if(!state.accounts.length)empty("accounts","没有匹配的登录账号。备份上传后会自动出现在这里。");
   }
   function renderQuickCustomerOptions(){
@@ -439,7 +449,7 @@
     select.disabled=state.chats.length<2;
   }
   function renderChats() {
-    $("chats").replaceChildren();
+    const fragment=document.createDocumentFragment();
     for(const chat of state.chats){
       const button=node("div",undefined,"customer-row");button.dataset.chat=chat.chatId;button.setAttribute("role","button");button.tabIndex=0;button.setAttribute("aria-current",String(state.chat===chat.chatId));
       const identity=node("span",undefined,"customer-cell");
@@ -452,8 +462,9 @@
       if(chat.nameMismatch)relationship.append(node("span","名称有差异 · 按 JID 对应","name-warning"));
       const detailButton=node("button","查看详情","customer-detail-action");detailButton.type="button";detailButton.addEventListener("click",event=>{event.stopPropagation();selectChat(chat,{open:true});});
       button.append(identity,business,relationship,node("span",number(chat.messageCount),"message-cell"),node("span",date(chat.latestUpdatedAt || Math.max(chat.updatedAt || 0,chat.profileUpdatedAt || 0)),"time-cell"),detailButton,node("span",chat.preview || (chat.hasBackup===false?"尚无聊天备份":"暂无正文摘要"),"preview"));
-      button.addEventListener("click",()=>selectChat(chat,{open:true}));button.addEventListener("keydown",event=>{if(event.key==="Enter" || event.key===" "){event.preventDefault();selectChat(chat,{open:true});}});$("chats").append(button);
+      button.addEventListener("click",()=>selectChat(chat,{open:true}));button.addEventListener("keydown",event=>{if(event.key==="Enter" || event.key===" "){event.preventDefault();selectChat(chat,{open:true});}});fragment.append(button);
     }
+    $("chats").replaceChildren(fragment);
     renderQuickCustomerOptions();
     if(!state.chats.length)empty("chats","该账号下没有匹配的客户资料或聊天备份。可清空搜索或调整对应状态。");
   }
@@ -491,6 +502,7 @@
     $("profile-error").textContent="";$("profile-retry").hidden=true;state.profileReady=true;updateExportScope();
   }
   function appendMessages(messages) {
+    const fragment=document.createDocumentFragment();
     for(const message of messages) {
       const article=node("article",undefined,"message "+(["incoming","outgoing"].includes(message.direction)?message.direction:"unknown"));
       const header=node("header");header.append(node("strong",({incoming:"对方",outgoing:"我方",unknown:"方向未识别"}[message.direction] || "方向未识别")+(message.sender?" · "+message.sender:"")),node("time",message.time || "未备份时间"));article.append(header);
@@ -508,8 +520,9 @@
         dl.append(node("dt","附件链接"),dd);
       }
       if(dl.children.length){detail.append(dl);article.append(detail);}
-      article.append(node("footer","消息 ID · "+message.id));$("messages").append(article);
+      article.append(node("footer","消息 ID · "+message.id));fragment.append(article);
     }
+    $("messages").append(fragment);
   }
   async function loadAccounts(more=false,preserve=false,options={}) {
     const previousAccount=preserve?state.account:null;
@@ -610,9 +623,13 @@
   async function loadMessages(more=false,options={}) {
     if(!state.account || !state.chat){status("请先选择客户。");return;}
     if(more && loading.has("messages"))return;
+    const accountId=state.account,chatId=state.chat;
+    const nextQuery=more?state.query:$("message-query").value.trim(),nextDirection=more?state.direction:$("direction").value;
+    const nextKey=`${state.session}|${accountId}|${chatId}|${nextQuery}|${nextDirection}`;
+    if(!more && messageLoadKey===nextKey && loading.has("messages"))return;
     if(!more){state.query=$("message-query").value.trim();state.direction=$("direction").value;versions.export++;loading.delete("export");state.messages=[];state.messageCursor=0;state.hasMore=false;state.messageReady=false;state.messageTotal=0;$("more-messages").hidden=true;$("read-count").textContent="";empty("messages","正在读取当前筛选范围…");}
     $("messages-retry").hidden=true;updateExportScope();
-    const accountId=state.account,chatId=state.chat,query=state.query,direction=state.direction;
+    const query=state.query,direction=state.direction;messageLoadKey=nextKey;
     return task("messages",async request=>{
       let cursor=more?state.messageCursor:0,result;
       const latest=state.messageLatest;
@@ -850,7 +867,7 @@
   $("export-txt").addEventListener("click",()=>download("txt"));$("export-json").addEventListener("click",()=>download("json"));
   $("customer-kind").addEventListener("change",()=>loadChats());
   $("account-toggle").addEventListener("click",()=>sidebar($("accounts-panel").dataset.open!=="true"));
-  document.addEventListener("click",event=>{const link=event.target?.closest?.(".top-nav [data-view]");if(!link)return;event.preventDefault();state.detail=false;if(link.dataset.view==="messages" && state.chat)state.messageLatest=true;setView(link.dataset.view);if(link.dataset.view==="messages" && state.chat)loadMessages(false);});
+  document.addEventListener("click",event=>{const link=event.target?.closest?.(".top-nav [data-view]");if(!link)return;event.preventDefault();const view=link.dataset.view,sameView=state.view===view;state.detail=false;if(view==="messages" && state.chat)state.messageLatest=true;setView(view);if(view==="messages" && state.chat && !sameView && !state.messageReady)loadMessages(false);});
   window.addEventListener("popstate",()=>{state.detail=false;setView(location.hash.slice(1),false);});
   window.addEventListener("hashchange",()=>{if(location.hash!=="#"+state.view){state.detail=false;setView(location.hash.slice(1),false);}});
   $("close-detail").addEventListener("click",()=>{state.detail=false;setView("customers");const button=[...$("chats").querySelectorAll("[data-chat]")].find(b=>b.dataset.chat===state.chat);button?.focus();});

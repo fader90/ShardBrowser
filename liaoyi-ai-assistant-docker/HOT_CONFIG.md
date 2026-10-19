@@ -53,7 +53,13 @@
 | `outgoingTarget` | 语言 / es | 实际发送给对方的语言 |
 | `cacheEnabled` | boolean / true | 普通译文缓存 |
 | `cacheTtlDays` | 整数1–365 / 15 | 缓存有效期 |
+| `floatingShowTime` | boolean / true | 在 WhatsApp 聊天顶部右侧操作区悬浮显示地区时间 |
+| `floatingTimeZone` | IANA时区 / `America/Mexico_City` | 地区时间的时区，默认墨西哥城时间 |
+| `floatingFontSize` | 整数10–32 / `20` | 悬浮时间字号，单位px，立即热更新 |
+| `floatingPosition` | `chat-header` | 悬浮在当前聊天顶部右侧操作区（搜索/更多按钮附近）；旧版 `above-translation` / `below-translation` 值仍可读取并迁移为此位置 |
 | `conversations` | 对象 / {} | `wa:<JID>` → `{autoIncoming:boolean,translateOnSend:boolean}`；单会话开关优先于全局 |
+
+拖动悬浮时间可在聊天顶部操作区调整位置；偏移保存在当前浏览器本地存储中，刷新页面后恢复，不通过 Docker 热配置同步。
 
 语言代码：`zh-CN, zh-TW, en, es, pt, fr, de, it, ja, ko, ru, ar, hi, id, vi, th, tr`。只有源语言允许 `auto`；AI第二行源语言另支持 `same-as-first`。
 
@@ -62,13 +68,13 @@
 | 字段 | 类型 / 示例 | 效果 |
 | --- | --- | --- |
 | `provider` | google / gemini / groq / zhipu | 默认 google 免费接口 |
-| `fallbackOrder` | 上述服务组成的去重数组 / [] | 按顺序兜底，空数组禁止切换其它供应商 |
+| `fallbackOrder` | 上述服务组成的去重数组 / `zhipu, groq, gemini` | 按顺序兜底，空数组可禁用兜底 |
 | `geminiModel` | 字符串 | Gemini翻译模型 |
 | `groqModel` | 字符串 | Groq翻译模型 |
 | `zhipuModel` | 字符串 | 智谱翻译模型 |
 | `configVersion` | 整数1–100 | 旧客户端兼容元数据，通常不必填写 |
 
-运行文件保留 `provider:google, fallbackOrder:[]`。不会因配置了AI Key而自动将普通翻译切成付费AI服务。Google免费接口不是 Cloud Translation Key 接口；Docker远程模式仅Google免费，其它供应商须明确选择。服务端上游凭证放在 `secrets`，不回传浏览器。
+运行文件默认使用 `provider:google, fallbackOrder:[zhipu, groq, gemini]`，Google失败时按顺序调用兜底。配置 `secrets.GOOGLE_TRANSLATE_API_KEY` 后，Google主服务使用官方 Cloud Translation v2；未配置时使用免费 `translate_a/single` 兼容路径。服务端上游凭证放在 `secrets`，不回传浏览器。
 
 ## AI `ai`
 
@@ -168,7 +174,7 @@ CSS语法由浏览器校验；无效选择器会提示修正。AI自动翻译串
 
 ## 服务端上游凭证与地址 `secrets`
 
-只接受字符串字段 `GEMINI_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, ZHIPU_API_KEY, GOOGLE_CLOUD_TTS_API_KEY, GEMINI_API_BASE_URL, OPENAI_CHAT_URL, OPENAI_RESPONSES_URL, OPENAI_TRANSCRIPTIONS_URL, OPENAI_MODELS_URL, GOOGLE_CLOUD_TTS_BASE_URL, GROQ_API_BASE_URL, ZHIPU_API_BASE_URL`。这些项支持下一请求热覆盖，字段缺省继承启动环境/默认地址，空字符串明确清空；地址需为http(s)且不带用户名/密码；基础URL不带查询串或片段，OpenAI完整URL保留服务要求的查询参数。模板保持空对象，不含实际凭证。Groq和智谱填基础URL，自动拼接 `/chat/completions`。
+只接受字符串字段 `GEMINI_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, ZHIPU_API_KEY, GOOGLE_TRANSLATE_API_KEY, GOOGLE_CLOUD_TTS_API_KEY, GEMINI_API_BASE_URL, OPENAI_CHAT_URL, OPENAI_RESPONSES_URL, OPENAI_TRANSCRIPTIONS_URL, OPENAI_MODELS_URL, GOOGLE_CLOUD_TTS_BASE_URL, GROQ_API_BASE_URL, ZHIPU_API_BASE_URL`。这些项支持下一请求热覆盖，字段缺省继承启动环境/默认地址，空字符串明确清空；地址需为http(s)且不带用户名/密码；基础URL不带查询串或片段，OpenAI完整URL保留服务要求的查询参数。模板保持空对象，不含实际凭证。`GOOGLE_TRANSLATE_API_KEY` 用于普通翻译官方 Cloud Translation v2，`GOOGLE_CLOUD_TTS_API_KEY` 仅用于语音合成；Groq和智谱填基础URL，自动拼接 `/chat/completions`。
 
 Docker模式中的上游地址使用这里的URL，而不是浏览器的 `ai.baseUrl/endpoint/voiceApiUrl`。`requestMode`、Docker服务地址、访问令牌和缓存命名空间不作为远程业务参数：连接地址/令牌由客户管理连接设置保存到扩展本地；缓存命名空间按账号隔离派生。
 

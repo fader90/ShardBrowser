@@ -4,6 +4,7 @@ mod api;
 mod automation;
 mod backup;
 mod bookmarks;
+mod chain_proxy;
 mod brand_browser;
 mod cdp;
 mod cookies;

@@ -250,8 +250,21 @@ pub async fn launch_profile_synced(
         .and_then(|pid| proxy::get(pid).ok().flatten())
         .or_else(|| stored.meta.inline_proxy.clone());
 
+    let upstream = crate::licensing::next_upstream_proxy();
+    let mut proxy_shutdown = None;
+    let browser_proxy = if let Some(upstream) = upstream.as_deref() {
+        let relay = crate::chain_proxy::ChainProxy::start(upstream.to_string(), bound_proxy.clone()).await?;
+        let address = relay.address;
+        proxy_shutdown = Some(relay.into_shutdown());
+        Some(format!("http://{address}"))
+    } else {
+        bound_proxy.as_ref().map(proxy::ProxyEntry::to_proxy_server_arg)
+    };
+
     // Live UDP probe; QUIC/WebRTC gating uses current capability not stale cache.
-    let proxy_udp_ok = if let Some(p) = bound_proxy.as_ref() {
+    let proxy_udp_ok = if upstream.is_some() {
+        false
+    } else if let Some(p) = bound_proxy.as_ref() {
         if matches!(p.kind, proxy::ProxyKind::Socks5) {
             match proxy::probe_udp(p).await {
                 Ok(ms) => {
@@ -267,13 +280,7 @@ pub async fn launch_profile_synced(
                     // Treating that as "no UDP" took QUIC and proxied WebRTC
                     // away from a browser that could have used both.
                     if !proxy::can_send_udp_directly().await {
-                        crate::notify_warning(
-                            "This computer would not let the launcher send UDP, so \
-                             whether the proxy relays it could not be checked. The \
-                             browser is started with UDP left on — if it is a VPN \
-                             doing this, the browser may well be allowed where the \
-                             launcher is not.",
-                        );
+                        crate::notify_warning("launcherWarning.udpProbeUnavailable");
                         eprintln!(
                             "[launcher] UDP probe failed for proxy {} ({e}), and this \
                              process cannot send UDP at all — leaving UDP enabled",
@@ -301,7 +308,7 @@ pub async fn launch_profile_synced(
     // Strip `_meta` wrapper and resolve "auto" sentinels before serialising.
     let mut raw = stored.config.clone();
     raw.remove("_meta");
-    resolve_auto_fields(&mut raw, bound_proxy.as_ref()).await;
+    resolve_auto_fields(&mut raw, bound_proxy.as_ref(), browser_proxy.as_deref()).await;
     // A profile made on another machine carries that machine's screen; on Win/Linux
     // the window has to fit this monitor. "real" mode skips — the core drops it anyway.
     if settings::load()?.screen_resolution_mode.as_deref() != Some("real") {
@@ -401,22 +408,18 @@ pub async fn launch_profile_synced(
         cmd.arg("--hide-crash-restore-bubble");
     }
 
-    if let Some(p) = bound_proxy.as_ref() {
-        cmd.arg(format!("--proxy-server={}", p.to_proxy_server_arg()));
+    if let Some(proxy_server) = browser_proxy.as_deref() {
+        cmd.arg(format!("--proxy-server={proxy_server}"));
 
         // QUIC: enable only when proxy UDP relay verified; rely on Alt-Svc upgrade path.
         if proxy_udp_ok {
             cmd.arg("--enable-quic");
             eprintln!(
-                "[launcher] QUIC enabled (Alt-Svc upgrade path): proxy {} UDP relay verified",
-                p.host
+                "[launcher] QUIC enabled (Alt-Svc upgrade path): UDP relay verified"
             );
         } else {
             cmd.arg("--disable-quic");
-            eprintln!(
-                "[launcher] QUIC disabled: proxy {} has no working UDP relay",
-                p.host
-            );
+            eprintln!("[launcher] QUIC disabled: UDP relay is unavailable or unverified for this route");
         }
     }
 
@@ -424,7 +427,9 @@ pub async fn launch_profile_synced(
     let webrtc_mode = raw.get("webrtc").and_then(|v| v.as_str()).unwrap_or("auto");
     let latest = bound_proxy.as_ref().and_then(|p| proxy::latest_test(&p.id));
     // Live geo for ICE-candidate spoofing, cached snapshot as fallback.
-    let proxy_public_ip: Option<String> = if let Some(p) = bound_proxy.as_ref() {
+    let proxy_public_ip: Option<String> = if let Some(local_proxy) = browser_proxy.as_deref() {
+        proxy::geo_check_through_local_proxy(local_proxy, None).await.ok().map(|info| info.ip)
+    } else if let Some(p) = bound_proxy.as_ref() {
         match proxy::geo_check(p, None).await {
             Ok(g) if !g.ip.is_empty() => Some(g.ip),
             _ => latest
@@ -450,7 +455,7 @@ pub async fn launch_profile_synced(
             eprintln!("[launcher] WebRTC: TCP-only (servers stripped, mDNS host only, UDP off)");
         }
         _ => {
-            if bound_proxy.is_none() {
+            if bound_proxy.is_none() && browser_proxy.is_none() {
                 // No proxy bound — let WebRTC use the host network natively
                 // (real IP shows in ICE candidates, which is what the user wants
                 // when they explicitly didn't bind a proxy).
@@ -541,7 +546,7 @@ pub async fn launch_profile_synced(
         cmd.creation_flags(0x08000000);
     }
     let child = cmd.spawn().context("spawn niuniu")?;
-    let pid = Tracker::shared().track(profile_id.to_string(), child, stored.meta.temporary);
+    let pid = Tracker::shared().track(profile_id.to_string(), child, stored.meta.temporary, proxy_shutdown);
 
     profile::touch_launched(profile_id, None)?;
 
@@ -609,6 +614,7 @@ async fn read_devtools_endpoint(udd: &Path) -> Option<process::CdpInfo> {
 async fn resolve_auto_fields(
     cfg: &mut serde_json::Map<String, serde_json::Value>,
     proxy_opt: Option<&proxy::ProxyEntry>,
+    chained_proxy: Option<&str>,
 ) {
     let want_tz_auto = cfg.get("timezone").and_then(|v| v.as_str()) == Some("auto");
     let want_lang_auto = cfg
@@ -639,7 +645,19 @@ async fn resolve_auto_fields(
 
     // ---- geo source ----
     let mut source = "";
-    let geo: Option<proxy::GeoInfo> = match proxy_opt {
+    let geo: Option<proxy::GeoInfo> = if let Some(chained_proxy) = chained_proxy {
+        match proxy::geo_check_through_local_proxy(chained_proxy, None).await {
+            Ok(info) => { source = "global-proxy-chain"; Some(info) }
+            Err(error) => {
+                eprintln!("[launcher] global proxy geo failed: {error}");
+                proxy_opt.and_then(|bound| proxy::latest_test(&bound.id)).filter(|snap| !snap.country_code.is_empty()).map(|snap| proxy::GeoInfo {
+                    ip: snap.ip, country: snap.country, country_code: snap.country_code, region: snap.region,
+                    city: snap.city, isp: snap.isp, timezone: snap.timezone, latitude: snap.latitude,
+                    longitude: snap.longitude, provider: snap.provider,
+                })
+            }
+        }
+    } else { match proxy_opt {
         Some(p) => match proxy::geo_check_via(Some(p), None).await {
             Ok(g) => {
                 source = "proxy-live";
@@ -699,7 +717,7 @@ async fn resolve_auto_fields(
                 None
             }
         },
-    };
+    }};
 
     let host_warn = || {
         if proxy_opt.is_some() {

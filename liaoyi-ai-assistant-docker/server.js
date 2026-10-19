@@ -6,7 +6,7 @@ import Database from "better-sqlite3";
 import { createStore } from "./store.js";
 import { createRuntimeConfig, validateConfig, backupPolicy, resolveAiPrompt } from "./runtime-config.js";
 import { translateText } from "./translation.js";
-import { createAdminStore } from "./admin-store.js";
+import { ReadWorker } from "./read-worker.js";
 import { fetchWithSocks5, socks5ProxyStatus } from "./proxy.js";
 import { validBearer, createAuthGuard, createCaptchaGuard, allowAdminOrigin } from "./security.js";
 
@@ -15,7 +15,7 @@ const GOOGLE_CLOUD_TTS_PROVIDER = "google-cloud";
 const OPENAI_RESPONSES_PROVIDER = "openai-responses";
 const OPENAI_CHAT_PROVIDER = "openai-chat";
 const PROVIDERS = new Set([GEMINI_PROVIDER, OPENAI_RESPONSES_PROVIDER, OPENAI_CHAT_PROVIDER]);
-const SERVICE_VERSION = "1.6.19";
+const SERVICE_VERSION = "1.6.20";
 const runtime = createRuntimeConfig(process.env.RUNTIME_CONFIG_PATH || "");
 
 const PORT = normalizeInteger(process.env.PORT, 8787, 1, 65535);
@@ -24,6 +24,7 @@ const API_TOKEN = process.env.CACHE_API_TOKEN?.trim() || "";
 const ADMIN_TOKEN = process.env.BACKUP_ADMIN_TOKEN?.trim() || API_TOKEN;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim() || "";
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY?.trim() || "";
+const GOOGLE_TRANSLATE_API_KEY = process.env.GOOGLE_TRANSLATE_API_KEY?.trim() || "";
 const GEMINI_API_BASE_URL = normalizeUrl(process.env.GEMINI_API_BASE_URL, "https://generativelanguage.googleapis.com/v1beta");
 const GOOGLE_CLOUD_TTS_API_KEY = process.env.GOOGLE_CLOUD_TTS_API_KEY?.trim() || "";
 const GOOGLE_CLOUD_TTS_BASE_URL = normalizeUrl(process.env.GOOGLE_CLOUD_TTS_BASE_URL, "https://texttospeech.googleapis.com/v1");
@@ -100,7 +101,7 @@ db.exec(`
 
 const deleteExpired = db.prepare("DELETE FROM cache_entries WHERE expires_at <= ?");
 const permanentStore = createStore(db, process.env.WORKSPACE_ID || "default");
-const adminStore = createAdminStore(db,process.env.WORKSPACE_ID || "default",permanentStore);
+const adminReader = new ReadWorker(DB_PATH,process.env.WORKSPACE_ID || "default");
 const adminAssets = new Map([
   ["/admin/",["index.html","text/html; charset=utf-8"]],
   ["/admin/admin.css",["admin.css","text/css; charset=utf-8"]],
@@ -160,7 +161,7 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
   }
 
   if (request.method === "GET" && url.pathname === "/health") {
-    sendJson(response, 200, { ok: true, service: "liaoyi-ai-gateway", version: SERVICE_VERSION, aiGateway: true });
+    sendJson(response, 200, { ok: true, service: "niuniu-gateway", version: SERVICE_VERSION, aiGateway: true });
     return;
   }
   if (request.method === "GET" && ["/", "/admin"].includes(url.pathname)) {
@@ -198,7 +199,7 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
       const body=await readJson(request,ADMIN_MAX_BODY_BYTES);
       if(!body || typeof body!=="object" || Array.isArray(body))throw createHttpError(400,"查询参数必须为对象");
       let data;
-      if(url.pathname==="/admin/api/overview")data=adminStore.overview();
+      if(url.pathname==="/admin/api/overview")data=await adminReader.query("overview",[]);
       else if(url.pathname==="/admin/api/runtime-config"){
         if(request.method==="POST" && body.config)data=runtime.saveEditable(body.config);
         else data=runtime.editable();
@@ -226,11 +227,11 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
         const text=await translateText(input,config,runtime,settings=>generateText({...normalizeAiRequest(settings),model:settings.model || defaultModelFor(settings.provider,'text')}),(target,options)=>upstreamFetch(target,options),details=>logEvent('translation_provider_failed',details));
         data={text,source:input.source,target:input.target,durationMs:Date.now()-started};
       }
-      else if(url.pathname==="/admin/api/accounts")data=adminStore.accounts(body);
-      else if(url.pathname==="/admin/api/chats")data=adminStore.chats(body.accountId,body);
-      else if(url.pathname==="/admin/api/customers")data=adminStore.customers(body.accountId,body);
-      else if(url.pathname==="/admin/api/customer")data={customer:adminStore.customer(body.accountId,body.chatId)};
-      else if(url.pathname==="/admin/api/messages")data=adminStore.messages(body.accountId,body.chatId,body);
+      else if(url.pathname==="/admin/api/accounts")data=await adminReader.query("accounts",[body]);
+      else if(url.pathname==="/admin/api/chats")data=await adminReader.query("chats",[body.accountId,body]);
+      else if(url.pathname==="/admin/api/customers")data=await adminReader.query("customers",[body.accountId,body]);
+      else if(url.pathname==="/admin/api/customer")data={customer:await adminReader.query("customer",[body.accountId,body.chatId])};
+      else if(url.pathname==="/admin/api/messages")data=await adminReader.query("messages",[body.accountId,body.chatId,body]);
       else {sendJson(response,404,{ok:false,error:"管理接口不存在"});return;}
       sendJson(response,200,{ok:true,...data});
     } catch(error) {sendJson(response,Number(error.statusCode) || 500,{ok:false,error:error.statusCode?error.message:"读取备份失败"});}
@@ -264,8 +265,8 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
           return value;
         });
         sendJson(response,200,{ok:true,...permanentStore.backup(body.accountId,body.chatId,body.name,messages,body.capturedAt)});
-      } else if (url.pathname === "/v1/chats/list") sendJson(response,200,{ok:true,...permanentStore.chats(body.accountId,body.after,body)});
-      else sendJson(response,200,{ok:true,...permanentStore.messages(body.accountId,body.chatId,body.after,body)});
+      } else if (url.pathname === "/v1/chats/list") sendJson(response,200,{ok:true,...await adminReader.query("publicChats",[body.accountId,body.after,body])});
+      else sendJson(response,200,{ok:true,...await adminReader.query("publicMessages",[body.accountId,body.chatId,body.after,body])});
       return;
     }
     if (request.method === "POST" && ["/v1/sync/pull", "/v1/sync/push", "/v1/config", "/v1/translate"].includes(url.pathname)) {
@@ -280,7 +281,7 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
       } else {
         const effective = runtime.effective(permanentStore.settings(body.accountId));
         if (url.pathname === "/v1/config") {
-          sendJson(response, 200, { ok: true, ...effective, configured: { gemini: Boolean(runtime.secret("GEMINI_API_KEY", GEMINI_API_KEY)), openai: Boolean(runtime.secret("OPENAI_API_KEY", OPENAI_API_KEY)), groq: Boolean(runtime.secret("GROQ_API_KEY")), zhipu: Boolean(runtime.secret("ZHIPU_API_KEY")), googleCloudTts: Boolean(runtime.secret("GOOGLE_CLOUD_TTS_API_KEY", GOOGLE_CLOUD_TTS_API_KEY)) } });
+          sendJson(response, 200, { ok: true, ...effective, configured: { gemini: Boolean(runtime.secret("GEMINI_API_KEY", GEMINI_API_KEY)), openai: Boolean(runtime.secret("OPENAI_API_KEY", OPENAI_API_KEY)), groq: Boolean(runtime.secret("GROQ_API_KEY")), zhipu: Boolean(runtime.secret("ZHIPU_API_KEY")), googleTranslate: Boolean(runtime.secret("GOOGLE_TRANSLATE_API_KEY", GOOGLE_TRANSLATE_API_KEY)), googleCloudTts: Boolean(runtime.secret("GOOGLE_CLOUD_TTS_API_KEY", GOOGLE_CLOUD_TTS_API_KEY)) } });
         } else {
           const text = await translateText(body, effective.config, runtime, (settings) => generateText({ ...normalizeAiRequest(settings), model: settings.model || defaultModelFor(settings.provider, "text") }), (target, options) => upstreamFetch(target, options), details=>logEvent('translation_provider_failed',details));
           sendJson(response, 200, { ok: true, text });
@@ -448,6 +449,7 @@ cleanupTimer.unref();
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
     server.close(() => {
+      void adminReader.close();
       db.close();
       process.exit(0);
     });

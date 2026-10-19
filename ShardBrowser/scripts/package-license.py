@@ -9,9 +9,12 @@ root = Path(__file__).resolve().parent.parent
 service = root / 'services/license-server'
 config = json.loads((root / 'src-tauri/license-config.json').read_text())
 assert (service / 'public-key.pem').read_text() == config['public_key'], 'client/server public keys differ'
-files = ['package.json', 'server.mjs', 'store.mjs', 'public-key.pem', 'init.mjs', 'deploy.sh', 'Dockerfile', 'compose.yml', '.dockerignore', '.env.example', 'README.md', 'admin/index.html', 'admin/app.js', 'admin/style.css', 'admin/auth.css', 'tests/license.test.mjs', 'tests/fixture-server.mjs']
-version = json.loads((service / 'package.json').read_text())['version']
-output = root.parent / f'artifacts/niuniu-license-server-{version}.zip'
+files = ['package.json', 'server.mjs', 'store.mjs', 'admin-data.mjs', 'public-key.pem', 'init.mjs', 'deploy.sh', 'Dockerfile', 'compose.yml', '.dockerignore', '.env.example', 'README.md', 'DATA-MIGRATION.md', 'admin/index.html', 'admin/app.js', 'admin/style.css', 'admin/auth.css', 'admin/favicon.ico', 'scripts/data-transfer.mjs', 'tests/scale.test.mjs', 'tests/license.test.mjs', 'tests/fixture-server.mjs']
+service_version = json.loads((service / 'package.json').read_text())['version']
+release_version = json.loads((root / 'package.json').read_text())['version']
+output_dir = root.parent / 'artifacts' / 'archive' / f'niuniu-{release_version}-final' / 'packages' / 'services' / 'license-server'
+output_dir.mkdir(parents=True, exist_ok=True)
+output = output_dir / f'niuniu-license-server-{service_version}.zip'
 contents = {}
 for name in files:
     path = service / name

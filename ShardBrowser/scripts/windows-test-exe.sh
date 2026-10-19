@@ -6,9 +6,8 @@ root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
 
 workflow="windows-test-build.yml"
-artifact_name="niuniu-test-win-x64"
-exe_name="niuniu-test-win-x64.exe"
-output_dir="${SHARDX_WINDOWS_OUTPUT_DIR:-$(dirname "$root_dir")/artifacts}"
+release_dir="$(dirname "$root_dir")/artifacts/archive/niuniu-$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')-final"
+output_dir="${SHARDX_WINDOWS_OUTPUT_DIR:-$release_dir/packages/desktop/windows}"
 
 for command_name in git gh curl unzip python3 shasum tr; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
@@ -16,6 +15,10 @@ for command_name in git gh curl unzip python3 shasum tr; do
     exit 1
   fi
 done
+
+version="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
+artifact_name="niuniu-$version-windows-x64"
+exe_name="$artifact_name.exe"
 
 origin_url="$(git remote get-url origin)"
 repo="${SHARDX_REPO:-$(gh repo view "$origin_url" --json nameWithOwner --jq .nameWithOwner)}"
@@ -58,7 +61,7 @@ fi
 if [[ -n "$run_id" ]]; then
   echo "复用当前提交的构建：$run_id"
 else
-  echo "触发 Windows x64 测试构建：$repo@$branch"
+  echo "触发 Windows x64 构建：$repo@$branch"
   gh workflow run "$workflow" --repo "$repo" --ref "$branch"
 
   for _ in {1..30}; do
@@ -99,7 +102,8 @@ mkdir -p "$output_dir"
 zip_path="$output_dir/$artifact_name.zip"
 partial_zip="$zip_path.part"
 headers_file="$(mktemp)"
-trap 'rm -f "$headers_file"' EXIT
+stage_dir="$(mktemp -d)"
+trap 'rm -f "$headers_file"; rm -rf "$stage_dir"' EXIT
 
 token="$(gh auth token)"
 curl -fsS -D "$headers_file" -o /dev/null \
@@ -149,15 +153,35 @@ if [[ "$downloaded" != "1" ]]; then
 fi
 
 mv -f "$partial_zip" "$zip_path"
-rm -f "$output_dir/$exe_name" "$output_dir/SHA256SUMS.txt"
-unzip -o "$zip_path" -d "$output_dir" >/dev/null
+unzip -j "$zip_path" "$exe_name" SHA256SUMS.txt -d "$stage_dir" >/dev/null
 
 (
-  cd "$output_dir"
+  cd "$stage_dir"
   # Older artifacts used Windows CRLF; normalize while checking so they remain
   # downloadable after the workflow starts emitting portable LF manifests.
   tr -d '\r' < SHA256SUMS.txt | shasum -a 256 -c -
 )
+
+# Publish only after verification, retaining the checksums for the other packages.
+mv -f "$stage_dir/$exe_name" "$output_dir/$exe_name"
+python3 - "$output_dir" "$exe_name" <<'PY'
+from pathlib import Path
+import hashlib
+import sys
+
+directory, filename = Path(sys.argv[1]), sys.argv[2]
+manifest = directory / 'SHA256SUMS.txt'
+entries = {}
+if manifest.exists():
+    for line in manifest.read_text().splitlines():
+        if line.strip():
+            digest, name = line.split('  ', 1)
+            entries[name] = digest
+entries[filename] = hashlib.sha256((directory / filename).read_bytes()).hexdigest()
+temporary = directory / 'SHA256SUMS.txt.part'
+temporary.write_text(''.join(f'{digest}  {name}\n' for name, digest in sorted(entries.items())))
+temporary.replace(manifest)
+PY
 
 echo
 echo "Windows EXE 已就绪：$output_dir/$exe_name"

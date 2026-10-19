@@ -1062,7 +1062,7 @@
           "blocks": [
             {
               "type": "p",
-              "text": "**Library → Bookmarks**: add a site, pick the folder. Every profile in that folder gets it in a bookmarks-bar folder called **ShardX**, from its next launch. Bound to no folder means every profile."
+              "text": "**Library → Bookmarks**: add a site, pick the folder. Every profile in that folder gets it in a bookmarks-bar folder called **niuniu**, from its next launch. Bound to no folder means every profile."
             },
             {
               "type": "p",

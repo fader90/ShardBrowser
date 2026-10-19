@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {translateText} from "../translation.js";
 
 const body={text:"PRIVATE_SAMPLE_TEXT",source:"zh-CN",target:"es"};
-const runtime={secret:(key,fallback="")=>key==="SOCKS5_PROXY"?"socks5://private:password@proxy.test:1080":key.endsWith("_API_KEY")?"test-key":fallback};
+const runtime={secret:(key,fallback="")=>key==="SOCKS5_PROXY"?"socks5://private:password@proxy.test:1080":key==="GOOGLE_TRANSLATE_API_KEY"?"":key.endsWith("_API_KEY")?"test-key":fallback};
 test("Google 错误保留HTTP分类，日志和响应不泄露原文、地址和密钥",async()=>{
   const reports=[];
   await assert.rejects(translateText(body,{},runtime,()=>{},async()=>({ok:false,status:429}),info=>reports.push(info)),error=>{
@@ -11,6 +11,15 @@ test("Google 错误保留HTTP分类，日志和响应不泄露原文、地址和
   });
   assert.equal(reports[0].proxyConfigured,true);assert.equal(reports[0].upstreamStatus,429);
   assert.doesNotMatch(JSON.stringify(reports),/PRIVATE_SAMPLE_TEXT|password|proxy\.test|test-key/);
+});
+test("配置Google Cloud Translation Key后使用官方v2接口，不调用免费gtx",async()=>{
+  const calls=[];
+  const keyedRuntime={secret:(key)=>key==="GOOGLE_TRANSLATE_API_KEY"?"google-key":""};
+  const request=async(url,options)=>{calls.push({url,options});return {ok:true,json:async()=>({data:{translations:[{translatedText:"Hola oficial"}]}})};};
+  assert.equal(await translateText({text:"你好",source:"zh-CN",target:"es"},{},keyedRuntime,()=>{},request),"Hola oficial");
+  assert.match(calls[0].url,/translation\.googleapis\.com\/language\/translate\/v2\?key=google-key/);
+  assert.equal(calls[0].options.method,"POST");
+  assert.deepEqual(JSON.parse(calls[0].options.body),{q:["你好"],target:"es",source:"zh-CN",format:"text"});
 });
 test("JSON和代理网络错误可诊断，不把错误正文当译文",async()=>{
   for(const [request,expected] of [

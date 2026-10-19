@@ -25,7 +25,7 @@ export function SettingsPage() {
   const [s, setS] = useState<Settings>({
     browser_path: null,
     theme: "dark",
-    geo_checker: "ip-api.com",
+    geo_checker: "ipwho.is",
     screen_resolution_mode: "fingerprint",
     helper_enabled: true,
     helper_triggers: [],
@@ -80,7 +80,7 @@ export function SettingsPage() {
         <Select
           label={t("settings.providerLabel")}
           size="small"
-          value={s.geo_checker ?? "ip-api.com"}
+          value={s.geo_checker ?? "ipwho.is"}
           onChange={(v) => setS({ ...s, geo_checker: v })}
           options={[
             { value: "ip-api.com", label: t("settings.geoIpApiCom") },

@@ -28,7 +28,10 @@ async function fixture(t, options = {}) {
     async request(path, body, auth = false, extra = {}) {
       if (body && ['/v1/activate', '/v1/refresh'].includes(path)) body = { nonce: randomBytes(32).toString('hex'), ...body };
       const res = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { ...(auth ? { Authorization: 'Bearer ' + adminToken } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-      return { status: res.status, body: await res.json(), headers: res.headers };
+      const text = await res.text();
+      let responseBody;
+      try { responseBody = JSON.parse(text); } catch { responseBody = text; }
+      return { status: res.status, body: responseBody, headers: res.headers };
     },
     advance(seconds) { time += seconds; },
     now() { return time; },
@@ -53,10 +56,90 @@ test('authentication, payload validation, origin and secret exposure boundaries'
   assert.equal((await f.request('/v1/admin/licenses', { label: 'x'.repeat(9000) }, true)).status, 413);
   const key = await f.create();
   const list = await f.request('/v1/admin/licenses', undefined, true);
+  assert.equal(list.status, 200);
+  assert.equal(list.body.licenses[0].id, key.id);
+  assert.deepEqual(list.body.licenses[0].activations, []);
   const raw = JSON.stringify(list.body);
   assert.ok(!raw.includes(key.code)); assert.ok(!raw.includes('code_hash')); assert.ok(!raw.includes('token_hash'));
   const pub = await f.request('/v1/admin/public-key', undefined, true);
   assert.equal(pub.body.public_key, createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }));
+});
+
+test('network proxy pool hot updates, redacts credentials, and encrypts per-device signed delivery', async t => {
+  const f = await fixture(t);
+  let result = await f.request('/v1/admin/network-config', undefined, true);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.geo_provider, 'ipwho.is');
+  assert.deepEqual(result.body.proxies, []);
+  result = await f.request('/v1/admin/network-config', {
+    enabled: true, rotation: 'round_robin', geo_provider: 'ipwho.is',
+    proxies: [{ id: 'proxy-one', label: 'US exit', endpoint: 'socks5h://proxy.example:1080', username: 'agent', password: 'secret-credential' }],
+  }, true);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.proxies[0].password_configured, true);
+  assert.equal(result.body.proxies[0].username_configured, true);
+  assert.doesNotMatch(JSON.stringify(result.body), /secret-credential|agent/);
+  result = await f.request('/v1/admin/network-config', {
+    enabled: true, rotation: 'round_robin', geo_provider: 'ipwho.is',
+    proxies: [{ id: 'proxy-one', label: 'US exit', endpoint: 'socks5h://proxy.example:1080', username: '', password: '' }],
+  }, true);
+  assert.equal(result.body.proxies[0].password_configured, true, 'empty password preserves the saved secret');
+  const key = await f.create();
+  const activated = await f.request('/v1/activate', { code: key.code, device_id: device, device_name: 'Proxy config device' });
+  const activatedClaims = claims(activated.body);
+  assert.equal(activated.status, 200);
+  assert.doesNotMatch(JSON.stringify(activatedClaims), /secret-credential|agent/);
+  assert.ok(activatedClaims.network_config_encrypted);
+  const refreshed = await f.request('/v1/refresh', { device_id:device, activation_id:activatedClaims.activation_id, activation_token:activated.body.activation_token });
+  const refreshedClaims = claims(refreshed.body);
+  assert.notEqual(refreshedClaims.network_config_encrypted, activatedClaims.network_config_encrypted, 'credential-bound ciphertext uses a fresh nonce');
+  assert.equal('network_config' in refreshedClaims, false);
+  assert.doesNotMatch(JSON.stringify(refreshedClaims), /secret-credential|agent/);
+  assert.equal((await f.request('/v1/admin/network-config', { enabled:true, rotation:'bad', geo_provider:'ipwho.is', proxies:[] }, true)).status, 400);
+  assert.equal((await f.request('/v1/admin/network-config', { enabled:true, rotation:'random', geo_provider:'ipwho.is', proxies:[] }, true)).body.error, 'network_proxy_required');
+  assert.equal((await f.request('/v1/admin/network-config', { enabled:false, rotation:'random', geo_provider:'ipwho.is', proxies:[{id:'bad',label:'bad',endpoint:'file:///etc/passwd'}] }, true)).body.error, 'invalid_network_proxy');
+});
+test('admin route accepts both slash styles and caches static assets briefly', async t => {
+  const f = await fixture(t);
+  const slashless = await f.request('/admin');
+  assert.equal(slashless.status, 200);
+  assert.match(slashless.body, /授权管理/);
+  assert.match(slashless.headers.get('cache-control'), /max-age=300/);
+  assert.match(slashless.headers.get('content-security-policy'), /img-src 'self'/);
+  const page = await f.request('/admin/');
+  assert.equal(page.status, 200);
+  assert.equal(page.body, slashless.body);
+  assert.match(page.body, /授权管理/);
+  assert.match(page.headers.get('cache-control'), /max-age=300/);
+  const asset = await f.request('/admin/app.js');
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers.get('cache-control'), /max-age=300/);
+  const favicon = await f.request('/admin/favicon.ico');
+  assert.equal(favicon.status, 200);
+  assert.equal(favicon.headers.get('content-type'), 'image/x-icon');
+  assert.match(favicon.headers.get('cache-control'), /max-age=300/);
+  const captcha = await f.request('/v1/admin/captcha');
+  assert.equal(captcha.headers.get('cache-control'), 'no-store');
+  const list = await f.request('/v1/admin/licenses', undefined, true);
+  assert.equal(list.headers.get('cache-control'), 'no-store');
+});
+test('request logs identify refresh triggers without recording credentials or device identifiers', async t => {
+  const lines = [];
+  const originalLog = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  try {
+    const f = await fixture(t);
+    const key = await f.create();
+    const activated = await f.request('/v1/activate', { code: key.code, device_id: device, device_name: 'Log test' }, false, { 'X-License-Trigger': 'activate' });
+    const c = claims(activated.body);
+    await f.request('/v1/refresh', { device_id: device, activation_id: c.activation_id, activation_token: activated.body.activation_token }, false, { 'X-License-Trigger': 'periodic' });
+  } finally {
+    console.log = originalLog;
+  }
+  const output = lines.join('\n');
+  assert.match(output, /"path":"\/v1\/activate"/);
+  assert.match(output, /"path":"\/v1\/refresh".*"trigger":"periodic"/);
+  assert.doesNotMatch(output, /NN-|test-only-|activation_token|device_id|"code"/);
 });
 test('first activation starts term, binds one device and survives restart', async t => {
   const f = await fixture(t); const key = await f.create();

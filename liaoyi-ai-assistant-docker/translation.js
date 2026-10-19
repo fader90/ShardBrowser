@@ -1,5 +1,5 @@
 const languages = new Set(["auto", "zh-CN", "zh-TW", "en", "es", "pt", "fr", "de", "it", "ja", "ko", "ru", "ar", "hi", "id", "vi", "th", "tr"]);
-// No chat text is logged. Free Google remains the default; no paid fallback by default.
+// No chat text is logged. Use Cloud Translation v2 when a server API key exists; keep free Google as compatibility fallback.
 export async function translateText(body, config, runtime, generate, request = fetch, report = ()=>{}) {
   const text = String(body.text || "").trim(), source = body.source || "auto", target = body.target || "zh-CN";
   const bad = (message) => { throw Object.assign(new Error(message), { statusCode: 400 }); };
@@ -13,12 +13,25 @@ export async function translateText(body, config, runtime, generate, request = f
       if (provider === "google") {
         let result = "";
         const chars = Array.from(text);
+        const apiKey = runtime.secret("GOOGLE_TRANSLATE_API_KEY");
         for (let i = 0; i < chars.length; i += 1200) {
-          const q = new URLSearchParams({ client: "gtx", sl: source, tl: target, dt: "t", dj: "1", q: chars.slice(i,i+1200).join("") });
-          const response = await request(`https://translate.googleapis.com/translate_a/single?${q}`, { signal: AbortSignal.timeout(20000) });
+          const chunk = chars.slice(i,i+1200).join("");
+          let url, options;
+          if (apiKey) {
+            const q = new URLSearchParams({key:apiKey});
+            url = `https://translation.googleapis.com/language/translate/v2?${q}`;
+            options = {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({q:[chunk],target,...(source !== "auto" ? {source} : {}),format:"text"}),signal:AbortSignal.timeout(20000)};
+          } else {
+            const q = new URLSearchParams({ client: "gtx", sl: source, tl: target, dt: "t", dj: "1", q: chunk });
+            url = `https://translate.googleapis.com/translate_a/single?${q}`;
+            options = {signal:AbortSignal.timeout(20000)};
+          }
+          const response = await request(url, options);
           if (!response.ok) throw Object.assign(new Error("Google 翻译请求失败"),{upstreamStatus:response.status});
           const data = await response.json();
-          const value = data.sentences?.map(s=>s.trans || "").join("") || (Array.isArray(data[0]) ? data[0].map(s=>s[0] || "").join("") : "");
+          const value = apiKey
+            ? data.data?.translations?.map(item=>item.translatedText || "").join("")
+            : data.sentences?.map(s=>s.trans || "").join("") || (Array.isArray(data[0]) ? data[0].map(s=>s[0] || "").join("") : "");
           if (!value?.trim()) throw Object.assign(new Error("译文为空"),{translationReason:'empty_response'});
           result += value;
         }

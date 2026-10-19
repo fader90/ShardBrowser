@@ -186,7 +186,7 @@
     const tags = new Uint8Array(22);
     tags.set(new TextEncoder().encode("OpusTags"));
     new DataView(tags.buffer).setUint32(8, 6, true);
-    tags.set(new TextEncoder().encode("ShardX"), 12);
+    tags.set(new TextEncoder().encode("niuniu"), 12);
     const serial = crypto.getRandomValues(new Uint32Array(1))[0];
     const pages = [oggPage(header, 0, 2, 0, serial), oggPage(tags, 1, 0, 0, serial)];
     let decodedSamples = 0;

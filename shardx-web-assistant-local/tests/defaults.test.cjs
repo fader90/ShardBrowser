@@ -175,7 +175,7 @@ test('默认提示词与服务端模板一致；回复模板使用插件能解�
 });
 
 test('旧空 AI 配置加载后页面显示默认 Docker 地址与已填令牌，保存刷新后恢复',async()=>{
-  const dom=new JSDOM('<body><div id="main"><header><span data-testid="conversation-info-header-chat-title">SAMPLE</span></header><footer></footer></div><div id="pane-side" data-testid="chat-list"></div></body>',{url:'https://web.whatsapp.com/',runScripts:'outside-only',pretendToBeVisual:true});
+  const dom=new JSDOM('<body><div id="main"><header style="height:140px;position:relative"><span data-testid="conversation-info-header-chat-title">SAMPLE</span><button aria-label="Search">Search</button><button aria-label="Menu">More</button></header><footer></footer></div><div id="pane-side" data-testid="chat-list"></div></body>',{url:'https://web.whatsapp.com/',runScripts:'outside-only',pretendToBeVisual:true});
   const w=dom.window,values={aiConfig:{requestMode:'direct',remoteCacheUrl:'',remoteCacheToken:''}},version=JSON.parse(read('manifest.json')).version;
   const storage={get(keys,cb){const result=typeof keys==='string'?{[keys]:values[keys]}:Array.isArray(keys)?Object.fromEntries(keys.map(k=>[k,values[k]])):{...keys,...values};cb?.(result);return Promise.resolve(result);},set(change,cb){Object.assign(values,change);cb?.();return Promise.resolve();}};
   w.chrome={runtime:{id:'test-defaults',getURL:p=>p,sendMessage(message,callback){
@@ -184,7 +184,10 @@ test('旧空 AI 配置加载后页面显示默认 Docker 地址与已填令牌�
     callback?.(response);return Promise.resolve(response);
   }},storage:{local:storage,sync:storage,onChanged:{addListener(){},removeListener(){}}}};
   w.ResizeObserver=class {observe(){}disconnect(){}};
-  w.document.querySelector('[data-testid="conversation-info-header-chat-title"]').getBoundingClientRect=()=>({width:100,height:20});
+  w.document.querySelector('[data-testid="conversation-info-header-chat-title"]').getBoundingClientRect=()=>({x:20,y:120,left:20,top:120,right:120,bottom:140,width:100,height:20});
+  w.document.querySelector('#main header').getBoundingClientRect=()=>({x:0,y:100,left:0,top:100,right:900,bottom:240,width:900,height:140});
+  w.document.querySelector('[aria-label="Search"]').getBoundingClientRect=()=>({x:720,y:118,left:720,top:118,right:760,bottom:158,width:40,height:40});
+  w.document.querySelector('[aria-label="Menu"]').getBoundingClientRect=()=>({x:800,y:118,left:800,top:118,right:840,bottom:158,width:40,height:40});
   try{
     for(const name of ['floating-tools.js','chat-export.js','chat-export-floating.js','voice-manager.js','content.js'])w.eval(read(name));
     await new Promise(r=>setTimeout(r,0));await new Promise(r=>setTimeout(r,0));
@@ -196,6 +199,32 @@ test('旧空 AI 配置加载后页面显示默认 Docker 地址与已填令牌�
     shadow.querySelector('[data-tab="session"]').click();
     const autoBackup=shadow.querySelector('[data-backup-field="autoBackup"]');
     assert.equal(autoBackup.checked,true);assert.equal(autoBackup.disabled,true);
+    shadow.querySelector('[data-tab="translation"]').click();
+    const showTime=shadow.querySelector('[data-translation-config="floatingShowTime"]');
+    const timeZone=shadow.querySelector('[data-translation-config="floatingTimeZone"]');
+    const fontSize=shadow.querySelector('[data-translation-config="floatingFontSize"]');
+    const floatingPosition=shadow.querySelector('[data-translation-config="floatingPosition"]');
+    assert.ok(showTime);assert.equal(showTime.checked,true);assert.equal(timeZone.value,'America/Mexico_City');assert.equal(fontSize.value,'20');assert.equal(floatingPosition.value,'chat-header');
+    await new Promise(r=>setTimeout(r,300));
+    const clock=w.document.querySelector('#shardx-translation-floating-clock');
+    assert.ok(clock);assert.equal(clock.parentElement,w.document.body);
+    fontSize.value='22';fontSize.dispatchEvent(new w.Event('change',{bubbles:true}));
+    assert.equal(clock.style.getPropertyValue('--shardx-floating-time-font-size'),'22px');
+    const header=w.document.querySelector('#main header'),search=w.document.querySelector('[aria-label="Search"]');
+    assert.ok(Number.parseFloat(clock.style.top)>=header.getBoundingClientRect().top);
+    assert.ok(Number.parseFloat(clock.style.top)<header.getBoundingClientRect().bottom);
+    assert.ok(Number.parseFloat(clock.style.left)<search.getBoundingClientRect().left);
+    const bubble=w.document.createElement('div');bubble.className='shardx-translation';bubble.innerHTML='<div class="shardx-translation-header"><span class="message-language">译：</span></div><div class="shardx-translation-body">SAMPLE</div>';w.document.querySelector('#main').append(bubble);
+    timeZone.value='America/Cancun';timeZone.dispatchEvent(new w.Event('change',{bubbles:true}));
+    assert.match(clock.textContent,/^坎昆时间 \d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    assert.equal(bubble.querySelector('.shardx-floating-time'),null);
+    timeZone.value='Asia/Shanghai';timeZone.dispatchEvent(new w.Event('change',{bubbles:true}));
+    showTime.checked=false;showTime.dispatchEvent(new w.Event('change',{bubbles:true}));
+    assert.equal(JSON.parse(w.localStorage.getItem('shardx.webAssistant.translationConfig')).floatingShowTime,false);
+    assert.equal(JSON.parse(w.localStorage.getItem('shardx.webAssistant.translationConfig')).floatingTimeZone,'Asia/Shanghai');
+    assert.equal(JSON.parse(w.localStorage.getItem('shardx.webAssistant.translationConfig')).floatingFontSize,22);
+    assert.equal(JSON.parse(w.localStorage.getItem('shardx.webAssistant.translationConfig')).floatingPosition,'chat-header');
+    assert.equal(clock.hidden,true);
     shadow.querySelector('[data-tab="ai"]').click();
     assert.equal(shadow.querySelector('[data-ai-field="requestMode"]').value,'docker');
     assert.equal(shadow.querySelector('[data-ai-field="remoteCacheUrl"]').value,'https://browser.88honpay.com');

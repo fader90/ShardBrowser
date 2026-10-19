@@ -16,8 +16,8 @@
 ## 业务区
 
 - `customer`：客户资料界面显示开关。`deletedTagIds` 用于永久隐藏已删除标签。
-- `translation`：普通翻译收发方向、自动翻译、缓存开关和 TTL。
-- `translationService`：普通翻译提供商与明确的付费兜底顺序。默认 `google`，不自动调用付费接口。
+- `translation`：普通翻译收发方向、自动翻译、缓存开关和 TTL；悬浮时间默认使用 `America/Mexico_City`（墨西哥城时间），显示在 WhatsApp 当前聊天顶部右侧操作区，默认字号20px（可设10–32px）。拖动偏移保存在浏览器本地，不随 Docker 热配置同步。
+- `translationService`：普通翻译提供商与兜底顺序。默认 `google`，失败时按 `zhipu`、`groq`、`gemini` 顺序尝试。
 - `ai`：文本/语音模型、TTS、温度、上下文、五类任务提示词、输入框选择器和 AI 缓存。
 - `session`：聊天导出悬浮工具、导出方向、撤回消息和导出字段。
 - `backup`：Docker 聊天备份总开关、自动备份间隔、批量大小，以及正文、发送人、时间、引用、状态、原文、译文、AI 结果、附件链接的选择。
@@ -30,7 +30,7 @@
 
 以下字段只保存在 Docker 服务器，不返回浏览器，并支持下一请求热更新。8787“配置文件”页底部可以只写方式保存新值或删除服务器覆盖；页面只显示是否已配置，不回显原值：
 
-`GEMINI_API_KEY`、`OPENAI_API_KEY`、`GROQ_API_KEY`、`ZHIPU_API_KEY`、`GOOGLE_CLOUD_TTS_API_KEY`、`GEMINI_API_BASE_URL`、`OPENAI_CHAT_URL`、`OPENAI_RESPONSES_URL`、`OPENAI_TRANSCRIPTIONS_URL`、`OPENAI_MODELS_URL`、`GOOGLE_CLOUD_TTS_BASE_URL`、`GROQ_API_BASE_URL`、`ZHIPU_API_BASE_URL`、`SOCKS5_PROXY`。
+`GEMINI_API_KEY`、`OPENAI_API_KEY`、`GROQ_API_KEY`、`ZHIPU_API_KEY`、`GOOGLE_TRANSLATE_API_KEY`、`GOOGLE_CLOUD_TTS_API_KEY`、`GEMINI_API_BASE_URL`、`OPENAI_CHAT_URL`、`OPENAI_RESPONSES_URL`、`OPENAI_TRANSCRIPTIONS_URL`、`OPENAI_MODELS_URL`、`GOOGLE_CLOUD_TTS_BASE_URL`、`GROQ_API_BASE_URL`、`ZHIPU_API_BASE_URL`、`SOCKS5_PROXY`。`GOOGLE_TRANSLATE_API_KEY` 用于普通翻译官方 Cloud Translation v2，`GOOGLE_CLOUD_TTS_API_KEY` 仅用于语音合成。
 
 字段缺省时继承启动环境/默认地址；空字符串明确清空。请按实际需要添加少量字段，不要批量加入空字符串占位。地址必须是 `http://` 或 `https://`，不能带用户名、密码；`*_BASE_URL` 基础地址不带查询串或片段，完整请求URL允许服务要求的查询参数（例如`api-version`）。Groq/智谱填写基础地址，服务自动拼接 `/chat/completions`；OpenAI除单独说明外填写完整请求URL。
 

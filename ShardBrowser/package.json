@@ -10,6 +10,7 @@
     "prebuild": "npm run sync:extension && npm run build:ui-kit",
     "build": "tsc && vite build",
     "package:win:test": "bash scripts/windows-test-exe.sh",
+    "package:win": "bash scripts/windows-test-exe.sh",
     "preview": "vite preview",
     "tauri": "tauri",
     "check:i18n": "node scripts/check-i18n.mjs"

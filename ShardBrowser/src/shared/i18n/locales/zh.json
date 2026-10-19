@@ -1514,6 +1514,7 @@
   "license.restricted": "新浏览器受限，已有资料可用",
   "license.manage": "管理授权",
   "license.checkError": "授权检查失败",
+  "license.checkFailedStillValid": "联网校验失败，但本地授权仍有效：{error}",
   "license.state.active": "授权有效",
   "license.state.unactivated": "未激活",
   "license.state.expired": "授权已到期",
@@ -1521,5 +1522,6 @@
   "license.state.invalid": "授权无效",
   "license.state.clock_error": "授权不可用",
   "license.state.offline_expired": "授权不可用",
-  "firstRunGate.manageData": "继续管理资料与授权"
+  "firstRunGate.manageData": "继续管理资料与授权",
+  "launcherWarning.udpProbeUnavailable": "暂时无法验证代理的 UDP 支持，浏览器仍会尝试启用 UDP。若后续连接异常，请检查 VPN 或防火墙设置。"
 }

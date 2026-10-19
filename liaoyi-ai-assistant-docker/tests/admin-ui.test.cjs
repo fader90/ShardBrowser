@@ -13,7 +13,7 @@ const tick=()=>new Promise(r=>setTimeout(r,0));
 async function wait(fn){for(let i=0;i<100;i++){if(fn())return;await tick();}throw Error('界面未完成预期操作');}
 function boot(override) {
   const dom=new JSDOM(html,{url:'https://archive.example.test/admin/',runScripts:'outside-only'}),w=dom.window,calls=[],downloads=[],filenames=[];
-  w.AbortSignal={timeout:()=>undefined};
+  w.AbortSignal={timeout:()=>undefined,any:signals=>signals[0]};
   let tickAutomatic;const interval=w.setInterval.bind(w);w.setInterval=(callback,ms)=>{if(ms===5000)tickAutomatic=callback;return interval(callback,ms);};
   w.Blob=class{constructor(parts){this.parts=parts;}};
   w.URL.createObjectURL=blob=>{downloads.push(blob.parts.join(''));return 'blob:sample';};w.URL.revokeObjectURL=()=>{};
@@ -208,9 +208,12 @@ test('系统配置支持显式表单开关输入和配置文件双模式，均�
     const cards=f.w.document.querySelectorAll('#runtime-config-form > .config-card');assert.ok(cards.length>=6);assert.equal(cards[0].querySelector('.config-card-body').hidden,false);assert.equal(cards[1].querySelector('.config-card-body').hidden,true);
     cards[1].querySelector('.config-card-toggle').click();assert.equal(cards[1].querySelector('.config-card-body').hidden,false);
     const auto=f.$('runtime-config-form').querySelector('[data-config-field="backup.autoBackup"]');assert.equal(auto.checked,true);
+    const timeZone=f.$('runtime-config-form').querySelector('[data-config-field="translation.floatingTimeZone"]');assert.equal(timeZone.tagName,'SELECT');assert.equal(timeZone.value,'America/Mexico_City');assert.equal(timeZone.options[0].textContent,'墨西哥城（中部时间）');assert.ok(timeZone.querySelector('option[value="Asia/Shanghai"]'));
+    const floatingPosition=f.$('runtime-config-form').querySelector('[data-config-field="translation.floatingPosition"]');assert.equal(floatingPosition.value,'chat-header');assert.match(floatingPosition.options[0].textContent,/聊天顶部右侧操作区/);
+    const floatingFontSize=f.$('runtime-config-form').querySelector('[data-config-field="translation.floatingFontSize"]');assert.equal(floatingFontSize.value,'20');floatingFontSize.value='22';floatingFontSize.dispatchEvent(new f.w.Event('change',{bubbles:true}));
     const temperature=f.$('runtime-config-form').querySelector('[data-config-field="ai.temperature"]');temperature.value='0.4';temperature.dispatchEvent(new f.w.Event('input',{bubbles:true}));
     f.$('runtime-config-form-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('显式配置会在下一次'));
-    let request=f.calls.filter(call=>call.route==='runtime-config').at(-1);assert.equal(request.body.config.ai.temperature,0.4);assert.equal(request.body.config.backup.enabled,true);
+    let request=f.calls.filter(call=>call.route==='runtime-config').at(-1);assert.equal(request.body.config.ai.temperature,0.4);assert.equal(request.body.config.backup.enabled,true);assert.equal(request.body.config.translation.floatingFontSize,22);
     f.$('config-file-mode').click();assert.equal(f.$('config-explicit-view').hidden,true);assert.equal(f.$('config-file-view').hidden,false);
     f.$('runtime-config-json').value=JSON.stringify({ai:{temperature:0.6}});f.$('runtime-config-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('已保存。模型'));
     request=f.calls.filter(call=>call.route==='runtime-config').at(-1);assert.equal(request.body.config.ai.temperature,0.6);

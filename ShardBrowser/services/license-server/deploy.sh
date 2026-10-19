@@ -2,6 +2,7 @@
 set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+default_project_name=${project_dir##*/}
 state_dir=${NIUNIU_LICENSE_STATE_DIR:-/var/lib/niuniu-license-owner}
 mkdir -p "$state_dir"
 state_dir=$(CDPATH= cd -- "$state_dir" && pwd)
@@ -30,33 +31,38 @@ if [ ! -f "$env_path" ]; then
 ADMIN_TOKEN=$admin_token
 LICENSE_PRIVATE_KEY_FILE=$key_path
 PUBLISH_ADDRESS=127.0.0.1
+COMPOSE_PROJECT_NAME=$default_project_name
 EOF
 fi
 
-# Normalize a migrated env file without changing its admin token or bind address.
+# Keep a configured admin token; replace missing/example values automatically.
+admin_token=$(awk -F= '$1 == "ADMIN_TOKEN" { print substr($0, index($0, "=") + 1); exit }' "$env_path")
+case "$admin_token" in
+  replace-with-*|YOUR_*|your-*) admin_token='' ;;
+esac
+if [ "${#admin_token}" -lt 32 ]; then
+  umask 077
+  admin_token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+fi
+
+# Normalize migrated paths and persist the generated token without changing other settings.
 tmp_env=$(mktemp "$state_dir/.server.env.XXXXXX")
-awk -v key="$key_path" '
-  BEGIN { key_seen = 0 }
+awk -v key="$key_path" -v project="$default_project_name" -v token="$admin_token" '
+  BEGIN { key_seen = 0; project_seen = 0; token_seen = 0 }
+  /^ADMIN_TOKEN=/ { print "ADMIN_TOKEN=" token; token_seen = 1; next }
   /^LICENSE_PRIVATE_KEY_FILE=/ { print "LICENSE_PRIVATE_KEY_FILE=" key; key_seen = 1; next }
+  /^COMPOSE_PROJECT_NAME=/ { if ($0 == "COMPOSE_PROJECT_NAME=") print "COMPOSE_PROJECT_NAME=" project; else print; project_seen = 1; next }
   { print }
   END {
+    if (!token_seen) print "ADMIN_TOKEN=" token
     if (!key_seen) print "LICENSE_PRIVATE_KEY_FILE=" key
+    if (!project_seen) print "COMPOSE_PROJECT_NAME=" project
   }
 ' "$env_path" > "$tmp_env"
 chmod 600 "$tmp_env"
 mv "$tmp_env" "$env_path"
 
-admin_token=$(awk -F= '$1 == "ADMIN_TOKEN" { print substr($0, index($0, "=") + 1); exit }' "$env_path")
-case "$admin_token" in
-  replace-with-*|YOUR_*|your-*)
-    printf '%s\n' "请先将 ADMIN_TOKEN 换成随机值：$env_path" >&2
-    exit 1
-    ;;
-esac
-if [ "${#admin_token}" -lt 32 ]; then
-  printf '%s\n' "ADMIN_TOKEN 必须至少 32 个字符：$env_path" >&2
-  exit 1
-fi
+compose_project=$(awk -F= '$1 == "COMPOSE_PROJECT_NAME" { print substr($0, index($0, "=") + 1); exit }' "$env_path")
 
 chmod 400 "$key_path"
 if [ "$(id -u)" -eq 0 ]; then
@@ -64,7 +70,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 compose() {
-  docker compose --project-directory "$project_dir" --env-file "$env_path" -f "$project_dir/compose.yml" "$@"
+  docker compose --project-directory "$project_dir" --env-file "$env_path" -p "$compose_project" -f "$project_dir/compose.yml" "$@"
 }
 
 action=${1:-up}

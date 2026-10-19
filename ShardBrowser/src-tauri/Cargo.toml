@@ -50,6 +50,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["process", "rt-multi-thread", "macros", "fs", "net", "io-util", "time", "sync"] }
 anyhow = "1"
+aes-gcm = "0.10"
 dirs = "5"
 include_dir = "0.7"
 # The host's IANA zone name on every OS. Windows keeps its own names, so
@@ -96,7 +97,6 @@ libc = "0.2"
 # Windows cookie crypto: AES-256-GCM + DPAPI key from Local State.
 [target.'cfg(windows)'.dependencies]
 junction = "2.1"
-aes-gcm = "0.10"
 getrandom = "0.2"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",            # HLOCAL + LocalFree live here in 0.59

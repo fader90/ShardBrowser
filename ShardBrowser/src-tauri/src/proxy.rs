@@ -532,20 +532,23 @@ fn provider_chain(chosen: &str) -> Vec<String> {
     out
 }
 
+pub fn configured_geo_provider() -> String {
+    crate::licensing::network_config().geo_provider
+}
+
 /// Probe geo through `entry` if Some, else direct. Tries the chosen provider,
 /// then the others; the error carries what each one said.
 pub async fn geo_check_via(
     entry: Option<&ProxyEntry>,
     provider_override: Option<String>,
 ) -> Result<GeoInfo> {
-    let chosen = provider_override
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            settings::load()
-                .ok()
-                .and_then(|s| s.geo_checker)
-                .unwrap_or_else(|| "ip-api.com".into())
-        });
+    let chosen = provider_override.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        let local = settings::load().ok().and_then(|s| s.geo_checker);
+        match local.as_deref() {
+            Some("ipwho.is") | None => configured_geo_provider(),
+            Some(custom) => custom.to_string(),
+        }
+    });
 
     let mut failures = Vec::new();
     for provider in provider_chain(&chosen) {
@@ -566,7 +569,27 @@ pub async fn geo_check_via(
     anyhow::bail!("every geo source failed — {}", failures.join("; "))
 }
 
+pub async fn geo_check_through_local_proxy(proxy_url: &str, provider_override: Option<String>) -> Result<GeoInfo> {
+    let chosen = provider_override.filter(|value| !value.is_empty()).unwrap_or_else(configured_geo_provider);
+    let mut failures = Vec::new();
+    for provider in provider_chain(&chosen) {
+        match geo_check_one_with_http_proxy(&provider, Some(proxy_url)).await {
+            Ok(info) => return Ok(info),
+            Err(error) => failures.push(format!("{provider}: {error}")),
+        }
+    }
+    anyhow::bail!("every geo source failed — {}", failures.join("; "))
+}
+
 async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<GeoInfo> {
+    geo_check_one_with_proxy(entry, provider, None).await
+}
+
+async fn geo_check_one_with_http_proxy(provider: &str, http_proxy: Option<&str>) -> Result<GeoInfo> {
+    geo_check_one_with_proxy(None, provider, http_proxy).await
+}
+
+async fn geo_check_one_with_proxy(entry: Option<&ProxyEntry>, provider: &str, http_proxy: Option<&str>) -> Result<GeoInfo> {
     let url = match provider {
         "ip-api.com" => "http://ip-api.com/json/?fields=status,message,query,country,countryCode,regionName,city,isp,timezone,lat,lon",
         "ipapi.co" => "https://ipapi.co/json/",
@@ -592,6 +615,8 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
         };
         let proxy = reqwest::Proxy::all(&proxy_url).context("bad proxy URL")?;
         builder = builder.proxy(proxy);
+    } else if let Some(proxy_url) = http_proxy {
+        builder = builder.proxy(reqwest::Proxy::http(proxy_url).context("invalid local proxy URL")?);
     } else {
         // Direct check: bypass any system proxy.
         builder = builder.no_proxy();

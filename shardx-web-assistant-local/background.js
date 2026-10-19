@@ -1,7 +1,7 @@
 "use strict";
 if (typeof importScripts === "function") importScripts("sync-client.js", "sync-background.js", "edge-tts-vendor.js", "edge-tts.js");
 
-const BACKGROUND_VERSION = "1.7.19";
+const BACKGROUND_VERSION = "1.7.24";
 const TRANSLATION_CACHE_KEY = "shardx.webAssistant.translationCache.v2";
 const TRANSLATION_SERVICE_CONFIG_KEY = "shardx.webAssistant.translationServiceConfig.v1";
 const TRANSLATION_SERVICE_CONFIG_VERSION = 2;
@@ -19,14 +19,14 @@ let cacheWriteQueue = Promise.resolve();
 const DEFAULT_GOOGLE_TRANSLATION_SERVICE = "google-free";
 const TRANSLATION_PROVIDERS = ["google", "gemini", "groq", "zhipu"];
 const DEFAULT_GEMINI_TRANSLATION_MODEL = "gemini-3.1-flash-lite";
-const DEFAULT_GROQ_TRANSLATION_MODEL = "llama-3.3-70b-versatile";
+const DEFAULT_GROQ_TRANSLATION_MODEL = "openai/gpt-oss-20b";
 const DEFAULT_TRANSLATION_SERVICE_CONFIG = {
   configVersion: TRANSLATION_SERVICE_CONFIG_VERSION,
   requestMode: "local",
   dockerUrl: "",
   dockerToken: "",
   provider: "google",
-  fallbackOrder: ["gemini", "groq", "zhipu"],
+  fallbackOrder: ["zhipu", "groq", "gemini"],
   googleApiKey: "",
   geminiApiKey: "",
   geminiModel: DEFAULT_GEMINI_TRANSLATION_MODEL,

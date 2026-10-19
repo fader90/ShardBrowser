@@ -4,6 +4,7 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
+use tokio::sync::oneshot;
 use tokio::process::Child;
 
 pub struct Tracker {
@@ -15,6 +16,7 @@ struct ChildEntry {
     killer: tokio::sync::mpsc::Sender<()>,
     /// Set once DevToolsActivePort is read; None for UI launches.
     cdp: Option<CdpInfo>,
+    proxy_shutdown: Option<oneshot::Sender<()>>,
     /// Process start; serialised as elapsed ms in RunningProfile.
     started_at: Instant,
 }
@@ -41,6 +43,7 @@ impl Tracker {
         profile_id: String,
         mut child: Child,
         temporary: bool,
+        proxy_shutdown: Option<oneshot::Sender<()>>,
     ) -> u32 {
         let pid = child.id().unwrap_or(0);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
@@ -53,6 +56,7 @@ impl Tracker {
                     pid,
                     killer: tx,
                     cdp: None,
+                    proxy_shutdown,
                     started_at: Instant::now(),
                 },
             );
@@ -64,6 +68,7 @@ impl Tracker {
                     prev.pid
                 );
                 let _ = prev.killer.try_send(());
+                if let Some(shutdown) = prev.proxy_shutdown { let _ = shutdown.send(()); }
             }
         }
 
@@ -106,7 +111,9 @@ impl Tracker {
                 }
             }
             if let Ok(mut g) = Self::shared().inner.lock() {
-                g.remove(&profile_id);
+                if let Some(entry) = g.remove(&profile_id) {
+                    if let Some(shutdown) = entry.proxy_shutdown { let _ = shutdown.send(()); }
+                }
             }
             // Bump the persisted total runtime; non-temporary only (temp
             // profiles get deleted next line so their counter is moot).

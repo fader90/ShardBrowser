@@ -5,7 +5,7 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.7.19";
+  const ASSISTANT_VERSION = "1.7.24";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
@@ -15,6 +15,7 @@
     translationServiceConfig: "shardx.webAssistant.translationServiceConfig",
     outgoingOriginals: "shardx.webAssistant.outgoingOriginals",
     translationCache: "shardx.webAssistant.translationCache.v2",
+    translationFloatingPosition: "shardx.webAssistant.translationFloatingClockPosition.v2",
     voiceResults: "shardx.webAssistant.voiceResults.v1",
     aiResults: "shardx.webAssistant.aiResults.v1",
     aiConfig: "shardx.webAssistant.aiConfig",
@@ -429,6 +430,10 @@
       outgoingTarget: validLanguage(source.outgoingTarget, "es", false),
       cacheEnabled: true,
       cacheTtlDays: Math.max(1, Math.min(365, Number(source.cacheTtlDays) || 15)),
+      floatingShowTime: source.floatingShowTime !== false,
+      floatingTimeZone: String(source.floatingTimeZone || "America/Mexico_City").trim().slice(0, 120) || "America/Mexico_City",
+      floatingFontSize: Math.max(10, Math.min(32, Math.round(Number(source.floatingFontSize) || 20))),
+      floatingPosition: "chat-header",
       conversations,
     };
   }
@@ -450,6 +455,179 @@
   function languageLabel(code) {
     return LANGUAGES.find(([value]) => value === code)?.[1] || code;
   }
+
+  const translationFloatingTimeZones = [
+    ["America/Mexico_City", "墨西哥城（中部时间）"],
+    ["America/Cancun", "坎昆（东南部时间）"],
+    ["America/Merida", "梅里达（东南部时间）"],
+    ["America/Matamoros", "马塔莫罗斯（东北部时间）"],
+    ["America/Chihuahua", "奇瓦瓦（山地时间）"],
+    ["America/Mazatlan", "马萨特兰（太平洋山地时间）"],
+    ["America/Hermosillo", "埃莫西约（索诺拉时间）"],
+    ["America/Tijuana", "蒂华纳（西北部时间）"],
+    ["America/Ojinaga", "奥希纳加（边境山地时间）"],
+    ["America/Los_Angeles", "洛杉矶（太平洋时间）"],
+    ["America/Denver", "丹佛（山地时间）"],
+    ["America/Chicago", "芝加哥（中部时间）"],
+    ["America/New_York", "纽约（东部时间）"],
+    ["America/Sao_Paulo", "圣保罗（巴西时间）"],
+    ["Europe/London", "伦敦时间"],
+    ["Europe/Madrid", "马德里时间"],
+    ["Asia/Shanghai", "中国标准时间（北京/上海）"],
+    ["Asia/Tokyo", "东京时间"],
+    ["UTC", "协调世界时（UTC）"],
+  ];
+
+  function translationFloatingTimeText() {
+    const timeZone = translationConfig.floatingTimeZone || "America/Mexico_City";
+    const regionNames = {
+      "America/Mexico_City": "墨西哥城",
+      "America/Cancun": "坎昆",
+      "America/Merida": "梅里达",
+      "America/Matamoros": "马塔莫罗斯",
+      "America/Chihuahua": "奇瓦瓦",
+      "America/Mazatlan": "马萨特兰",
+      "America/Hermosillo": "埃莫西约",
+      "America/Tijuana": "蒂华纳",
+      "America/Ojinaga": "奥希纳加",
+      "America/Los_Angeles": "洛杉矶",
+      "America/Denver": "丹佛",
+      "America/Chicago": "芝加哥",
+      "America/New_York": "纽约",
+      "America/Sao_Paulo": "圣保罗",
+      "Europe/London": "伦敦",
+      "Europe/Madrid": "马德里",
+      "Asia/Shanghai": "中国标准",
+      "Asia/Tokyo": "东京",
+      UTC: "协调世界",
+    };
+    const format = zone => {
+      const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+        timeZone: zone, month: "2-digit", day: "2-digit", hour: "2-digit",
+        minute: "2-digit", second: "2-digit", hourCycle: "h23",
+      }).formatToParts(new Date()).map(part => [part.type, part.value]));
+      return `${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+    };
+    try {
+      const region = timeZone === "America/Mexico_City" ? "墨西哥时间" : `${regionNames[timeZone] || timeZone.split("/").pop().replace(/_/g, " ")}时间`;
+      return `${region} ${format(timeZone)}`;
+    } catch (_) {
+      return `墨西哥时间 ${format("America/Mexico_City")}`;
+    }
+  }
+
+  let translationFloatingClock = null;
+  let translationFloatingClockDrag = null;
+
+  function translationFloatingHeader() {
+    const title = conversationHeaderTitleElement();
+    if (!title) return null;
+    return title.closest("header, [data-testid=conversation-panel-header], [data-testid=conversation-header]")
+      || document.querySelector("#main header");
+  }
+
+  function translationFloatingBasePosition(clock, header) {
+    const headerRect = header.getBoundingClientRect();
+    const clockRect = clock.getBoundingClientRect();
+    const title = conversationHeaderTitleElement();
+    const titleRect = title?.getBoundingClientRect();
+    const controls = [...header.querySelectorAll('button, [role="button"]')]
+      .filter(element => { const rect = element.getBoundingClientRect(); return rect.width > 0 && rect.height > 0; });
+    const search = controls.find(element => /search|buscar|搜索/i.test(`${element.getAttribute("aria-label") || ""} ${element.title || ""}`));
+    const menu = controls.find(element => /menu|more|más|更多|选项/i.test(`${element.getAttribute("aria-label") || ""} ${element.title || ""}`));
+    const lastControls = controls.slice(-2);
+    const controlLeft = search?.getBoundingClientRect().left
+      ?? menu?.getBoundingClientRect().left
+      ?? lastControls[0]?.getBoundingClientRect().left
+      ?? headerRect.right - 90;
+    const right = Math.min(headerRect.right - 8, controlLeft - 10);
+    const minLeft = Math.max(headerRect.left + 8, (titleRect?.right || headerRect.left) + 12);
+    const maxLeft = Math.min(headerRect.right - clockRect.width - 8, right - clockRect.width);
+    const left = maxLeft >= minLeft ? maxLeft : Math.max(headerRect.left + 8, Math.min(maxLeft, headerRect.right - clockRect.width - 8));
+    const top = headerRect.height > clockRect.height + 36
+      ? headerRect.bottom - clockRect.height - 8
+      : headerRect.top + Math.max(4, (headerRect.height - clockRect.height) / 2);
+    return { left, top };
+  }
+
+  function renderTranslationFloatingClock() {
+    if (!translationFloatingClock) {
+      const clock = document.createElement("div");
+      clock.id = "shardx-translation-floating-clock";
+      clock.className = "shardx-floating-time";
+      clock.setAttribute("role", "timer");
+      clock.setAttribute("aria-live", "off");
+      clock.tabIndex = 0;
+      clock.title = "拖动可移动；位置会保存在此浏览器";
+      document.body.append(clock);
+      translationFloatingClock = clock;
+      clock.addEventListener("pointerdown", event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        const rect = clock.getBoundingClientRect();
+        const header = translationFloatingHeader();
+        if (!header) return;
+        const base = translationFloatingBasePosition(clock, header);
+        translationFloatingClockDrag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, left: rect.left, top: rect.top, base };
+        clock.setPointerCapture?.(event.pointerId);
+        clock.dataset.dragging = "true";
+        event.preventDefault();
+      });
+      clock.addEventListener("pointermove", event => {
+        const drag = translationFloatingClockDrag;
+        if (!drag || drag.pointerId !== event.pointerId) return;
+        clock.style.left = `${Math.round(drag.left + event.clientX - drag.startX)}px`;
+        clock.style.top = `${Math.round(drag.top + event.clientY - drag.startY)}px`;
+      });
+      const finishDrag = event => {
+        const drag = translationFloatingClockDrag;
+        if (!drag || (event && drag.pointerId !== event.pointerId)) return;
+        const left = event ? drag.left + event.clientX - drag.startX : Number.parseFloat(clock.style.left);
+        const top = event ? drag.top + event.clientY - drag.startY : Number.parseFloat(clock.style.top);
+        writeJson(STORAGE.translationFloatingPosition, { x: Math.round(left - drag.base.left), y: Math.round(top - drag.base.top) });
+        translationFloatingClockDrag = null;
+        delete clock.dataset.dragging;
+        if (event) clock.releasePointerCapture?.(event.pointerId);
+        renderTranslationFloatingClock();
+      };
+      clock.addEventListener("pointerup", finishDrag);
+      clock.addEventListener("pointercancel", () => finishDrag());
+      clock.addEventListener("lostpointercapture", () => { if (translationFloatingClockDrag) finishDrag(); });
+      clock.addEventListener("keydown", event => {
+        if (!event.shiftKey || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+        event.preventDefault();
+        const header = translationFloatingHeader();
+        if (!header) return;
+        const base = translationFloatingBasePosition(clock, header);
+        const rect = clock.getBoundingClientRect();
+        const step = 12;
+        const x = (Number(readJson(STORAGE.translationFloatingPosition, {}).x) || 0) + (event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0);
+        const y = (Number(readJson(STORAGE.translationFloatingPosition, {}).y) || 0) + (event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0);
+        writeJson(STORAGE.translationFloatingPosition, { x, y });
+        clock.style.left = `${base.left + x}px`;
+        clock.style.top = `${base.top + y}px`;
+      });
+    }
+    const clock = translationFloatingClock;
+    clock.textContent = translationFloatingTimeText();
+    clock.style.setProperty("--shardx-floating-time-font-size", `${translationConfig.floatingFontSize}px`);
+    clock.hidden = translationConfig.floatingShowTime === false;
+    if (clock.hidden || translationFloatingClockDrag) return;
+    const header = translationFloatingHeader();
+    if (!header) { clock.hidden = true; return; }
+    const base = translationFloatingBasePosition(clock, header);
+    const offset = readJson(STORAGE.translationFloatingPosition, {});
+    const left = Math.max(8, Math.min(base.left + (Number(offset.x) || 0), innerWidth - clock.offsetWidth - 8));
+    const top = Math.max(8, Math.min(base.top + (Number(offset.y) || 0), innerHeight - clock.offsetHeight - 8));
+    clock.style.left = `${left}px`;
+    clock.style.top = `${top}px`;
+  }
+
+  function refreshTranslationFloatingDisplays() {
+    renderTranslationFloatingClock();
+  }
+
+  window.addEventListener("resize", renderTranslationFloatingClock);
+  setInterval(renderTranslationFloatingClock, 1_000);
 
   function directionLabel(source, target) {
     return `${languageShortLabel(source)}→${languageShortLabel(target)}`;
@@ -480,10 +658,10 @@
     requestMode: "local",
     dockerUrl: "",
     provider: "google",
-    fallbackOrder: ["gemini", "groq", "zhipu"],
+    fallbackOrder: ["zhipu", "groq", "gemini"],
     googleService: "google-free",
     geminiModel: "gemini-3.1-flash-lite",
-    groqModel: "llama-3.3-70b-versatile",
+    groqModel: "openai/gpt-oss-20b",
     zhipuModel: "GLM-4-Flash",
     hasGoogleApiKey: false, hasGeminiApiKey: false, hasGroqApiKey: false, hasZhipuApiKey: false, hasDockerToken: false,
   };
@@ -608,6 +786,9 @@
       user-select: text !important; -webkit-user-select: text !important; cursor: text !important;
     }
     .shardx-translation-header { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px !important; margin-bottom: 4px !important; }
+    .shardx-floating-time { position: fixed !important; z-index: 1500 !important; display: block !important; max-width: calc(100vw - 24px) !important; padding: 4px 7px !important; margin: 0 !important; border: 1px solid rgba(20,35,28,.18) !important; border-radius: 4px !important; background: rgba(255,255,255,.96) !important; box-shadow: 0 1px 4px rgba(0,0,0,.14) !important; color: #111 !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; font-size: var(--shardx-floating-time-font-size, 16px) !important; font-weight: 700 !important; line-height: 1.3 !important; white-space: nowrap !important; cursor: grab !important; touch-action: none !important; user-select: none !important; -webkit-user-select: none !important; }
+    .shardx-floating-time[hidden] { display: none !important; }
+    .shardx-floating-time[data-dragging="true"] { cursor: grabbing !important; }
     .shardx-translation-body[hidden] { display: none !important; }
     .shardx-incoming-translation {
       background: #edf4ff !important; color: #264a78 !important; border-inline-start-color: #4f7ecb !important;
@@ -1403,7 +1584,7 @@
       remoteTranslationConfig = normalizeTranslationConfig({...normalizeTranslationConfig(null),...settings.translation});
       remoteTranslationServiceConfig = {...remoteTranslationServiceConfig,...settings.translationService};
       const configured = effective.configured || {};
-      remoteTranslationServiceConfig = {...remoteTranslationServiceConfig,hasGeminiApiKey:Boolean(configured.gemini),hasGroqApiKey:Boolean(configured.groq),hasZhipuApiKey:Boolean(configured.zhipu),hasGoogleApiKey:false};
+      remoteTranslationServiceConfig = {...remoteTranslationServiceConfig,hasGeminiApiKey:Boolean(configured.gemini),hasGroqApiKey:Boolean(configured.groq),hasZhipuApiKey:Boolean(configured.zhipu),hasGoogleApiKey:Boolean(configured.googleTranslate)};
       const localAiConnection = {
         requestMode: aiConfig.requestMode,
         baseUrl: aiConfig.baseUrl,
@@ -1922,6 +2103,7 @@
   function saveTranslationConfigField(field, value) {
     translationConfig = normalizeTranslationConfig({ ...translationConfig, [field]: value });
     writeJson(STORAGE.translationConfig, translationConfig);
+    if (field.startsWith("floating")) refreshTranslationFloatingDisplays();
   }
 
   function selectedTagIds() {
@@ -2399,6 +2581,9 @@
     const outgoingEnabled = translationEnabled("translateOnSend");
     const incomingScope = translationScope("autoIncoming");
     const outgoingScope = translationScope("translateOnSend");
+    const timeZones = translationFloatingTimeZones.some(([zone]) => zone === translationConfig.floatingTimeZone)
+      ? translationFloatingTimeZones
+      : [[translationConfig.floatingTimeZone, `当前自定义时区（${translationConfig.floatingTimeZone}）`], ...translationFloatingTimeZones];
     return `
       <div class="stack">
         <div class="direction">
@@ -2524,6 +2709,26 @@
           <label class="label">${copy.cacheTtlDays}<input data-translation-config="cacheTtlDays" type="number" min="1" max="365" value="${translationConfig.cacheTtlDays}" aria-label="${copy.cacheTtlDays}" /></label>
           <p class="hint">${copy.incomingAutoHint}</p>
           <p class="hint">${copy.cacheHint}</p>
+        </div></details>
+        ${settingsSectionStart("translation-floating-time","翻译悬浮时间","墨西哥城默认")}
+          <label class="setting-row">
+            <span>悬浮显示地区时间</span>
+            <input type="checkbox" data-translation-config="floatingShowTime" ${translationConfig.floatingShowTime ? "checked" : ""} aria-label="悬浮显示地区时间" />
+          </label>
+          <label class="label">时间地区
+            <select data-translation-config="floatingTimeZone" aria-label="时间地区">
+              ${timeZones.map(([zone, label]) => `<option value="${escapeHtml(zone)}" ${translationConfig.floatingTimeZone === zone ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="label">悬浮时间字号（10–32px）
+            <input type="number" data-translation-config="floatingFontSize" min="10" max="32" step="1" value="${translationConfig.floatingFontSize}" aria-label="悬浮时间字号" />
+          </label>
+          <label class="label">悬浮内容位置
+            <select data-translation-config="floatingPosition" aria-label="悬浮内容位置">
+              <option value="chat-header" selected>聊天顶部右侧操作区（红框区域）</option>
+            </select>
+          </label>
+          <p class="hint">时间悬浮在聊天顶部右侧操作区；拖动可调整位置，偏移保存在当前浏览器。</p>
         </div></details>
         <button class="button primary translate-visible" type="button">${copy.translateVisible}</button>
         <p class="hint">${copy.translateHint}</p>
@@ -2889,9 +3094,15 @@
     panel.querySelector(".refresh-translation-models")?.addEventListener("click", refreshTranslationModels);
     panel.querySelector(".test-translation-service")?.addEventListener("click", testTranslationService);
     panel.querySelectorAll("[data-translation-config]").forEach((input) => {
+      if (input.dataset.translationConfig === "floatingFontSize") {
+        input.addEventListener("input", () => {
+          if (input.value !== "") saveTranslationConfigField("floatingFontSize", input.value);
+        });
+      }
       input.addEventListener("change", () => {
         const field = input.dataset.translationConfig;
-        saveTranslationConfigField(field, field === "cacheEnabled" ? input.checked : input.value);
+        const value = input.type === "checkbox" ? input.checked : input.value;
+        saveTranslationConfigField(field, field === "cacheEnabled" ? input.checked : value);
         renderTranslation();
       });
     });
@@ -4362,7 +4573,7 @@
   function legacyTranslationCacheKey(source, target, text) {
     if (translationServiceConfig.requestMode === "docker") return ["docker",remoteSync.enabled ? remoteSync.url : translationServiceConfig.dockerUrl,remoteSync.accountId,remoteSync.configVersion,source,target,String(text).trim()].join("|");
     const cacheId = (provider) => provider === "groq"
-      ? `groq:${translationServiceConfig.groqModel || "llama-3.3-70b-versatile"}`
+      ? `groq:${translationServiceConfig.groqModel || "openai/gpt-oss-20b"}`
       : provider === "zhipu"
         ? `zhipu:${translationServiceConfig.zhipuModel || "GLM-4-Flash"}`
         : provider === "gemini"
@@ -4383,7 +4594,7 @@
     const providerIds = providers.map((provider) => {
       if (provider === "google") return service.googleService === "google-cloud-v2" || service.hasGoogleApiKey ? "google-cloud-v2>google-free" : "google-free";
       if (provider === "gemini") return `gemini:${service.geminiModel || "gemini-3.1-flash-lite"}`;
-      if (provider === "groq") return `groq:${service.groqModel || "llama-3.3-70b-versatile"}`;
+      if (provider === "groq") return `groq:${service.groqModel || "openai/gpt-oss-20b"}`;
       return `zhipu:${service.zhipuModel || "GLM-4-Flash"}`;
     }).join(">");
     const dockerUrl = service.requestMode === "docker" ? (remoteSync.url || service.dockerUrl || "") : "";
@@ -5190,6 +5401,7 @@
   function scanMessages() {
     if (runtimeState.invalidated) return;
     if (!document.querySelector("#main") && !document.querySelector('[data-testid="chat-list"]')) return;
+    renderTranslationFloatingClock();
     normalizeTranslationDisplays();
     scanComposerInputControls();
     const messages = findMessageNodes();

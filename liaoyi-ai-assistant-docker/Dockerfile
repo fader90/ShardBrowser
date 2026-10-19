@@ -9,9 +9,10 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && node -e "const D=require('better-sqlite3');const db=new D(':memory:');db.prepare('SELECT 1').get();db.close()"
 
-COPY server.js store.js runtime-config.js runtime-defaults.json translation.js admin-store.js proxy.js security.js ./
+COPY server.js store.js runtime-config.js runtime-defaults.json translation.js read-worker.js admin-store.js proxy.js security.js ./
 COPY admin ./admin
 COPY scripts/check-config.mjs ./scripts/check-config.mjs
+COPY scripts/data-transfer.mjs ./scripts/data-transfer.mjs
 COPY scripts/prepare-config.mjs ./scripts/prepare-config.mjs
 COPY scripts/docker-entrypoint.sh /usr/local/bin/niuniu-entrypoint
 

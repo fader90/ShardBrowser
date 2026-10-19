@@ -11,6 +11,12 @@ test("空业务覆盖返回完整默认展示值，诊断不泄露损坏文件�
     fs.writeFileSync(file,"{}");
     const runtime=createRuntimeConfig(file,{});
     const view=runtime.editable();
+    assert.equal(view.defaults.translation.floatingShowTime,true);
+    assert.equal(view.defaults.translation.floatingTimeZone,"America/Mexico_City");
+    assert.equal(view.defaults.translation.floatingFontSize,20);
+    assert.equal(view.defaults.translation.floatingPosition,"chat-header");
+    assert.deepEqual(view.defaults.translationService.fallbackOrder,["zhipu","groq","gemini"]);
+    assert.equal(view.defaults.translationService.groqModel,"openai/gpt-oss-20b");
     assert.deepEqual(view.config.ai,{});assert.equal(view.defaults.ai.thinkingMode,"auto");
     assert.ok(view.defaults.ai.rolePrompt);assert.ok(view.defaults.ai.replyPrompt);
     assert.equal(view.defaults.ai.ttsSampleRate,24000);assert.equal(view.defaults.ai.model,undefined);

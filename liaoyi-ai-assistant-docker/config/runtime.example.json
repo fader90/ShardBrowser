@@ -27,11 +27,15 @@
     "translation.outgoingTarget": "实际发给对方的目标语言，默认 es（西班牙语）。",
     "translation.cacheEnabled": "普通译文缓存开关。",
     "translation.cacheTtlDays": "客户端译文缓存TTL，整数1–365天；不等于服务器默认TTL。",
+    "translation.floatingShowTime": "译文悬浮内容是否显示地区时间。",
+    "translation.floatingTimeZone": "译文悬浮内容使用的 IANA 时区；默认 America/Mexico_City（墨西哥时间）。",
+    "translation.floatingFontSize": "悬浮时间字号，整数 10–32px，默认 20px，支持热更新。",
+    "translation.floatingPosition": "固定为 chat-header：悬浮在 WhatsApp 当前聊天顶部右侧操作区（搜索/更多按钮附近）。",
     "translation.conversations": "按 wa:<客户JID> 的会话覆盖；每项可含 autoIncoming/translateOnSend。整个字典替换。",
     "translation": "普通翻译的语言、自动翻译和缓存策略。",
     "translationService.configVersion": "兼容元数据，整数1–100，通常保持客户端值。",
     "translationService.provider": "google/gemini/groq/zhipu，默认 google 免费翻译。",
-    "translationService.fallbackOrder": "明确选择的兜底提供商数组；[] 禁用付费兜底，不因配置Key而自动启用。",
+    "translationService.fallbackOrder": "普通翻译失败时按顺序尝试 zhipu、groq、gemini；Google成功时不调用兜底。",
     "translationService.geminiModel": "普通翻译使用的Gemini模型。",
     "translationService.groqModel": "普通翻译使用的Groq模型。",
     "translationService.zhipuModel": "普通翻译使用的智谱模型。",
@@ -120,7 +124,8 @@
     "secrets.OPENAI_API_KEY": "OpenAI或兼容服务Key；在本区可热修改。",
     "secrets.GROQ_API_KEY": "Groq Key；在本区可热修改。",
     "secrets.ZHIPU_API_KEY": "智谱Key；在本区可热修改。",
-    "secrets.GOOGLE_CLOUD_TTS_API_KEY": "Google Cloud TTS Key；在本区可热修改。",
+    "secrets.GOOGLE_TRANSLATE_API_KEY": "Google Cloud Translation API Key；普通翻译使用官方 v2 API；在本区可热修改。",
+    "secrets.GOOGLE_CLOUD_TTS_API_KEY": "Google 语音 / Cloud TTS API Key；在本区可热修改。",
     "secrets.SOCKS5_PROXY": "所有上游请求使用的SOCKS5代理地址；格式 socks5://host:port，可带URL编码的用户名密码；在本区可热修改。",
     "secrets.GEMINI_API_BASE_URL": "Gemini基础URL（含/v1beta）；在本区可热修改。",
     "secrets.OPENAI_CHAT_URL": "OpenAI Chat完整请求URL（含/chat/completions）；在本区可热修改。",
@@ -152,11 +157,22 @@
     "outgoingSource": "zh-CN",
     "outgoingTarget": "es",
     "cacheEnabled": true,
-    "cacheTtlDays": 15
+    "cacheTtlDays": 15,
+    "floatingShowTime": true,
+    "floatingTimeZone": "America/Mexico_City",
+    "floatingFontSize": 20,
+    "floatingPosition": "chat-header"
   },
   "translationService": {
     "provider": "google",
-    "fallbackOrder": []
+    "fallbackOrder": [
+      "zhipu",
+      "groq",
+      "gemini"
+    ],
+    "geminiModel": "gemini-3.1-flash-lite",
+    "groqModel": "openai/gpt-oss-20b",
+    "zhipuModel": "GLM-4-Flash"
   },
   "ai": {
     "apiFormat": "gemini",
