@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {createRuntimeConfig} from "../runtime-config.js";
+import {createRuntimeConfig, BACKUP_DEFAULTS, backupPolicy} from "../runtime-config.js";
 
 test("空业务覆盖返回完整默认展示值，诊断不泄露损坏文件正文",()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"niuniu-defaults-")),file=path.join(dir,"runtime.json");
@@ -25,6 +25,24 @@ test("空业务覆盖返回完整默认展示值，诊断不泄露损坏文件�
     const invalid=runtime.editable();assert.equal(invalid.stale,true);assert.equal(invalid.diagnostic.code,"INVALID_JSON");
     assert.doesNotMatch(JSON.stringify(invalid),/secret-never-print/);
     fs.unlinkSync(file);assert.equal(runtime.editable().diagnostic.code,"ENOENT");
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test("空备份配置展示启用默认值且保存不改变继承，显式关闭保持有效",()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"niuniu-backup-defaults-")),file=path.join(dir,"runtime.json");
+  try{
+    fs.writeFileSync(file,JSON.stringify({backup:{}}));
+    const runtime=createRuntimeConfig(file,{}),view=runtime.editable();
+    assert.deepEqual(view.defaults.backup,BACKUP_DEFAULTS);
+    assert.deepEqual(backupPolicy(runtime.effective().config),BACKUP_DEFAULTS);
+    assert.deepEqual(view.config.backup,{});
+    assert.deepEqual(runtime.effective().managed.backup,[]);
+    runtime.saveEditable({...view.config,ai:{temperature:0.3}});
+    assert.deepEqual(JSON.parse(fs.readFileSync(file,"utf8")).backup,{});
+    const off=Object.fromEntries(Object.entries(BACKUP_DEFAULTS).filter(([,value])=>typeof value==="boolean").map(([key])=>[key,false]));
+    runtime.saveEditable({...view.config,backup:off});
+    assert.deepEqual(runtime.editable().config.backup,off);
+    assert.deepEqual(backupPolicy(runtime.effective().config),{...BACKUP_DEFAULTS,...off});
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -61,5 +79,23 @@ test("密钥热配置只返回状态，支持写入、校验和删除服务器�
     const broken=JSON.stringify({ai:{temperature:9},secrets:{GEMINI_API_KEY:"keep"}});fs.writeFileSync(file,broken);
     assert.throws(()=>runtime.saveSecrets({OPENAI_API_KEY:"must-not-write"},[]),/热配置字段无效|temperature/);
     assert.equal(fs.readFileSync(file,"utf8"),broken);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test("SOCKS5 空值可通过服务器覆盖关闭启动环境代理，删除覆盖后恢复环境配置",()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"niuniu-runtime-proxy-toggle-")),file=path.join(dir,"runtime.json");
+  try{
+    fs.writeFileSync(file,"{}");
+    const runtime=createRuntimeConfig(file,{SOCKS5_PROXY:"socks5://env-proxy.test:1080"});
+    assert.equal(runtime.secretStatus().configured.SOCKS5_PROXY,true);
+    assert.equal(runtime.secretStatus().overridden.SOCKS5_PROXY,false);
+    runtime.saveSecrets({SOCKS5_PROXY:""},[]);
+    assert.equal(runtime.secret("SOCKS5_PROXY"),"");
+    assert.equal(runtime.secretStatus().configured.SOCKS5_PROXY,false);
+    assert.equal(runtime.secretStatus().overridden.SOCKS5_PROXY,true);
+    runtime.saveSecrets({},["SOCKS5_PROXY"]);
+    assert.equal(runtime.secret("SOCKS5_PROXY"),"socks5://env-proxy.test:1080");
+    assert.equal(runtime.secretStatus().configured.SOCKS5_PROXY,true);
+    assert.equal(runtime.secretStatus().overridden.SOCKS5_PROXY,false);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

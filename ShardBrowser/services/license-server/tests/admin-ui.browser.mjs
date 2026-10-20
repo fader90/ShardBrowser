@@ -165,3 +165,93 @@ test('slow summary does not block the list; cached navigation and detail clicks 
   assert.equal(details,1,'repeat detail open within cache lifetime should not hit the server');
   await page.locator('[data-close="detail-dialog"]').click();await page.locator('#logout').click();await waitFor(page,'#captcha-question','+');
 });
+
+test('inline switches isolate an inherited customer and preserve rotation, pool and pre proxy', async t => {
+  const f = await fixture(t), { page, base } = f;
+  const first = await adminRequest(base, '/v1/admin/licenses', { label: '行内客户甲', days: 30 }).then(r => r.json());
+  const second = await adminRequest(base, '/v1/admin/licenses', { label: '行内客户乙', days: 30 }).then(r => r.json());
+  await adminRequest(base, '/v1/admin/network-nodes', { action: 'import', proxies: [
+    { id: 'inline-main', label: '主节点', endpoint: 'socks5://main.example:1080' },
+    { id: 'inline-pre', label: '前置节点', endpoint: 'socks5://pre.example:1080' },
+    { id: 'inline-other', label: '备用节点', endpoint: 'socks5://other.example:1080' },
+  ] });
+  const global = { scope: 'global', enabled: true, rotation_enabled: true, selected_proxy_id: 'inline-main', pre_proxy_id: 'inline-pre', geo_provider: 'ipapi.co', node_ids: ['inline-main', 'inline-pre', 'inline-other'] };
+  assert.equal((await adminRequest(base, '/v1/admin/network-routes', global)).status, 200);
+  await f.start(); const row = page.locator(`[data-license-id="${first.id}"]`);
+  const waitState = value => page.waitForFunction(({id,value})=>{const el=document.querySelector(`[data-license-id="${id}"] [role=switch]`);return el && !el.disabled && el.getAttribute('aria-checked')===value;},{id:first.id,value});
+  await row.getByRole('switch').click(); await waitState('false');
+  const read = id => adminRequest(base, '/v1/admin/network-config' + (id ? '?license_id=' + id : '')).then(r => r.json());
+  const config = await read(first.id);
+  assert.equal(config.enabled, false); assert.equal(config.inherit_global, false); assert.equal(config.rotation_enabled, true);
+  assert.equal(config.pre_proxy_id, 'inline-pre'); assert.equal(config.geo_provider, 'ipapi.co'); assert.equal(config.proxies.length, 3);
+  assert.equal((await read(second.id)).inherit_global, true); assert.equal((await read()).enabled, true);
+  await row.getByRole('switch').click(); await waitState('true');
+  assert.equal(await page.locator('#network-config-dialog').isVisible(), false);
+  await row.locator('[data-inline-network=node]').click();
+  await page.locator('#inline-node-picker [data-node-id=inline-other]').click();
+  await waitFor(page, '#licenses', '备用节点'); await page.locator('#inline-node-picker').waitFor({state:'hidden'});
+  const fixed = await read(first.id); assert.equal(fixed.rotation_enabled, false); assert.equal(fixed.selected_proxy_id, 'inline-other');
+  assert.equal(fixed.pre_proxy_id, 'inline-pre'); assert.equal(fixed.proxies.length, 3); assert.equal(fixed.enabled, true);
+  if (process.env.NIUNIU_NETWORK_SCREENSHOT) await page.screenshot({path: process.env.NIUNIU_NETWORK_SCREENSHOT + '.inline-list.png'});
+});
+
+test('inline picker searches a thousand saved nodes, paginates and enables only after choosing', async t => {
+  const f = await fixture(t), { page, base } = f;
+  const customer = await adminRequest(base, '/v1/admin/licenses', { label: '行内未选客户', days: 30 }).then(r => r.json());
+  await adminRequest(base, '/v1/admin/network-nodes', { action: 'import', proxies: Array.from({length:1000}, (_, i) => ({
+    id: 'inline-' + i, label: `${i % 2 ? '日本' : '香港'}-${String(i).padStart(4,'0')}`, endpoint: `socks5://inline${i}.example:1080`,
+  })) });
+  let writes = 0; page.on('request', req => { if (new URL(req.url()).pathname === '/v1/admin/network-routes') writes++; });
+  await page.setViewportSize({width:1440,height:1000});
+  await f.start(); const row = page.locator(`[data-license-id="${customer.id}"]`);
+  await row.getByRole('switch').click();
+  const picker = page.locator('#inline-node-picker'); await picker.waitFor({state:'visible'});
+  await waitFor(page, '.inline-picker-footer', '共 1000');
+  assert.equal(writes, 0); assert.equal(await row.getByRole('switch').getAttribute('aria-checked'), 'false');
+  assert.equal(await picker.locator('.inline-node-choice').count(), 8);
+  const first = await picker.locator('.inline-node-choice').first().getAttribute('data-node-id');
+  await picker.getByRole('button', { name:'下一页' }).click(); await waitFor(page, '.inline-picker-footer', '第 2 页');
+  assert.notEqual(await picker.locator('.inline-node-choice').first().getAttribute('data-node-id'), first);
+  await picker.getByRole('searchbox').fill('日本'); await waitFor(page, '.inline-picker-footer', '共 500');
+  await picker.getByRole('combobox', {name:'客户节点协议'}).selectOption('http'); await waitFor(page, '.inline-node-results', '没有匹配');
+  await picker.getByRole('combobox', {name:'客户节点协议'}).selectOption('all'); await waitFor(page, '.inline-picker-footer', '共 500');
+  await picker.getByRole('combobox', {name:'客户节点状态'}).selectOption('available'); await waitFor(page, '.inline-node-results', '没有匹配');
+  await picker.getByRole('combobox', {name:'客户节点状态'}).selectOption('error'); await waitFor(page, '.inline-node-results', '没有匹配');
+  await picker.getByRole('combobox', {name:'客户节点状态'}).selectOption('all'); await waitFor(page, '.inline-picker-footer', '共 500');
+  if (process.env.NIUNIU_NETWORK_SCREENSHOT) await page.screenshot({path: process.env.NIUNIU_NETWORK_SCREENSHOT + '.inline-picker.png'});
+  const chosen = await picker.locator('.inline-node-choice').first().getAttribute('data-node-id');
+  await picker.locator('.inline-node-choice').first().click(); await picker.waitFor({state:'hidden'});
+  await page.waitForFunction(id=>{const el=document.querySelector(`[data-license-id="${id}"] [role=switch]`);return el&&!el.disabled&&el.getAttribute('aria-checked')==='true';},customer.id);
+  const saved = await adminRequest(base, '/v1/admin/network-config?license_id=' + customer.id).then(r=>r.json());
+  assert.equal(saved.selected_proxy_id, chosen); assert.equal(saved.enabled,true); assert.equal(writes,1);
+  await row.getByRole('switch').click();
+  await page.waitForFunction(id=>{const el=document.querySelector(`[data-license-id="${id}"] [role=switch]`);return el&&!el.disabled&&el.getAttribute('aria-checked')==='false';},customer.id);
+  await row.locator('[data-inline-network=node]').click(); await picker.locator('.inline-node-choice').first().waitFor();
+  await page.keyboard.press('Escape'); await picker.waitFor({state:'hidden'});
+  assert.equal(await row.locator('[data-inline-network=node]').getAttribute('aria-expanded'), 'false');
+  await row.locator('[data-inline-network=node]').click(); await picker.locator('.inline-node-choice').first().click();
+  await picker.waitFor({state:'hidden'}); await page.waitForFunction(id=>!document.querySelector(`[data-license-id="${id}"] [role=switch]`)?.disabled,customer.id);
+  const disabled = await adminRequest(base, '/v1/admin/network-config?license_id=' + customer.id).then(r=>r.json());
+  assert.equal(disabled.enabled, false, 'choosing while disabled must not enable the route');
+});
+
+test('inline failures refresh actual state, never retry a lost response, and reject stale picker writes', async t => {
+  const f = await fixture(t), {page,base} = f;
+  const customer = await adminRequest(base, '/v1/admin/licenses', {label:'行内异常客户',days:30}).then(r=>r.json());
+  await adminRequest(base, '/v1/admin/network-nodes', {action:'import',proxies:[{id:'inline-reliable',label:'可靠节点',endpoint:'socks5://reliable.example:1080'}]});
+  await f.start(); const row = page.locator(`[data-license-id="${customer.id}"]`), picker = page.locator('#inline-node-picker');
+  await row.getByRole('switch').click(); await picker.locator('.inline-node-choice').waitFor();
+  await page.route('**/v1/admin/network-routes', route=>route.fulfill({status:502,contentType:'text/html',body:'Bad gateway'}));
+  await picker.locator('.inline-node-choice').click(); await waitFor(page,'#message','HTTP 502');
+  await picker.waitFor({state:'hidden'}); assert.equal(await row.getByRole('switch').getAttribute('aria-checked'),'false');
+  assert.equal(await row.getByRole('switch').isEnabled(),true);
+  await page.unroute('**/v1/admin/network-routes');
+  await row.locator('[data-inline-network=node]').click(); await picker.locator('.inline-node-choice').waitFor();
+  await adminRequest(base,'/v1/admin/network-routes',{scope:'license',license_id:customer.id,enabled:false,rotation_enabled:false,selected_proxy_id:'inline-reliable',pre_proxy_id:'',geo_provider:'ipwho.is',node_ids:['inline-reliable']});
+  await picker.locator('.inline-node-choice').click(); await waitFor(page,'#message','记录已被更新'); await picker.waitFor({state:'hidden'});
+  let writes=0;
+  await page.route('**/v1/admin/network-routes',async route=>{writes++;await route.fetch();await route.abort('connectionfailed');});
+  await row.getByRole('switch').click(); await waitFor(page,'#message','连接中断');
+  await page.waitForFunction(id=>{const el=document.querySelector(`[data-license-id="${id}"] [role=switch]`);return el&&!el.disabled&&el.getAttribute('aria-checked')==='true';},customer.id);
+  assert.equal(writes,1); assert.equal(await row.getByRole('switch').isEnabled(),true);
+});

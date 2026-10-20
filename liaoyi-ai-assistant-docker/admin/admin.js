@@ -12,6 +12,7 @@
   const state={token:readSessionToken(),captchaId:"",captchaAnswer:"",session:0,account:null,chat:null,accounts:[],chats:[],messages:[],customer:null,accountCursor:"",chatCursor:"",messageCursor:0,messageLatest:false,accountQuery:"",chatQuery:"",customerKind:"all",query:"",direction:"all",hasMore:false,view:"customers",detail:false,profileReady:false,messageReady:false,messageTotal:0,runtimeConfig:{},runtimeConfigLoaded:false,modelConfig:{},modelConfigLoaded:false,configFormDirty:new Set(),modelConfigDirty:new Set(),configMode:"form"};
   const versions={accounts:0,chats:0,messages:0,profile:0,export:0,config:0,secret:0,modelConfig:0,modelOptions:0,refresh:0};
   const loading=new Set();
+  let messageJumpVersion=0,messageJumpBusy=false;
   const readControllers=new Map();
   let overviewStamp="",polling=false,runtimeDefaults={},runtimeConfigStale=false,messageLoadKey="",secretStatusLoaded=false;
   const stamp=value=>JSON.stringify([value.customerRevision,value.accountCount,value.customerCount,value.conversationCount,value.messageCount,value.lastBackupAt]);
@@ -145,7 +146,7 @@
     sidebar(false);updateExportScope();
     if(state.view==="config"){loadRuntimeConfig();loadModelConfig();loadSecretStatus();}
   }
-  function openView(view){const hasChat=Boolean(state.chat || $("customer-id")?.textContent.trim() && $("customer-id").textContent.trim()!=="—");state.detail=hasChat;if(view==="messages" && hasChat)state.messageLatest=true;setView(view);if(hasChat && (view==="messages" || view==="export"))$("workbench").dataset.detail="true";if(view==="messages" && hasChat && !state.messageReady)loadMessages(false);}
+  function openView(view,write=true){const hasChat=Boolean(state.chat || $("customer-id")?.textContent.trim() && $("customer-id").textContent.trim()!=="—");state.detail=hasChat;if(view==="messages" && hasChat)state.messageLatest=true;setView(view,write);if(hasChat && (view==="messages" || view==="export"))$("workbench").dataset.detail="true";if(view==="messages" && hasChat)loadMessages(false);}
   function updateExportScope(){
     const filter=(state.query?'关键词「'+state.query+'」':'全部消息')+" · "+({all:"全部方向",incoming:"仅对方",outgoing:"仅我方"}[state.direction] || "全部方向");
     $("message-scope").textContent=filter+" · 按备份入库顺序显示";
@@ -164,11 +165,40 @@
   function savedCount(value){return typeof value==="number" && Number.isFinite(value) && value>=0?number(value)+" 条":"未保存";}
   function updateMessageScrollControl(){
     const messages=$("messages"),toggle=$("messages-scroll-toggle");if(!messages || !toggle)return;
+    $("message-jumps").hidden=!state.messageReady || !state.messages.length;
+    for(const button of $("message-jumps").querySelectorAll("button"))button.disabled=loading.has("messages") || messageJumpBusy;
+    toggle.disabled=loading.has("messages") || messageJumpBusy;
     const overflow=messages.scrollHeight-messages.clientHeight>48;
     if(!overflow){toggle.hidden=true;return;}
     const nearBottom=messages.scrollHeight-messages.clientHeight-messages.scrollTop<32;
     toggle.hidden=false;toggle.dataset.direction=nearBottom?"top":"bottom";toggle.textContent=nearBottom?"↑":"↓";
     const label=nearBottom?"跳到最早消息":"跳到最新消息";toggle.setAttribute("aria-label",label);toggle.title=label;
+  }
+  function afterMessageLayout(callback){
+    const version=versions.messages;
+    return new Promise(resolve=>{const run=()=>{if(version===versions.messages && state.view==="messages")callback();resolve();};if(window.requestAnimationFrame)window.requestAnimationFrame(run);else setTimeout(run,0);});
+  }
+  async function jumpMessages(delta){
+    if(loading.has("messages") || messageJumpBusy || !state.messageReady)return;
+    const messages=$("messages"),items=[...messages.querySelectorAll(".message")],top=messages.getBoundingClientRect().top+messages.clientTop;
+    const index=items.findIndex(item=>item.getBoundingClientRect().bottom>top+1);
+    if(index<0)return;
+    const anchorId=items[index].dataset.messageId,version=++messageJumpVersion;
+    messageJumpBusy=true;updateMessageScrollControl();
+    try{
+      let target=index+delta;
+      // Load an earlier page when the requested number crosses the loaded boundary.
+      while(target<0 && state.messageLatest && state.hasMore){
+        const count=state.messages.length;
+        await loadMessages(true);
+        if(version!==messageJumpVersion || state.view!=="messages")return;
+        target=state.messages.findIndex(message=>message.id===anchorId)+delta;
+        if(state.messages.length===count)return;
+      }
+      if(version!==messageJumpVersion || state.view!=="messages")return;
+      const current=[...messages.querySelectorAll(".message")],item=current[Math.max(0,Math.min(current.length-1,target))];
+      if(item){messages.scrollTo({top:messages.scrollTop+item.getBoundingClientRect().top-messages.getBoundingClientRect().top-messages.clientTop,behavior:"instant"});updateMessageScrollControl();}
+    }finally{if(version===messageJumpVersion){messageJumpBusy=false;updateMessageScrollControl();}}
   }
   function tagChip(tag,label=""){
     const chip=node("span",undefined,"tag");
@@ -229,11 +259,17 @@
   function renderSecretStatus(result){
     for(const field of document.querySelectorAll("[data-secret-status]")){
       const key=field.dataset.secretStatus,configured=Boolean(result.configured?.[key]),overridden=Boolean(result.overridden?.[key]);
-      field.textContent=overridden?"已设置服务器覆盖值（不回显）":configured?"已配置（来自启动环境，不回显）":"未配置";
+      field.dataset.configured=String(configured);
+      field.textContent=key==="SOCKS5_PROXY"?(configured?(overridden?"已开启（服务器覆盖值，不回显）":"已开启（来自启动环境，不回显）"):overridden?"已关闭（覆盖启动环境设置）":"已关闭"):overridden?"已设置服务器覆盖值（不回显）":configured?"已配置（来自启动环境，不回显）":"未配置";
       field.dataset.kind=configured?"configured":"empty";
+      if(key==="SOCKS5_PROXY"){
+        const toggle=$("proxy-enabled"),toggleStatus=$("proxy-toggle-status");
+        if(toggle)toggle.checked=configured;
+        if(toggleStatus)toggleStatus.textContent=configured?"当前已开启；保存开关可立即切换":"当前已关闭；启用前请填写代理地址";
+      }
       let clear=field.parentElement.querySelector("[data-clear-secret]");
       if(!clear){clear=document.createElement("button");clear.type="button";clear.className="secret-clear-button";clear.dataset.clearSecret=key;clear.textContent="删除覆盖";field.after(clear);clear.addEventListener("click",()=>clearSecretOverride(key,clear));}
-      clear.disabled=!overridden;clear.textContent=overridden?"删除服务器覆盖":"无服务器覆盖";
+      clear.disabled=!overridden;clear.textContent=key==="SOCKS5_PROXY"?(overridden?"恢复启动环境设置":"无服务器覆盖"):overridden?"删除服务器覆盖":"无服务器覆盖";
     }
   }
   async function loadSecretStatus(){
@@ -246,13 +282,19 @@
   async function saveSecrets(){
     const config={},clear=[];
     for(const field of document.querySelectorAll("[data-secret-field]")){
+      if(field.dataset.secretField==="SOCKS5_PROXY")continue;
       const value=field.value;
       if(value)config[field.dataset.secretField]=value;
       if(field.dataset.clearSecret==="true")clear.push(field.dataset.secretField);
     }
+    const proxyToggle=$("proxy-enabled"),proxyField=document.querySelector('[data-secret-field="SOCKS5_PROXY"]'),proxyConfigured=document.querySelector('[data-secret-status="SOCKS5_PROXY"]')?.dataset.configured==="true";
+    if(proxyToggle?.checked){
+      if(proxyField?.value)config.SOCKS5_PROXY=proxyField.value;
+      else if(!proxyConfigured){$("proxy-toggle-status").textContent="请先填写 SOCKS5 地址，再启用并保存。";proxyField?.focus();return;}
+    }else if(proxyConfigured)config.SOCKS5_PROXY="";
     if(!Object.keys(config).length&&!clear.length){$("runtime-config-status").textContent="未填写新的密钥或地址。";return;}
     const button=$("secret-config-save");button.disabled=true;$("runtime-config-status").textContent="正在保存服务端密钥与上游地址…";
-    return task("secret",async request=>{await request("secrets",{config,clear});for(const field of document.querySelectorAll("[data-secret-field]"))field.value="";renderSecretStatus(await request("secrets",{}));$("runtime-config-status").textContent="服务端密钥与上游地址已保存，下一次相关请求生效。";},message=>{$("runtime-config-status").textContent="密钥保存失败："+message;}).finally(()=>{button.disabled=false;});
+    return task("secret",async request=>{await request("secrets",{config,clear});for(const field of document.querySelectorAll("[data-secret-field]"))field.value="";renderSecretStatus(await request("secrets",{}));$("runtime-config-status").textContent="服务端密钥与上游地址已保存；SOCKS5 代理开关已更新，下一次相关请求生效。";},message=>{$("runtime-config-status").textContent="密钥保存失败："+message;}).finally(()=>{button.disabled=false;});
   }
   async function clearSecretOverride(key,button){
     if(button.disabled)return;
@@ -381,13 +423,14 @@
     let controller;
     if(reads.has(kind)){readControllers.get(kind)?.abort();controller=new AbortController();readControllers.set(kind,controller);}
     const version=++versions[kind],session=state.session;
-    loading.add(kind);
+    loading.add(kind);if(kind==="messages")updateMessageScrollControl();
     const valid=()=>version===versions[kind] && session===state.session;
     const request=async(route,body)=>{const result=await api(route,body,controller?.signal);if(!valid())throw stale();return result;};
     try {await work(request,valid);}catch(error){if(error.auth)$("login-error").textContent=error.message;else if(!error.stale && valid()){const message=error.message || "读取失败，请重试。";status(message,true);if(onError)onError(message);}}
     finally{if(readControllers.get(kind)===controller)readControllers.delete(kind);if(valid()){loading.delete(kind);updateExportScope();}}
   }
   function clearMessages() {
+    messageJumpVersion++;messageJumpBusy=false;$("message-jumps").hidden=true;
     readControllers.get("messages")?.abort();readControllers.get("profile")?.abort();
     versions.messages++;versions.profile++;versions.export++;loading.delete("messages");loading.delete("profile");loading.delete("export");
     state.chat=null;state.messages=[];state.customer=null;state.messageCursor=0;state.messageLatest=false;state.hasMore=false;
@@ -503,6 +546,7 @@
     const fragment=document.createDocumentFragment();
     for(const message of messages) {
       const article=node("article",undefined,"message "+(["incoming","outgoing"].includes(message.direction)?message.direction:"unknown"));
+      article.dataset.messageId=message.id;
       const header=node("header");header.append(node("strong",({incoming:"对方",outgoing:"我方",unknown:"方向未识别"}[message.direction] || "方向未识别")+(message.sender?" · "+message.sender:"")),node("time",message.time || "未备份时间"));article.append(header);
       if(message.isRevoked)article.append(node("span","已撤回消息","revoked"));
       article.append(node("div",message.text || "（未备份正文或正文为空）","body"));
@@ -623,8 +667,9 @@
     if(more && loading.has("messages"))return;
     const accountId=state.account,chatId=state.chat;
     const nextQuery=more?state.query:$("message-query").value.trim(),nextDirection=more?state.direction:$("direction").value;
-    const nextKey=`${state.session}|${accountId}|${chatId}|${nextQuery}|${nextDirection}`;
+    const nextKey=`${state.session}|${accountId}|${chatId}|${nextQuery}|${nextDirection}|${state.messageLatest}`;
     if(!more && messageLoadKey===nextKey && loading.has("messages"))return;
+    if(!more){messageJumpVersion++;messageJumpBusy=false;}
     if(!more){state.query=$("message-query").value.trim();state.direction=$("direction").value;versions.export++;loading.delete("export");state.messages=[];state.messageCursor=0;state.hasMore=false;state.messageReady=false;state.messageTotal=0;$("more-messages").hidden=true;$("read-count").textContent="";empty("messages","正在读取当前筛选范围…");}
     $("messages-retry").hidden=true;updateExportScope();
     const query=state.query,direction=state.direction;messageLoadKey=nextKey;
@@ -635,7 +680,7 @@
       do{
         result=await request("messages",{accountId,chatId,query,direction,after:cursor,latest});
         if(result.hasMore && result.cursor===cursor)throw new Error("消息分页未推进，请重试。");
-        const seen=new Set(collected.map(m=>m.id));collected.push(...result.messages.filter(m=>!seen.has(m.id)));cursor=result.cursor;
+        const seen=new Set(collected.map(m=>m.id)),page=result.messages.filter(m=>!seen.has(m.id));if(latest)collected.unshift(...page);else collected.push(...page);cursor=result.cursor;
       }while(!more && result.hasMore && collected.length<Math.max(100,options.targetCount || 0));
       if(state.account!==accountId || state.chat!==chatId)throw stale();
       if(result.hasMore && result.cursor===state.messageCursor)throw new Error("消息分页未推进，请重试。");
@@ -650,9 +695,9 @@
       $("more-messages").hidden=!result.hasMore;$("more-messages").textContent=latest?"加载更早消息":"加载后续消息";$("read-count").textContent=`${number(state.messages.length)} / ${number(result.total)} 条`;
       status(`账号 ${jid(accountId)} · 客户 ${jid(chatId)} · 已读取 ${state.messages.length} / ${result.total} 条消息。`);
       updateExportScope();updateMessageScrollControl();
-      if(latest && more){const restore=()=>{$("messages").scrollTop=previousMessageTop+($("messages").scrollHeight-previousMessageHeight);updateMessageScrollControl();};if(window.requestAnimationFrame)window.requestAnimationFrame(restore);else setTimeout(restore,0);}
-      else if(!more && latest){const reveal=()=>{$("messages").scrollTop=$("messages").scrollHeight;updateMessageScrollControl();};if(window.requestAnimationFrame)window.requestAnimationFrame(reveal);else setTimeout(reveal,0);}
-    },message=>{if(!more)empty("messages","消息读取失败："+message);$("messages-retry").hidden=false;});
+      if(latest && more)await afterMessageLayout(()=>{$("messages").scrollTop=previousMessageTop+($("messages").scrollHeight-previousMessageHeight);updateMessageScrollControl();});
+      else if(!more && latest)await afterMessageLayout(()=>{$("messages").scrollTop=$("messages").scrollHeight;updateMessageScrollControl();});
+    },message=>{if(!more)empty("messages","消息读取失败："+message);$("messages-retry").hidden=false;}).finally(updateMessageScrollControl);
   }
   function exportData(messages,selected,identity) {
     const output={schemaVersion:1,messageCount:messages.length,messages:messages.map(message=>{
@@ -845,6 +890,7 @@
   $("runtime-config-reload").addEventListener("click",()=>loadRuntimeConfig(true));
   $("secret-config-reload").addEventListener("click",()=>loadSecretStatus());
   $("secret-config-save").addEventListener("click",saveSecrets);
+  $("proxy-enabled").addEventListener("change",event=>{$("proxy-toggle-status").textContent=event.target.checked?"待保存：启用 SOCKS5 代理":"待保存：关闭 SOCKS5 代理并覆盖启动环境设置";});
   $("runtime-config-format").addEventListener("click",()=>{try{$("runtime-config-json").value=JSON.stringify(JSON.parse($("runtime-config-json").value),null,2);$("runtime-config-status").textContent="已格式化，尚未保存。";}catch(error){$("runtime-config-status").textContent="JSON 格式错误："+error.message;}});
   $("runtime-config-save").addEventListener("click",saveRuntimeConfigFile);
   for(const direction of ['outgoing','incoming'])$('translation-test-'+direction).addEventListener('click',async()=>{
@@ -865,9 +911,10 @@
   $("export-txt").addEventListener("click",()=>download("txt"));$("export-json").addEventListener("click",()=>download("json"));
   $("customer-kind").addEventListener("change",()=>loadChats());
   $("account-toggle").addEventListener("click",()=>sidebar($("accounts-panel").dataset.open!=="true"));
-  document.addEventListener("click",event=>{const link=event.target?.closest?.(".top-nav [data-view]");if(!link)return;event.preventDefault();const view=link.dataset.view,sameView=state.view===view;state.detail=false;if(view==="messages" && state.chat)state.messageLatest=true;setView(view);if(view==="messages" && state.chat && !sameView && !state.messageReady)loadMessages(false);});
-  window.addEventListener("popstate",()=>{state.detail=false;setView(location.hash.slice(1),false);});
-  window.addEventListener("hashchange",()=>{if(location.hash!=="#"+state.view){state.detail=false;setView(location.hash.slice(1),false);}});
+  function navigateView(view,write=true){state.detail=false;if(view==="messages")openView(view,write);else setView(view,write);}
+  document.addEventListener("click",event=>{const link=event.target?.closest?.(".top-nav [data-view]");if(!link)return;event.preventDefault();navigateView(link.dataset.view);});
+  window.addEventListener("popstate",()=>navigateView(location.hash.slice(1),false));
+  window.addEventListener("hashchange",()=>{if(location.hash!=="#"+state.view)navigateView(location.hash.slice(1),false);});
   $("close-detail").addEventListener("click",()=>{state.detail=false;setView("customers");const button=[...$("chats").querySelectorAll("[data-chat]")].find(b=>b.dataset.chat===state.chat);button?.focus();});
   document.addEventListener("keydown",event=>{if(event.key==="Escape"){sidebar(false);if(state.detail)$("close-detail").click();}});
   $("open-messages").addEventListener("click",()=>openView("messages"));$("open-export").addEventListener("click",()=>openView("export"));
@@ -877,6 +924,7 @@
   $("quick-customer").addEventListener("change",event=>{const chat=state.chats.find(item=>item.chatId===event.target.value);if(chat)selectChat(chat,{open:true});});
   $("messages").addEventListener("scroll",updateMessageScrollControl,{passive:true});
   $("messages-scroll-toggle").addEventListener("click",()=>{const messages=$("messages"),target=$("messages-scroll-toggle").dataset.direction==="top"?0:messages.scrollHeight;messages.scrollTo({top:target,behavior:"smooth"});});
+  $("message-jumps").addEventListener("click",event=>{const button=event.target.closest("[data-message-jump]");if(button)jumpMessages(Number(button.dataset.messageJump));});
   $("accounts-retry").addEventListener("click",()=>loadAccounts());$("chats-retry").addEventListener("click",()=>loadChats());
   $("profile-retry").addEventListener("click",loadProfile);$("messages-retry").addEventListener("click",()=>loadMessages());
   $("direction").addEventListener("change",()=>loadMessages());

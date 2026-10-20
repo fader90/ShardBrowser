@@ -1,4 +1,4 @@
-import { parseProxyLines } from './proxy-url.js?v=1.4.0';
+import { parseProxyLines } from './proxy-url.js?v=1.4.1';
 
 export function createNetworkUI({ api, node, button, message, onChanged, isLoggedIn }) {
   const $ = id => document.getElementById(id);

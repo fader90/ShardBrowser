@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>niuniu · 客户资料中心</title>
-  <link rel="icon" href="/admin/favicon.svg?v=1.6.24" type="image/svg+xml">
-  <link rel="stylesheet" href="/admin/admin.css?v=1.6.24">
-  <script src="/admin/admin.js?v=1.6.24" defer></script>
+  <link rel="icon" href="/admin/favicon.svg?v=1.6.28" type="image/svg+xml">
+  <link rel="stylesheet" href="/admin/admin.css?v=1.6.28">
+  <script src="/admin/admin.js?v=1.6.28" defer></script>
 </head>
 <body data-authenticated="false">
   <a class="skip" href="#main-content">跳到主要内容</a>
@@ -74,7 +74,7 @@
                   <div id="message-actions" class="message-actions"></div>
                 </form>
                 <p id="message-scope" class="hint applied-scope">全部方向 · 按备份入库顺序</p>
-                <div id="messages" class="messages" aria-label="已备份消息"></div><button id="messages-scroll-toggle" class="messages-scroll-toggle" type="button" aria-label="跳到最新消息" title="跳到最新消息" hidden>↓</button><div class="message-footer"><button id="messages-retry" class="secondary" hidden>重试读取消息</button><button id="more-messages" class="secondary" hidden>加载后续消息</button></div>
+                <div id="messages" class="messages" aria-label="已备份消息"></div><button id="messages-scroll-toggle" class="messages-scroll-toggle" type="button" aria-label="跳到最新消息" title="跳到最新消息" hidden>↓</button><div class="message-footer"><nav id="message-jumps" class="message-jumps" aria-label="按消息条数快速跳转" hidden><span class="hint">快速跳转</span><div role="group" aria-label="向上跳转"><button type="button" data-message-jump="-10" aria-label="向上10条消息">↑10</button><button type="button" data-message-jump="-20" aria-label="向上20条消息">↑20</button><button type="button" data-message-jump="-30" aria-label="向上30条消息">↑30</button></div><div role="group" aria-label="向下跳转"><button type="button" data-message-jump="10" aria-label="向下10条消息">↓10</button><button type="button" data-message-jump="20" aria-label="向下20条消息">↓20</button><button type="button" data-message-jump="30" aria-label="向下30条消息">↓30</button></div></nav><button id="messages-retry" class="secondary" hidden>重试读取消息</button><button id="more-messages" class="secondary" hidden>加载后续消息</button></div>
               </section>
               <section id="export-panel" class="detail-panel" aria-labelledby="export-title" hidden>
                 <div class="panel-heading"><h3 id="export-title">数据导出</h3><span class="hint">仅当前所选客户</span></div><p class="export-scope" id="export-scope">请选择客户。</p>
@@ -90,6 +90,29 @@
               <button id="config-form-mode" class="mode-button is-active" type="button" role="tab" aria-selected="true" aria-controls="config-explicit-view">显式配置</button>
               <button id="config-file-mode" class="mode-button" type="button" role="tab" aria-selected="false" aria-controls="config-file-view">配置文件</button>
             </div>
+              <section class="secret-settings" aria-labelledby="secret-settings-title">
+                <div class="panel-heading"><h4 id="secret-settings-title">服务端密钥与上游地址</h4><button id="secret-config-reload" class="secondary" type="button">刷新状态</button></div>
+                <p class="hint">密钥只写入服务器挂载的 `runtime.json`，页面不会读取或回显已有值。留空后保存表示不修改；“删除覆盖”会恢复启动环境变量或内置地址。密钥修改后下一次相关请求生效。</p>
+                <div class="secret-field-grid">
+                  <label class="config-input-field secret-proxy-toggle"><span>SOCKS5 代理开关</span><span class="secret-proxy-toggle-line"><input id="proxy-enabled" type="checkbox" data-proxy-enabled>启用 SOCKS5 代理</span><small id="proxy-toggle-status" data-proxy-toggle-status>读取状态中</small></label>
+                  <label class="config-input-field"><span>SOCKS5 代理地址</span><input type="password" autocomplete="new-password" data-secret-field="SOCKS5_PROXY" placeholder="socks5://host:port"><small data-secret-status="SOCKS5_PROXY">读取状态中</small></label>
+                  <label class="config-input-field"><span>Gemini API Key</span><input type="password" autocomplete="new-password" data-secret-field="GEMINI_API_KEY" placeholder="仅输入新值，不回显现有值"><small data-secret-status="GEMINI_API_KEY">读取状态中</small></label>
+                  <label class="config-input-field"><span>OpenAI / 兼容 API Key</span><input type="password" autocomplete="new-password" data-secret-field="OPENAI_API_KEY" placeholder="仅输入新值，不回显现有值"><small data-secret-status="OPENAI_API_KEY">读取状态中</small></label>
+                  <label class="config-input-field"><span>Groq API Key</span><input type="password" autocomplete="new-password" data-secret-field="GROQ_API_KEY" placeholder="仅输入新值，不回显现有值"><small data-secret-status="GROQ_API_KEY">读取状态中</small></label>
+                  <label class="config-input-field"><span>智谱 API Key</span><input type="password" autocomplete="new-password" data-secret-field="ZHIPU_API_KEY" placeholder="仅输入新值，不回显现有值"><small data-secret-status="ZHIPU_API_KEY">读取状态中</small></label>
+                  <label class="config-input-field"><span>Google Cloud Translation API Key</span><input type="password" autocomplete="new-password" data-secret-field="GOOGLE_TRANSLATE_API_KEY" placeholder="普通翻译官方 v2 API"><small data-secret-status="GOOGLE_TRANSLATE_API_KEY">读取状态中</small></label>
+                  <label class="config-input-field"><span>Google 语音 / Cloud TTS API Key</span><input type="password" autocomplete="new-password" data-secret-field="GOOGLE_CLOUD_TTS_API_KEY" placeholder="仅输入新值，不回显现有值"><small data-secret-status="GOOGLE_CLOUD_TTS_API_KEY">读取状态中</small></label>
+                  <label class="config-input-field"><span>Gemini 上游基础地址</span><input type="url" data-secret-field="GEMINI_API_BASE_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="GEMINI_API_BASE_URL">读取状态中</small></label>
+                  <label class="config-input-field"><span>OpenAI Chat 请求地址</span><input type="url" data-secret-field="OPENAI_CHAT_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="OPENAI_CHAT_URL">读取状态中</small></label>
+                  <label class="config-input-field"><span>OpenAI Responses 请求地址</span><input type="url" data-secret-field="OPENAI_RESPONSES_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="OPENAI_RESPONSES_URL">读取状态中</small></label>
+                  <label class="config-input-field"><span>OpenAI 转写请求地址</span><input type="url" data-secret-field="OPENAI_TRANSCRIPTIONS_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="OPENAI_TRANSCRIPTIONS_URL">读取状态中</small></label>
+                  <label class="config-input-field"><span>OpenAI 模型列表地址</span><input type="url" data-secret-field="OPENAI_MODELS_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="OPENAI_MODELS_URL">读取状态中</small></label>
+                  <label class="config-input-field"><span>Google Cloud TTS 基础地址</span><input type="url" data-secret-field="GOOGLE_CLOUD_TTS_BASE_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="GOOGLE_CLOUD_TTS_BASE_URL">读取状态中</small></label>
+                  <label class="config-input-field"><span>Groq 上游基础地址</span><input type="url" data-secret-field="GROQ_API_BASE_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="GROQ_API_BASE_URL">读取状态中</small></label>
+                  <label class="config-input-field"><span>智谱上游基础地址</span><input type="url" data-secret-field="ZHIPU_API_BASE_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="ZHIPU_API_BASE_URL">读取状态中</small></label>
+                </div>
+                <div class="config-actions"><button id="secret-config-save" class="primary" type="button">保存密钥、地址与代理开关</button></div>
+              </section>
             <p id="runtime-config-health" class="config-health" role="alert"></p>
             <p id="model-config-health" class="config-health" role="alert"></p>
             <div id="config-explicit-view" class="config-view" role="tabpanel" aria-labelledby="config-form-mode">
@@ -208,34 +231,12 @@
               <label class="config-label" for="runtime-config-json">运行配置 JSON <textarea id="runtime-config-json" spellcheck="false" rows="18" aria-describedby="runtime-config-help runtime-config-status"></textarea></label>
               <p id="runtime-config-help" class="hint">保存保留原文件的 `_comments` 与 `secrets`；保存成功后下一次相关请求生效。无效配置会保留上一份有效配置。</p>
               <div class="config-actions"><button id="runtime-config-reload" class="secondary" type="button">重新读取</button><button id="runtime-config-format" class="secondary" type="button">格式化 JSON</button><button id="runtime-config-save" class="primary" type="button">保存配置文件</button></div>
-              <section class="secret-settings" aria-labelledby="secret-settings-title">
-                <div class="panel-heading"><h4 id="secret-settings-title">服务端密钥与上游地址</h4><button id="secret-config-reload" class="secondary" type="button">刷新状态</button></div>
-                <p class="hint">密钥只写入服务器挂载的 `runtime.json`，页面不会读取或回显已有值。留空后保存表示不修改；“删除覆盖”会恢复启动环境变量或内置地址。密钥修改后下一次相关请求生效。</p>
-                <div class="secret-field-grid">
-                  <label class="config-input-field"><span>Gemini API Key</span><input type="password" autocomplete="new-password" data-secret-field="GEMINI_API_KEY" placeholder="仅输入新值，不回显现有值"><small data-secret-status="GEMINI_API_KEY">读取状态中</small></label>
-                  <label class="config-input-field"><span>OpenAI / 兼容 API Key</span><input type="password" autocomplete="new-password" data-secret-field="OPENAI_API_KEY" placeholder="仅输入新值，不回显现有值"><small data-secret-status="OPENAI_API_KEY">读取状态中</small></label>
-                  <label class="config-input-field"><span>Groq API Key</span><input type="password" autocomplete="new-password" data-secret-field="GROQ_API_KEY" placeholder="仅输入新值，不回显现有值"><small data-secret-status="GROQ_API_KEY">读取状态中</small></label>
-                  <label class="config-input-field"><span>智谱 API Key</span><input type="password" autocomplete="new-password" data-secret-field="ZHIPU_API_KEY" placeholder="仅输入新值，不回显现有值"><small data-secret-status="ZHIPU_API_KEY">读取状态中</small></label>
-                  <label class="config-input-field"><span>Google Cloud Translation API Key</span><input type="password" autocomplete="new-password" data-secret-field="GOOGLE_TRANSLATE_API_KEY" placeholder="普通翻译官方 v2 API"><small data-secret-status="GOOGLE_TRANSLATE_API_KEY">读取状态中</small></label>
-                  <label class="config-input-field"><span>Google 语音 / Cloud TTS API Key</span><input type="password" autocomplete="new-password" data-secret-field="GOOGLE_CLOUD_TTS_API_KEY" placeholder="仅输入新值，不回显现有值"><small data-secret-status="GOOGLE_CLOUD_TTS_API_KEY">读取状态中</small></label>
-                  <label class="config-input-field"><span>Gemini 上游基础地址</span><input type="url" data-secret-field="GEMINI_API_BASE_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="GEMINI_API_BASE_URL">读取状态中</small></label>
-                  <label class="config-input-field"><span>OpenAI Chat 请求地址</span><input type="url" data-secret-field="OPENAI_CHAT_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="OPENAI_CHAT_URL">读取状态中</small></label>
-                  <label class="config-input-field"><span>OpenAI Responses 请求地址</span><input type="url" data-secret-field="OPENAI_RESPONSES_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="OPENAI_RESPONSES_URL">读取状态中</small></label>
-                  <label class="config-input-field"><span>OpenAI 转写请求地址</span><input type="url" data-secret-field="OPENAI_TRANSCRIPTIONS_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="OPENAI_TRANSCRIPTIONS_URL">读取状态中</small></label>
-                  <label class="config-input-field"><span>OpenAI 模型列表地址</span><input type="url" data-secret-field="OPENAI_MODELS_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="OPENAI_MODELS_URL">读取状态中</small></label>
-                  <label class="config-input-field"><span>Google Cloud TTS 基础地址</span><input type="url" data-secret-field="GOOGLE_CLOUD_TTS_BASE_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="GOOGLE_CLOUD_TTS_BASE_URL">读取状态中</small></label>
-                  <label class="config-input-field"><span>Groq 上游基础地址</span><input type="url" data-secret-field="GROQ_API_BASE_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="GROQ_API_BASE_URL">读取状态中</small></label>
-                  <label class="config-input-field"><span>智谱上游基础地址</span><input type="url" data-secret-field="ZHIPU_API_BASE_URL" placeholder="留空使用启动配置/默认地址"><small data-secret-status="ZHIPU_API_BASE_URL">读取状态中</small></label>
-                  <label class="config-input-field"><span>SOCKS5 代理</span><input type="password" autocomplete="new-password" data-secret-field="SOCKS5_PROXY" placeholder="socks5://host:port"><small data-secret-status="SOCKS5_PROXY">读取状态中</small></label>
-                </div>
-                <div class="config-actions"><button id="secret-config-save" class="primary" type="button">保存密钥与地址</button></div>
-              </section>
-                  <label class="config-label model-config-file-label" for="model-config-json">模型与缓存 `.env` JSON <textarea id="model-config-json" spellcheck="false" rows="12" aria-describedby="model-config-help runtime-config-status"></textarea></label>
+              <label class="config-label model-config-file-label" for="model-config-json">模型与缓存 `.env` JSON <textarea id="model-config-json" spellcheck="false" rows="12" aria-describedby="model-config-help runtime-config-status"></textarea></label>
                   <p id="model-config-help" class="hint">只包含默认模型、兜底模型和共享缓存参数；保存会原子更新挂载的 `.env`，不会返回或修改 API Key。</p>
                   <div class="config-actions"><button id="model-config-file-reload" class="secondary" type="button">重新读取模型文件</button><button id="model-config-file-format" class="secondary" type="button">格式化 JSON</button><button id="model-config-file-save" class="primary" type="button">保存模型文件</button></div>
             </div>
             <p id="runtime-config-status" class="config-status" role="status" aria-live="polite"></p>
-            <details class="config-reference"><summary>查看参数生效说明</summary><div id="config-reference-body" class="hint">模型、提示词、缓存、备份和显示字段下一次相关请求生效；插件约15秒应用配置。密钥、上游地址和代理可在“配置文件”的专用区域只写更新。访问令牌、端口、数据库路径、工作空间和挂载路径仍需修改部署配置并重建容器。修改默认模型时，runtime.json 中已有的明确模型覆盖继续优先；旧译文和缓存不会自动全部重算。</div></details>
+            <details class="config-reference"><summary>查看参数生效说明</summary><div id="config-reference-body" class="hint">模型、提示词、缓存、备份和显示字段下一次相关请求生效；插件约15秒应用配置。密钥、上游地址和代理可在本页共用的“服务端密钥与上游地址”区域只写更新。访问令牌、端口、数据库路径、工作空间和挂载路径仍需修改部署配置并重建容器。修改默认模型时，runtime.json 中已有的明确模型覆盖继续优先；旧译文和缓存不会自动全部重算。</div></details>
           </section>
         </div>
         <footer class="workspace-footer"><span>niuniu · 服务器只读资料库</span><span>附件仅保存链接；@lid 为隐私标识，不代表手机号。</span></footer>

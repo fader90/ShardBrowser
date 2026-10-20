@@ -230,7 +230,7 @@
 
 ## 打包当前版本
 
-在插件目录执行 `python3 scripts/package-extension.py`，脚本读取 `manifest.json` 的插件版本，并写入 `artifacts/README.md` 指定的正式归档分类目录。包内容验证通过后，旧版 ZIP 移入 `.artifacts-archive/package-versions/`；交付目录只保留最新插件包、说明和校验文件。
+在插件目录执行 `python3 scripts/package-extension.py`，脚本读取 `manifest.json` 的插件版本，并在正式归档分类目录同时生成 ZIP 和可直接加载的 `niuniu-extension/` 文件夹。该文件夹完整复制插件文件，`manifest.json` 位于根目录，可直接在 Chrome“加载已解压的扩展程序”中选择。旧版 ZIP 和旧加载目录移入 `.artifacts-archive/package-versions/`。
 
 ## 修改
 

@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, createPublicKey, verify, randomBytes } from 'node:crypto';
+import { generateKeyPairSync, createPublicKey, verify, randomBytes, createHash, createDecipheriv } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { createConnection } from 'node:net';
 import { createLicenseServer } from '../server.mjs';
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -25,10 +26,15 @@ async function fixture(t, options = {}) {
   const close = () => new Promise(resolve => server.close(resolve));
   t.after(async () => { await close(); rmSync(dataDir, { recursive: true, force: true }); });
   return {
+    get base() { return base; },
+    get server() { return server; },
     async request(path, body, auth = false, extra = {}) {
-      if (body && ['/v1/activate', '/v1/refresh'].includes(path)) body = { nonce: randomBytes(32).toString('hex'), ...body };
+      if (body && ['/v1/activate', '/v1/refresh', '/v1/network-config/check'].includes(path)) body = { nonce: randomBytes(32).toString('hex'), ...body };
       const res = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { ...(auth ? { Authorization: 'Bearer ' + adminToken } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-      return { status: res.status, body: await res.json(), headers: res.headers };
+      const text = await res.text();
+      let responseBody;
+      try { responseBody = JSON.parse(text); } catch { responseBody = text; }
+      return { status: res.status, body: responseBody, headers: res.headers };
     },
     advance(seconds) { time += seconds; },
     now() { return time; },
@@ -42,6 +48,114 @@ function claims(reply) {
   assert.equal(JSON.parse(Buffer.from(head, 'base64url')).alg, 'EdDSA');
   return JSON.parse(Buffer.from(body, 'base64url'));
 }
+function networkClaims(reply, activationToken = reply.activation_token) {
+  const encrypted = claims(reply).network_config_encrypted.split('.').map(value => Buffer.from(value, 'base64url'));
+  const key = createHash('sha256').update('niuniu-network-config-v1:' + activationToken).digest();
+  const decipher = createDecipheriv('aes-256-gcm', key, encrypted[0]); decipher.setAuthTag(encrypted[1]);
+  return JSON.parse(Buffer.concat([decipher.update(encrypted[2]), decipher.final()]));
+}
+test('quick network check returns no certificate when unchanged and signed config immediately when route changes', async t => {
+  const f = await fixture(t);
+  const key = await f.create();
+  const activated = await f.request('/v1/activate', { code: key.code, device_id: device, device_name: 'Fast route device' });
+  const initialClaims = claims(activated.body);
+  const initialConfig = networkClaims(activated.body);
+  assert.equal(initialClaims.network_config_version, initialConfig.version);
+  const request = { activation_id: initialClaims.activation_id, activation_token: activated.body.activation_token, device_id: device, network_config_version: initialConfig.version, nonce: randomBytes(32).toString('hex') };
+  const unchanged = await f.request('/v1/network-config/check', request);
+  assert.equal(unchanged.status, 200); assert.equal(unchanged.body.updated, false); assert.equal(unchanged.body.version, initialConfig.version);
+  assert.equal('certificate' in unchanged.body, false);
+  const changed = await f.request('/v1/admin/network-config', {
+    enabled: true, rotation_enabled: false, selected_proxy_id: 'new-exit', pre_proxy_id: '', geo_provider: 'ipwho.is',
+    proxies: [{ id: 'new-exit', label: 'new exit', endpoint: 'socks5h://new.example:1080', username: 'u', password: 'p' }],
+  }, true);
+  assert.equal(changed.status, 200);
+  const quick = await f.request('/v1/network-config/check', request);
+  assert.equal(quick.status, 200); assert.equal(quick.body.updated, true);
+  const freshClaims = claims(quick.body);
+  const freshConfig = networkClaims(quick.body, activated.body.activation_token);
+  assert.equal(freshClaims.nonce, request.nonce);
+  assert.equal(freshClaims.network_config_version, quick.body.version);
+  assert.notEqual(quick.body.version, initialConfig.version);
+  assert.equal(freshConfig.selected_proxy, 'socks5h://u:p@new.example:1080');
+  const again = await f.request('/v1/network-config/check', { ...request, network_config_version: quick.body.version });
+  assert.equal(again.body.updated, false, 'the same version is not repeatedly signed or written');
+  assert.equal((await f.request('/v1/network-config/check', { ...request, activation_token: 'bad' })).status, 403);
+});
+test('Hysteria sharing options normalize for validation, persistence and existing desktop clients', async t => {
+  const f = await fixture(t);
+  const config = { enabled: true, rotation_enabled: false, selected_proxy_id: 'share', pre_proxy_id: '', geo_provider: 'ipwho.is', proxies: [
+    { id: 'share', label: '分享节点', endpoint: 'hysteria2://proxy.example:443?peer=www.bing.com&insecure=1&fastopen=1&upmbps=55&downmbps=200&keepalive=60', password: 'test-share-auth' },
+  ] };
+  const saved = await f.request('/v1/admin/network-config', config, true);
+  assert.equal(saved.status, 200);
+  const url = new URL(saved.body.proxies[0].endpoint);
+  assert.equal(url.searchParams.get('sni'), 'www.bing.com'); assert.equal(url.searchParams.get('insecure'), '1');
+  assert.deepEqual([...url.searchParams.keys()].sort(), ['insecure', 'sni']);
+  assert.doesNotMatch(JSON.stringify(saved.body), /test-share-auth/);
+  const issued = await f.create();
+  const activated = await f.request('/v1/activate', { code: issued.code, device_id: device, device_name: 'Share import test' });
+  assert.equal(activated.status, 200);
+  const delivered = new URL(networkClaims(activated.body).selected_proxy);
+  assert.equal(decodeURIComponent(delivered.username), 'test-share-auth');
+  assert.equal(delivered.searchParams.get('sni'), 'www.bing.com');
+  assert.deepEqual([...delivered.searchParams.keys()].sort(), ['insecure', 'sni']);
+  for (const suffix of ['&unknown=1', '&fastopen=bad', '&upmbps=-1', '&keepalive=oops']) {
+    const bad = structuredClone(config); bad.proxies[0].endpoint += suffix;
+    assert.equal((await f.request('/v1/admin/network-config', bad, true)).status, 400);
+  }
+  config.proxies[0].endpoint += '&sni=explicit.example';
+  const explicit = await f.request('/v1/admin/network-config', config, true);
+  assert.equal(explicit.status, 200);
+  assert.equal(new URL(explicit.body.proxies[0].endpoint).searchParams.get('sni'), 'explicit.example');
+});
+test('global routing and per-license overrides select nodes, disable rotation, and keep Hysteria secrets private', async t => {
+  const f = await fixture(t);
+  const first = await f.create({ label: '网络路由甲客户' });
+  const second = await f.create({ label: '网络路由乙客户' });
+  const config = { enabled: true, rotation_enabled: false, selected_proxy_id: 'https', pre_proxy_id: 'pre', geo_provider: 'ipwho.is', proxies: [
+    { id: 'pre', label: '前置', endpoint: 'socks5h://pre.example:1080', username: 'user', password: 'secret-pre' },
+    { id: 'https', label: 'HTTPS', endpoint: 'https://exit.example:443', username: 'user', password: 'secret-main' },
+    { id: 'hy', label: 'HY2', endpoint: 'hysteria2://hy.example:443?sni=cdn.example&obfs=salamander&obfs-password=secret-obfs', password: 'secret-hy' },
+  ] };
+  const saved = await f.request('/v1/admin/network-config', config, true);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.rotation_enabled, false);
+  assert.equal(saved.body.selected_proxy_id, 'https');
+  assert.equal(saved.body.pre_proxy_id, 'pre');
+  assert.doesNotMatch(JSON.stringify(saved.body), /secret-pre|secret-main|secret-obfs|secret-hy/);
+  const inherited = await f.request('/v1/admin/network-config?license_id=' + first.id, undefined, true);
+  assert.equal(inherited.body.inherit_global, true);
+  assert.equal((await f.request('/v1/admin/network-config', { ...config, scope: 'license', license_id: first.id, enabled: false }, true)).status, 200);
+  let activated = await f.request('/v1/activate', { code: first.code, device_id: device, device_name: 'Override device' });
+  assert.equal(networkClaims(activated.body).enabled, false);
+  activated = await f.request('/v1/activate', { code: second.code, device_id: device, device_name: 'Global device' });
+  const route = networkClaims(activated.body);
+  assert.equal(route.rotation_enabled, false);
+  assert.equal(new URL(route.selected_proxy).hostname, 'exit.example');
+  assert.equal(new URL(route.pre_proxy).hostname, 'pre.example');
+  assert.equal((await f.request('/v1/admin/network-config', { scope: 'license', license_id: first.id, inherit_global: true }, true)).body.inherit_global, true);
+  const search = await f.request('/v1/admin/network-config/licenses?query=' + encodeURIComponent('网络路由甲'), undefined, true);
+  assert.equal(search.body.licenses[0].id, first.id);
+  const invalidSelection = await f.request('/v1/admin/network-config', { ...config, selected_proxy_id: 'pre' }, true);
+  assert.equal(invalidSelection.status, 400, 'same node cannot be primary and pre proxy');
+  const rotating = await f.request('/v1/admin/network-config', { ...config, rotation_enabled: true }, true);
+  assert.equal(rotating.status, 200);
+  activated = await f.request('/v1/activate', { code: first.code, device_id: device, device_name: 'Restored global device' });
+  const rotated = networkClaims(activated.body);
+  assert.equal(rotated.proxies.length, 2, 'pre node is excluded from primary rotation');
+  const hy = new URL(rotated.proxies.find(value => value.startsWith('hysteria2:')));
+  assert.equal(decodeURIComponent(hy.username), 'secret-hy');
+  assert.equal(hy.searchParams.get('obfs-password'), 'secret-obfs');
+  const read = await f.request('/v1/admin/network-config', undefined, true);
+  assert.doesNotMatch(JSON.stringify(read.body), /secret-pre|secret-main|secret-obfs|secret-hy/);
+  const retained = await f.request('/v1/admin/network-config', { ...read.body, proxies: read.body.proxies.map(proxy => ({ ...proxy, username: '', password: '' })) }, true);
+  assert.equal(retained.status, 200, 'blank fields preserve credentials and obfuscation password');
+  const tcpOnlyPre = { ...config, pre_proxy_id: 'https', selected_proxy_id: 'hy' };
+  assert.equal((await f.request('/v1/admin/network-config', tcpOnlyPre, true)).body.error, 'network_chain_requires_udp');
+  await f.restart();
+  assert.equal((await f.request('/v1/admin/network-config', undefined, true)).body.rotation_enabled, true);
+});
 test('authentication, payload validation, origin and secret exposure boundaries', async t => {
   const f = await fixture(t);
   assert.equal((await f.request('/health')).status, 200);
@@ -53,10 +167,101 @@ test('authentication, payload validation, origin and secret exposure boundaries'
   assert.equal((await f.request('/v1/admin/licenses', { label: 'x'.repeat(9000) }, true)).status, 413);
   const key = await f.create();
   const list = await f.request('/v1/admin/licenses', undefined, true);
+  assert.equal(list.status, 200);
+  assert.equal(list.body.licenses[0].id, key.id);
+  assert.deepEqual(list.body.licenses[0].activations, []);
   const raw = JSON.stringify(list.body);
   assert.ok(!raw.includes(key.code)); assert.ok(!raw.includes('code_hash')); assert.ok(!raw.includes('token_hash'));
   const pub = await f.request('/v1/admin/public-key', undefined, true);
   assert.equal(pub.body.public_key, createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }));
+});
+
+test('network proxy pool hot updates, redacts credentials, and encrypts per-device signed delivery', async t => {
+  const f = await fixture(t);
+  let result = await f.request('/v1/admin/network-config', undefined, true);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.geo_provider, 'ipwho.is');
+  assert.deepEqual(result.body.proxies, []);
+  result = await f.request('/v1/admin/network-config', {
+    enabled: true, rotation: 'round_robin', geo_provider: 'ipwho.is',
+    proxies: [{ id: 'proxy-one', label: 'US exit', endpoint: 'socks5h://proxy.example:1080', username: 'agent', password: 'secret-credential' }],
+  }, true);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.proxies[0].password_configured, true);
+  assert.equal(result.body.proxies[0].username_configured, true);
+  assert.doesNotMatch(JSON.stringify(result.body), /secret-credential|agent/);
+  result = await f.request('/v1/admin/network-config', {
+    enabled: true, rotation: 'round_robin', geo_provider: 'ipwho.is',
+    proxies: [{ id: 'proxy-one', label: 'US exit', endpoint: 'socks5h://proxy.example:1080', username: '', password: '' }],
+  }, true);
+  assert.equal(result.body.proxies[0].password_configured, true, 'empty password preserves the saved secret');
+  const key = await f.create();
+  const activated = await f.request('/v1/activate', { code: key.code, device_id: device, device_name: 'Proxy config device' });
+  const activatedClaims = claims(activated.body);
+  assert.equal(activated.status, 200);
+  assert.doesNotMatch(JSON.stringify(activatedClaims), /secret-credential|agent/);
+  assert.ok(activatedClaims.network_config_encrypted);
+  const refreshed = await f.request('/v1/refresh', { device_id:device, activation_id:activatedClaims.activation_id, activation_token:activated.body.activation_token });
+  const refreshedClaims = claims(refreshed.body);
+  assert.notEqual(refreshedClaims.network_config_encrypted, activatedClaims.network_config_encrypted, 'credential-bound ciphertext uses a fresh nonce');
+  assert.equal('network_config' in refreshedClaims, false);
+  assert.doesNotMatch(JSON.stringify(refreshedClaims), /secret-credential|agent/);
+  assert.equal((await f.request('/v1/admin/network-config', { enabled:true, rotation:'bad', geo_provider:'ipwho.is', proxies:[] }, true)).status, 400);
+  assert.equal((await f.request('/v1/admin/network-config', { enabled:true, rotation:'random', geo_provider:'ipwho.is', proxies:[] }, true)).body.error, 'network_proxy_required');
+  assert.equal((await f.request('/v1/admin/network-config', { enabled:false, rotation:'random', geo_provider:'ipwho.is', proxies:[{id:'bad',label:'bad',endpoint:'file:///etc/passwd'}] }, true)).body.error, 'invalid_network_proxy');
+});
+test('admin route accepts both slash styles and caches static assets briefly', async t => {
+  const f = await fixture(t);
+  const slashless = await f.request('/admin');
+  assert.equal(slashless.status, 200);
+  assert.match(slashless.body, /授权管理/);
+  assert.equal(slashless.headers.get('cache-control'), 'no-cache');
+  assert.match(slashless.headers.get('content-security-policy'), /img-src 'self'/);
+  const page = await f.request('/admin/');
+  assert.equal(page.status, 200);
+  assert.equal(page.body, slashless.body);
+  assert.match(page.body, /授权管理/);
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
+  const versionedScript = page.body.match(/src="(\/admin\/app\.js\?v=[a-f0-9]+)"/)[1];
+  const versioned = await f.request(versionedScript);
+  assert.match(versioned.headers.get('cache-control'), /immutable/);
+  assert.match(versioned.headers.get('content-encoding'), /gzip/);
+  const revalidated = await f.request(versionedScript, undefined, false, { 'If-None-Match':versioned.headers.get('etag') });
+  assert.equal(revalidated.status, 304);
+  const identity = await f.request(versionedScript, undefined, false, { 'Accept-Encoding':'gzip;q=0' });
+  assert.equal(identity.headers.get('content-encoding'), null);
+  assert.equal(identity.body, versioned.body);
+  const asset = await f.request('/admin/app.js');
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers.get('cache-control'), /max-age=300/);
+  const favicon = await f.request('/admin/favicon.ico');
+  assert.equal(favicon.status, 200);
+  assert.equal(favicon.headers.get('content-type'), 'image/x-icon');
+  assert.match(favicon.headers.get('cache-control'), /max-age=300/);
+  const captcha = await f.request('/v1/admin/captcha');
+  assert.equal(captcha.headers.get('cache-control'), 'no-store');
+  const list = await f.request('/v1/admin/licenses', undefined, true);
+  assert.equal(list.headers.get('cache-control'), 'no-store');
+});
+test('request logs identify refresh triggers without recording credentials or device identifiers', async t => {
+  const lines = [];
+  const originalLog = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  try {
+    const f = await fixture(t);
+    const key = await f.create();
+    const activated = await f.request('/v1/activate', { code: key.code, device_id: device, device_name: 'Log test' }, false, { 'X-License-Trigger': 'activate' });
+    const c = claims(activated.body);
+    await f.request('/v1/refresh', { device_id: device, activation_id: c.activation_id, activation_token: activated.body.activation_token }, false, { 'X-License-Trigger': 'periodic' });
+    await f.request('/v1/refresh', { device_id: device, activation_id: c.activation_id, activation_token: activated.body.activation_token }, false, { 'X-License-Trigger': 'launch' });
+  } finally {
+    console.log = originalLog;
+  }
+  const output = lines.join('\n');
+  assert.match(output, /"path":"\/v1\/activate"/);
+  assert.match(output, /"path":"\/v1\/refresh".*"trigger":"periodic"/);
+  assert.match(output, /"path":"\/v1\/refresh".*"trigger":"launch"/);
+  assert.doesNotMatch(output, /NN-|test-only-|activation_token|device_id|"code"/);
 });
 test('first activation starts term, binds one device and survives restart', async t => {
   const f = await fixture(t); const key = await f.create();
@@ -261,4 +466,46 @@ test('rebinding the same device restores its saved client credential', async t =
   assert.equal(restored.status, 200);
   assert.equal(claims(restored.body).status, 'active');
   assert.equal(claims(restored.body).activation_id, firstClaims.activation_id);
+});
+
+ test('proxy credentials preserve significant spaces through persistence and encrypted delivery', async t => {
+  const f=await fixture(t);
+  const password='  significant spaces  ';
+  const settings={enabled:true,rotation:'round_robin',geo_provider:'ipwho.is',proxies:[{id:'spaces',endpoint:'socks5h://proxy.example:1080',username:'proxyuser',password}]};
+  assert.equal((await f.request('/v1/admin/network-config',settings,true)).status,200);
+  await f.restart();
+  const license=await f.create();
+  const activated=(await f.request('/v1/activate',{code:license.code,device_id:device,device_name:'Credential device'})).body;
+  const c=claims(activated);
+  const [iv,tag,encrypted]=c.network_config_encrypted.split('.').map(part=>Buffer.from(part,'base64url'));
+  const key=createHash('sha256').update('niuniu-network-config-v1:'+activated.activation_token).digest();
+  const decipher=createDecipheriv('aes-256-gcm',key,iv);decipher.setAuthTag(tag);
+  const value=JSON.parse(Buffer.concat([decipher.update(encrypted),decipher.final()]).toString());
+  assert.equal(decodeURIComponent(new URL(value.proxies[0]).password),password);
+ });
+ test('summary refreshes after mutations and diagnostic responses carry correlation and timing',async t=>{
+  const f=await fixture(t);
+  assert.equal((await f.request('/v1/admin/summary',undefined,true)).body.all,0);
+  await f.create();
+  const summary=await f.request('/v1/admin/summary',undefined,true);
+  assert.equal(summary.body.all,1);
+  assert.match(summary.headers.get('x-request-id'),/^[a-f0-9]{16}$/);
+  assert.match(summary.headers.get('server-timing'),/^app;dur=/);
+  const root=await f.request('/');assert.equal(root.status,200);assert.match(root.body,/授权管理/);
+  assert.equal((await f.request('/favicon.ico')).headers.get('content-type'),'image/x-icon');
+ });
+
+test('interrupted request uploads are correlated and logged without exposing their body',async t=>{
+  const f=await fixture(t);let resolve, timer;
+  const logged=new Promise((done,reject)=>{resolve=done;timer=setTimeout(()=>reject(new Error('aborted request was not logged')),2000);});
+  const original=console.log;
+  console.log=line=>{const entry=JSON.parse(line);if(entry.event==='request_aborted')resolve(entry);};
+  const socket=createConnection({host:'127.0.0.1',port:new URL(f.base).port});
+  try {
+    await once(socket,'connect');const received=once(f.server,'request');
+    socket.write('POST /v1/admin/network-config HTTP/1.1\r\nHost: '+new URL(f.base).host+'\r\nAuthorization: Bearer '+adminToken+'\r\nContent-Type: application/json\r\nContent-Length: 10000\r\n\r\n{"password":"test-upload-secret"');
+    await received;socket.destroy();
+    const entry=await logged;assert.equal(entry.status,499);assert.match(entry.request_id,/^[a-f0-9]{16}$/);
+    assert.equal(entry.path,'/v1/admin/network-config');assert.doesNotMatch(JSON.stringify(entry),/test-upload-secret/);
+  } finally { clearTimeout(timer);socket.destroy();console.log=original; }
 });

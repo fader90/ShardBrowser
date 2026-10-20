@@ -24,6 +24,10 @@ test("8787系统配置接口读取并保存业务热配置，不返回secrets",a
   const post=async body=>{const res=await fetch(url+"/admin/api/runtime-config",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify(body)});return {status:res.status,data:await res.json()};};
   const initial=await post({});assert.equal(initial.status,200);assert.equal(initial.data.config.secrets,undefined);assert.equal(initial.data.config.ai.temperature,0.4);
   assert.ok(initial.data.defaults.ai.rolePrompt);assert.equal(initial.data.defaults.ai.ttsSpeakingRate,1);
+  assert.equal(initial.data.defaults.backup.enabled,true);assert.equal(initial.data.defaults.backup.autoBackup,true);
+  assert.equal(initial.data.defaults.backup.batchSize,50);
+  for(const [key,value] of Object.entries(initial.data.defaults.backup))if(key.startsWith('include'))assert.equal(value,true,key);
+  assert.equal(initial.data.config.backup.enabled,undefined);
   const saved=await post({config:{ai:{temperature:0.2},backup:{autoBackup:true,intervalSeconds:5}}});assert.equal(saved.status,200);assert.equal(saved.data.config.ai.temperature,0.2);
   const raw=JSON.parse(fs.readFileSync(runtimePath,"utf8"));assert.equal(raw.secrets.OPENAI_API_KEY,"server-only");assert.equal(raw._comments["ai.temperature"],"测试说明");assert.equal(raw.ai.temperature,0.2);
   const modelRead=await (async()=>{const res=await fetch(url+"/admin/api/model-config",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:"{}"});return {status:res.status,data:await res.json()};})();assert.equal(modelRead.status,200);assert.equal(modelRead.data.config.OPENAI_DEFAULT_TEXT_MODEL,"test-default");

@@ -36,6 +36,7 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
     ['/admin/', ['admin/index.html', 'text/html; charset=utf-8']],
     ['/admin/app.js', ['admin/app.js', 'text/javascript; charset=utf-8']],
     ['/admin/network.js', ['admin/network.js', 'text/javascript; charset=utf-8']],
+    ['/admin/inline-network.js', ['admin/inline-network.js', 'text/javascript; charset=utf-8']],
     ['/admin/proxy-url.js', ['admin/proxy-url.js', 'text/javascript; charset=utf-8']],
     ['/admin/style.css', ['admin/style.css', 'text/css; charset=utf-8']],
     ['/admin/auth.css', ['admin/auth.css', 'text/css; charset=utf-8']],

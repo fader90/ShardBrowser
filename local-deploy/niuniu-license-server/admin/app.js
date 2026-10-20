@@ -1,10 +1,28 @@
+import { createNetworkUI } from './network.js?v=1.4.1';
+import { createInlineNetworkUI } from './inline-network.js?v=1.4.1';
+
 let token = '';
 let licenses = [];
+let summary = {all:0,active:0,pending:0,expiring:0,disabled:0,devices:0};
+let cursors = [null];
+let hasMore = false;
+let nextCursor = null;
+let loadVersion = 0;
+let loadController = null;
+let detailVersion = 0;
+let cacheVersion = 0;
+let summaryVersion = 0;
+let summaryPending = null;
+const detailCache = new Map();
+const detailPending = new Map();
+let searchTimer;
+const pageCache = new Map();
 let total = 0;
 let selected = new Set();
 let filter = 'all';
 let page = 1;
 let detailId = null;
+let detailRow = null;
 let action = null;
 let preview = null;
 let unbindTarget = null;
@@ -16,7 +34,18 @@ const busyDialogs = new Set();
 const $ = id => document.getElementById(id);
 const SESSION_TOKEN_KEY = 'niuniu-license-admin-token';
 const messages = {
+  network_node_in_use: '所选节点仍被全局或客户出口规则使用，请先移除规则引用。',
+  network_node_not_found: '节点不存在或已被删除，请刷新后重试。',
+  network_node_in_use: '所选节点仍被全局或客户出口规则使用，请先在规则中移除；本次没有删除任何节点。',
+  network_node_not_found: '节点不存在或已被删除，请刷新后重新选择。',
+  probe_busy: '其他节点正在验证，请稍后重试。',
+  invalid_network_settings: '请检查出口开关、主节点、轮循和 Geo-IP 配置。',
+  invalid_network_proxy: '节点地址或参数无效。支持 SOCKS5、HTTP、HTTPS 和 Hysteria 2；Hysteria 支持 peer/sni、insecure、obfs 和 obfs-password。',
+  network_proxy_required: '启用软件出口前，请选择主节点或开启轮循并添加节点。',
+  network_chain_requires_udp: 'Hysteria 2 主节点使用 UDP，请选择 SOCKS5 或 Hysteria 2 前置节点，或关闭前置。HTTP/HTTPS 前置仅支持 TCP。',
+  origin_denied: '请求来源与服务地址不一致，请检查反向代理是否保留原始 Host。',
   unauthorized: '管理令牌不正确或已失效，请重新登录。', rate_limited: '操作过于频繁，请一分钟后重试。',
+  search_too_short: '请输入至少 3 个字符进行搜索，可搜索客户、码尾号或设备。',
   invalid_value: '请检查客户备注、授权期限和设备数量。', not_found: '记录不存在，请刷新列表。', internal_error: '服务器处理失败，请稍后重试。',
   renewal_would_expire: '减期后授权将到期或已过期，请输入更小的减期天数。',
   device_limit_below_bound: '设备上限不能低于当前绑定数量，请先在详情中解绑多余设备。整个批次均未修改。',
@@ -26,11 +55,11 @@ const messages = {
   invalid_selection: '请选择 1–100 条不同的授权。', preview_required: '请先预览，再确认提交。', invalid_action: '当前操作不受支持，请刷新页面。',
 };
 const stateText = { active: '使用中', pending: '待激活', expired: '已到期', disabled: '已停用', expiring: '即将到期' };
-function state(row) {
+function state(row, now = Date.now() / 1000) {
   if (row.disabled) return 'disabled';
-  if (row.expires_at !== null && row.expires_at <= Date.now() / 1000) return 'expired';
+  if (row.expires_at !== null && row.expires_at <= now) return 'expired';
   if (row.activated_at === null) return 'pending';
-  if (row.expires_at !== null && row.expires_at <= Date.now() / 1000 + 7 * 86400) return 'expiring';
+  if (row.expires_at !== null && row.expires_at <= now + 7 * 86400) return 'expiring';
   return 'active';
 }
 function message(text, error = false) { $('message').textContent = text; $('message').classList.toggle('error', error); }
@@ -38,24 +67,49 @@ function showWorkspace() {
   $('admin-token').value = '';
   $('login').hidden = true; $('workspace').hidden = false; $('logout').hidden = false; $('new-license').disabled = false;
   document.body.classList.remove('auth-locked');
+  $('network-config-edit').disabled = true;
+  void loadNetworkConfig().catch(e => message('网络出口配置读取失败：' + e.message, true))
+    .finally(() => { $('network-config-edit').disabled = false; });
+  if (location.hash === '#network') void networkUI.showPage().catch(e => message(e.message, true));
 }
+const networkUI = createNetworkUI({ api, node, button, message, isLoggedIn: () => Boolean(token), onChanged: async () => { pageCache.clear(); if (token) await load(); } });
+const inlineNetworkUI = createInlineNetworkUI({ api, node, button, message, isLoggedIn: () => Boolean(token), onChanged: async () => { pageCache.clear(); if (token) await load(); } });
+function openNetworkConfig(licenseId = '', label = '') { return networkUI.openRoute(licenseId, label); }
+function loadNetworkConfig() { return networkUI.refreshSummary(); }
 function clearSessionToken() {
   try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch {}
 }
-async function api(path, body) {
+async function api(path, body, signal) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const abort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', abort, { once:true });
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
   try {
     const res = await fetch(path, { method: body === undefined ? 'GET' : 'POST', signal: controller.signal,
       headers: { Authorization: 'Bearer ' + token, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    const value = await res.json();
-    if (!res.ok) { const e = new Error(messages[value.error] || '操作失败，请刷新列表后重试。'); e.code = value.error; throw e; }
+    const requestId = res.headers.get('X-Request-Id');
+    let value;
+    try { value = await res.json(); } catch (e) {
+      if (controller.signal.aborted) throw e;
+      // A response body interrupted in transit rejects with TypeError; it is
+      // a transport failure even when the HTTP headers have already arrived.
+      if (e instanceof TypeError) throw e;
+      throw new Error(`服务返回了非 JSON 响应（HTTP ${res.status}），请检查反向代理或 CDN 返回的页面。${requestId ? ' 请求编号：' + requestId : ''}`);
+    }
+    if (!res.ok) { const e = new Error((messages[value.error] || `请求失败（HTTP ${res.status}），请刷新核对结果。`) + (requestId ? ' 请求编号：' + requestId : '')); e.code = value.error; throw e; }
+    if (body !== undefined && path !== '/v1/admin/network-config/test') {
+      cacheVersion++; summaryVersion++; pageCache.clear(); detailCache.clear(); detailPending.clear(); summary.as_of = 0;
+    }
     return value;
   } catch (e) {
-    if (e.name === 'AbortError') throw new Error('请求超时。请刷新列表核对结果后再操作，避免重复提交。');
+    if (signal?.aborted) throw e;
+    if (timedOut) throw new Error('请求超时。结果尚未确认，请重新读取配置或刷新列表核对，避免重复提交。');
+    if (e instanceof TypeError) throw new Error('连接中断，未收到服务响应。请检查网络、反向代理或 CDN；保存结果尚未确认，请重新打开配置核对后再提交。');
     throw e;
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
 }
 let captchaId = '';
 async function loadCaptcha() {
@@ -70,81 +124,139 @@ function button(label, fn, cls) {
   el.addEventListener('click', () => Promise.resolve().then(fn).catch(e => message(e.message || '操作失败，请稍后重试。', true)));
   return el;
 }
-const date = (value, compact = false) => value ? new Date(value * 1000).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', ...(compact ? {} : { hour: '2-digit', minute: '2-digit' }) }) : '—';
+const dateOptions = { year: 'numeric', month: '2-digit', day: '2-digit' };
+const dateFormat = new Intl.DateTimeFormat('zh-CN', { ...dateOptions, hour: '2-digit', minute: '2-digit' });
+const compactDateFormat = new Intl.DateTimeFormat('zh-CN', dateOptions);
+const date = (value, compact = false) => value ? (compact ? compactDateFormat : dateFormat).format(new Date(value * 1000)) : '—';
 function localDate(value) { const d = new Date(value * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
 function badge(row) { const s = state(row); return node('span', stateText[s], 'status-pill ' + s); }
 function occupied(row) { return row.activations.filter(device => !device.unbound); }
+function boundCount(row) { return row.bound_count ?? occupied(row).length; }
 function term(row) {
   if (row.days === null) return '永久授权';
   return row.activated_at === null ? `首次激活后 ${row.days} 天` : date(row.expires_at);
 }
-function filtered() {
-  const search = $('search').value.trim().toLocaleLowerCase(); const type = $('type-filter').value;
-  const items = licenses.filter(row => {
-    const s = state(row);
-    if (filter !== 'all' && !(filter === 'active' ? ['active', 'expiring'].includes(s) : s === filter)) return false;
-    if (type === 'permanent' && row.days !== null || type === 'timed' && row.days === null) return false;
-    return !search || [row.label, row.hint, row.id, ...row.activations.flatMap(d => [d.device_name, d.device_id])].some(text => text.toLocaleLowerCase().includes(search));
-  });
-  const sort = $('sort').value;
-  if (sort === 'expiry') items.sort((a, b) => (a.expires_at ?? Infinity) - (b.expires_at ?? Infinity));
-  if (sort === 'name') items.sort((a, b) => a.label.localeCompare(b.label, 'zh-CN', { numeric: true }));
-  return items;
+function setFilter(value) { networkUI.showLicenses(); filter = value; resetView(); }
+function resetView() {
+  selected.clear(); page = 1; cursors = [null];
+  void load(false).catch(e => message(e.message,true));
 }
-function setFilter(value) { filter = value; resetView(); }
-function resetView() { selected.clear(); page = 1; render(); }
+function renderMetrics() {
+  const all = summary.all;
+  const counts = summary;
+  for (const key of ['all','active','pending','expiring','disabled']) $('nav-' + key).textContent = counts[key];
+  $('metric-total').textContent = all;
+  $('metric-total-note').textContent = '全部客户授权';
+  $('metric-active').textContent = counts.active; $('metric-expiring').textContent = counts.expiring;
+  $('metric-devices').textContent = counts.devices;
+}
+async function refreshSummary() {
+  if (summaryPending?.version === summaryVersion) return;
+  const version = ++summaryVersion;
+  summaryPending = { version };
+  try {
+    const stats = await api('/v1/admin/summary');
+    if (version !== summaryVersion || !token) return;
+    summary = stats; total = stats.all; renderMetrics();
+  } catch (e) { if (version === summaryVersion && token) message('统计读取失败：' + e.message, true); }
+  finally { if (summaryPending?.version === version) summaryPending = null; }
+}
 function render() {
-  const all = licenses.length;
-  const active = licenses.filter(r => ['active', 'expiring'].includes(state(r))).length;
-  const counts = { all, active, pending: licenses.filter(r => state(r) === 'pending').length, expiring: licenses.filter(r => state(r) === 'expiring').length, disabled: licenses.filter(r => state(r) === 'disabled').length };
-  for (const [key, value] of Object.entries(counts)) $('nav-' + key).textContent = value;
-  $('metric-total').textContent = total;
-  $('metric-total-note').textContent = total > all ? `当前加载最新 ${all} 条` : '全部客户授权';
-  $('metric-active').textContent = active; $('metric-expiring').textContent = counts.expiring;
-  $('metric-devices').textContent = licenses.reduce((n, row) => n + occupied(row).length, 0);
-  document.querySelectorAll('[data-filter]').forEach(btn => { btn.classList.toggle('active', btn.classList.contains('nav-item') && btn.dataset.filter === filter); btn.classList.toggle('selected', btn.parentElement.classList.contains('filter-tabs') && btn.dataset.filter === filter); btn.setAttribute('aria-pressed', String(btn.dataset.filter === filter)); });
+  inlineNetworkUI.beforeRender();
+  renderMetrics();
+  document.querySelectorAll('[data-filter]').forEach(btn => { btn.classList.toggle('active', btn.classList.contains('nav-item') && $('network-page').hidden && btn.dataset.filter === filter); btn.classList.toggle('selected', btn.parentElement.classList.contains('filter-tabs') && btn.dataset.filter === filter); btn.setAttribute('aria-pressed', String(btn.dataset.filter === filter)); });
   $('registry-title').firstChild.textContent = (filter === 'all' ? '授权列表' : stateText[filter] + '授权') + ' ';
-  const items = filtered(); const size = Number($('page-size').value); const pages = Math.max(1, Math.ceil(items.length / size)); page = Math.min(page, pages);
-  const visible = items.slice((page - 1) * size, page * size);
-  $('count').textContent = items.length;
-  $('filter-summary').textContent = total > all ? `共 ${total} 条，当前检索最新 ${all} 条` : `共 ${items.length} 条记录`;
-  $('licenses').replaceChildren();
+  const size = Number($('page-size').value);
+  const items = licenses; const visible = licenses;
+  $('count').textContent = '本页 ' + items.length;
+  $('filter-summary').textContent = `已显示第 ${page} 页 · ${items.length} 条${hasMore ? ' · 还有更多' : ''}`;
+  const tableRows = document.createDocumentFragment();
   for (const row of visible) {
-    const tr = node('tr'); tr.classList.toggle('is-selected', selected.has(row.id));
+    const tr = node('tr'); tr.dataset.licenseId = row.id; tr.classList.toggle('is-selected', selected.has(row.id));
     const check = document.createElement('input'); check.type = 'checkbox'; check.checked = selected.has(row.id); check.setAttribute('aria-label', '选择 ' + row.label);
     check.addEventListener('change', () => { if (check.checked && selected.size >= 100) { check.checked = false; message('单次最多选择 100 项。', true); return; } if (check.checked) selected.add(row.id); else selected.delete(row.id); render(); });
     const tdCheck = node('td', null, 'check-cell'); tdCheck.append(check);
     const name = node('td', null, 'name-cell'); name.append(button(row.label, () => openDetail(row.id)), node('small', row.hint));
     const status = node('td'); status.append(badge(row));
     const period = node('td', null, 'term-cell'); period.append(node('strong', term(row)), node('small', row.days === null ? '定期联网续验' : row.activated_at === null ? '尚未开始计时' : '到期后限制新启动'));
-    const activeDevices = occupied(row); const seats = node('td'); const seat = node('span', `${activeDevices.length} / ${row.max_devices}`, 'seat'); const bar = node('span', null, 'seat-bar'); const fill = node('span', null, 'seat-fill'); fill.style.setProperty('--fill', `${Math.min(100, activeDevices.length / row.max_devices * 100)}%`); bar.append(fill); seat.append(bar); seats.append(seat);
+    const seats = node('td'); const seat = node('span', `${boundCount(row)} / ${row.max_devices}`, 'seat'); const bar = node('span', null, 'seat-bar'); const fill = node('span', null, 'seat-fill'); fill.style.setProperty('--fill', `${Math.min(100, boundCount(row) / row.max_devices * 100)}%`); bar.append(fill); seat.append(bar); seats.append(seat);
     const created = node('td', date(row.created_at, true));
     const controls = node('td'); const actions = node('div', null, 'row-actions'); actions.append(button('详情 / 编辑', () => openDetail(row.id)));
-    const canBind = !row.disabled && (row.expires_at === null || row.expires_at > Date.now() / 1000) && activeDevices.length < row.max_devices;
+    actions.append(button('网络出口', () => { void openNetworkConfig(row.id, row.label + ' · ' + row.hint).catch(error => message(error.message, true)); }));
+    const canBind = !row.disabled && (row.expires_at === null || row.expires_at > Date.now() / 1000) && boundCount(row) < row.max_devices;
     if (canBind) actions.append(button('绑定设备', () => openBindDialog(row)));
     actions.append(button('续期', () => openAction('renew', [row.id]))); controls.append(actions);
-    tr.append(tdCheck, name, status, period, seats, created, controls); $('licenses').append(tr);
+    tr.append(tdCheck, name, status, period, seats, created, ...inlineNetworkUI.cells(row), controls); tableRows.append(tr);
   }
+  $('licenses').replaceChildren(tableRows);
   $('empty').hidden = items.length > 0;
   $('select-page').checked = visible.length > 0 && visible.every(row => selected.has(row.id));
   $('select-page').indeterminate = visible.some(row => selected.has(row.id)) && !$('select-page').checked;
   $('select-page').disabled = !visible.length;
   $('select-page').onchange = () => { if ($('select-page').checked) { const ids = new Set([...selected, ...visible.map(r => r.id)]); if (ids.size > 100) { message('单次最多选择 100 项，请减少选择。', true); render(); return; } selected = ids; } else for (const r of visible) selected.delete(r.id); render(); };
   $('bulkbar').hidden = selected.size === 0; $('selected-count').textContent = `已选 ${selected.size} 项`;
-  $('page-summary').textContent = items.length ? `第 ${(page - 1) * size + 1}–${Math.min(page * size, items.length)} 条` : '0 条记录';
-  $('page-number').textContent = `${page} / ${pages}`; $('prev-page').disabled = page === 1; $('next-page').disabled = page === pages;
+  $('page-summary').textContent = items.length ? `第 ${(page - 1) * size + 1}–${((page-1)*size+items.length)} 条` : '0 条记录';
+  $('page-number').textContent = `第 ${page} 页`; $('prev-page').disabled = loading || page === 1; $('next-page').disabled = loading || !hasMore;
 }
-async function load() {
-  if (loading) return;
-  loading = true; $('reload').disabled = true;
+async function load(refresh = true) {
+  const version = ++loadVersion;
+  loadController?.abort(); const controller = new AbortController(); loadController = controller;
+  if (refresh) pageCache.clear();
+  const query = $('search').value.trim();
+  if (query && [...query].length < 3) { loading=false; $('reload').disabled=false; $('workspace').setAttribute('aria-busy','false'); render(); message(messages.search_too_short, true); return; }
+  const params = new URLSearchParams({paged:'1',limit:$('page-size').value,filter,type:$('type-filter').value,sort:$('sort').value,query});
+  if (cursors[page-1]) params.set('cursor',cursors[page-1]);
+  const key = params.toString(); const cached = pageCache.get(key);
+  loading = true; $('reload').disabled = true; $('workspace').setAttribute('aria-busy','true');
+  $('prev-page').disabled = true; $('next-page').disabled = true;
   try {
-    const value = await api('/v1/admin/licenses'); licenses = value.licenses; total = value.total ?? licenses.length;
-    const ids = new Set(licenses.map(r => r.id)); selected = new Set([...selected].filter(id => ids.has(id)));
-    render(); $('last-loaded').textContent = '最近刷新 ' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-  } finally { loading = false; $('reload').disabled = false; }
+    // Render the requested page as soon as it arrives; statistics can take
+    // longer on a large database and must not hold up navigation.
+    const value = cached && Date.now()-cached.at<30000 ? cached.value : await api('/v1/admin/licenses?'+key,undefined,controller.signal);
+    if (version !== loadVersion) return;
+    licenses=value.licenses;
+    hasMore=value.has_more; nextCursor=value.next_cursor;
+    pageCache.set(key,{at:Date.now(),value}); if(pageCache.size>10)pageCache.delete(pageCache.keys().next().value);
+    const ids = new Set(licenses.map(r=>r.id)); selected = new Set([...selected].filter(id=>ids.has(id)));
+    $('last-loaded').textContent = '最近刷新 ' + new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
+    if (refresh || !summary.as_of || Date.now()/1000-summary.as_of>=30) void refreshSummary();
+  } catch (e) { if(version===loadVersion)throw e; }
+  finally {
+    if(version===loadVersion){ loading=false; $('reload').disabled=false; $('workspace').setAttribute('aria-busy','false'); render(); }
+  }
+}
+async function fetchDetail(id, more = false) {
+  const version=++detailVersion;
+  const existing=detailRow?.id===id ? detailRow : licenses.find(row=>row.id===id);
+  const after=more ? existing?.devices_cursor || 0 : 0;
+  const key = `${id}:${after}`, generation = cacheVersion;
+  let cached = detailCache.get(key);
+  let value;
+  if (cached && Date.now()-cached.at<15000) value = cached.value;
+  else {
+    let pending = detailPending.get(key);
+    if (!pending) {
+      pending = api(`/v1/admin/licenses/${id}?after=${after}`).then(result => {
+        if (cacheVersion === generation) {
+          detailCache.set(key, { at:Date.now(), value:result });
+          if (detailCache.size>20) detailCache.delete(detailCache.keys().next().value);
+        }
+        return result;
+      }).finally(() => { if (detailPending.get(key) === pending) detailPending.delete(key); });
+      detailPending.set(key, pending);
+    }
+    value = await pending;
+  }
+  if(version!==detailVersion || !token)return null;
+  const row={ ...value.license, network: existing?.network, activations:[...value.license.activations] };
+  if(more && existing)row.activations=[...existing.activations,...row.activations];
+  const index=licenses.findIndex(item=>item.id===id);
+  if(index>=0)licenses[index]=row;
+  detailRow=row;
+  return row;
 }
 function openDialog(id) { const dialog = $(id); if (!dialog.open) dialog.showModal(); }
-function closeDialog(id) { if (busyDialogs.has(id)) return; $(id).close(); }
+function closeDialog(id) { if (busyDialogs.has(id)) return; if(id==='detail-dialog')detailVersion++; $(id).close(); }
 for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('cancel', event => {
   if (busyDialogs.has(dialog.id) || dialog.id === 'issued-dialog') event.preventDefault();
 });
@@ -152,35 +264,35 @@ document.querySelectorAll('[data-close]').forEach(btn => btn.addEventListener('c
 async function submit(dialogId, btn, errorId, fn) {
   if (busyDialogs.has(dialogId)) return;
   busyDialogs.add(dialogId); btn.disabled = true; $(errorId).textContent = '';
-  const fields = [...$(dialogId).querySelectorAll('input,select,textarea')].map(el => [el, el.disabled]);
+  const fields = [...$(dialogId).querySelectorAll('input,select,textarea,button')].map(el => [el, el.disabled]);
   fields.forEach(([el]) => { el.disabled = true; });
   try { await fn(); } catch (e) { $(errorId).textContent = e.message || '连接失败，请检查网络后重试。'; }
   finally { fields.forEach(([el, disabled]) => { el.disabled = disabled; }); busyDialogs.delete(dialogId); btn.disabled = false; }
 }
-function openDetail(id) {
-  const row = licenses.find(r => r.id === id); if (!row) return;
+async function openDetail(id, more = false) {
+  const row = await fetchDetail(id, more); if (!row) return;
   detailId = id;
   const summary = node('div', null, 'detail-summary'); summary.append(badge(row), node('h3', row.label), node('code', row.hint));
   const dates = node('dl', null, 'detail-dates');
   for (const [key, value] of [['授权期限', term(row)], ['创建时间', date(row.created_at)], ['首次激活', date(row.activated_at)], ['授权编号', row.id]]) { const pair = node('div'); pair.append(node('dt', key), node('dd', value)); dates.append(pair); }
   summary.append(dates); $('detail-summary').replaceChildren(summary);
   $('edit-label').value = row.label; $('edit-devices').value = row.max_devices;
-  const activeDevices = occupied(row);
-  $('edit-devices').min = Math.max(1, activeDevices.length);
-  $('edit-device-help').textContent = `已占用 ${activeDevices.length} 个设备名额，当前上限 ${row.max_devices} 台。上限不能低于占用数量。`;
+  $('edit-devices').min = Math.max(1, boundCount(row));
+  $('edit-device-help').textContent = `已占用 ${boundCount(row)} 个设备名额，当前上限 ${row.max_devices} 台。上限不能低于占用数量。`;
   $('edit-validity').value = 'unchanged'; $('edit-days-option').hidden = row.activated_at !== null; $('edit-expiry-option').hidden = row.activated_at === null;
   $('edit-days').value = row.days ?? 30;
   $('edit-expiry').value = localDate(row.expires_at ?? Math.floor(Date.now() / 1000) + 30 * 86400);
   syncValidity(); $('edit-error').textContent = '';
   $('single-toggle').textContent = row.disabled ? '恢复授权' : '停用授权';
-  $('bound-count').textContent = `${activeDevices.length} / ${row.max_devices}`;
+  $('bound-count').textContent = `${boundCount(row)} / ${row.max_devices}`;
+  $('device-more').hidden = !row.devices_has_more;
   $('device-list').replaceChildren();
   if (!row.activations.length) $('device-list').append(node('p', '暂无设备记录。可添加设备标识，目标电脑仍需用激活码完成激活。', 'muted'));
   for (const device of row.activations) {
     const card = node('div', null, 'device'); const head = node('div', null, 'device-head');
     const deviceState = device.unbound ? '已解绑' : device.confirmed ? '已绑定' : '等待设备激活';
     head.append(node('strong', device.device_name), node('span', deviceState, 'device-state'));
-    if (device.unbound && activeDevices.length < row.max_devices && !row.disabled && (row.expires_at === null || row.expires_at > Date.now() / 1000)) head.append(button('重新绑定', () => openBindDialog(row, device)));
+    if (device.unbound && boundCount(row) < row.max_devices && !row.disabled && (row.expires_at === null || row.expires_at > Date.now() / 1000)) head.append(button('重新绑定', () => openBindDialog(row, device)));
     else head.append(button('解绑', () => {
       unbindTarget = { id: row.id, revision: row.revision, activation_id: device.id };
       $('confirm-body').textContent = `确认解绑「${row.label}」下的「${device.device_name}」？解绑后可释放 1 个设备名额。`;
@@ -188,14 +300,15 @@ function openDetail(id) {
     }));
     card.append(head, node('code', device.device_id), node('small', device.confirmed ? '最近联网：' + date(device.last_seen) : '等待此设备输入激活码完成绑定')); $('device-list').append(card);
   }
-  const canBind = !row.disabled && (row.expires_at === null || row.expires_at > Date.now() / 1000) && activeDevices.length < row.max_devices;
+  const canBind = !row.disabled && (row.expires_at === null || row.expires_at > Date.now() / 1000) && boundCount(row) < row.max_devices;
   $('bind-device-open').hidden = !canBind;
-  $('delete-license-open').disabled = !row.disabled || activeDevices.length > 0;
-  $('delete-license-open').textContent = activeDevices.length ? '先解绑设备后可删除' : row.disabled ? '删除授权' : '先停用授权后可删除';
+  $('delete-license-open').disabled = !row.disabled || boundCount(row) > 0;
+  $('delete-license-open').textContent = boundCount(row) ? '先解绑设备后可删除' : row.disabled ? '删除授权' : '先停用授权后可删除';
   openDialog('detail-dialog');
 }
-function openBindDialog(row, device) {
-  if (row.disabled || row.expires_at !== null && row.expires_at <= Date.now() / 1000 || !device && occupied(row).length >= row.max_devices) {
+async function openBindDialog(row, device) {
+  if(!row.details_loaded) { row = await fetchDetail(row.id); if(!row)return; }
+  if (row.disabled || row.expires_at !== null && row.expires_at <= Date.now() / 1000 || !device && boundCount(row) >= row.max_devices) {
     message('请先恢复授权或续期，再绑定设备。', true); return;
   }
   bindTarget = { id: row.id, revision: row.revision };
@@ -221,13 +334,13 @@ function syncValidity() {
 }
 $('edit-validity').addEventListener('change', syncValidity);
 $('edit-form').addEventListener('submit', event => {
-  event.preventDefault(); const row = licenses.find(r => r.id === detailId); if (!row) return;
+  event.preventDefault(); const row = (detailRow?.id===detailId ? detailRow : licenses.find(r => r.id === detailId)); if (!row) return;
   const validity = $('edit-validity').value;
   const body = { action: 'edit', label: $('edit-label').value.trim(), max_devices: Number($('edit-devices').value), validity, expected_revision: row.revision };
   if (validity === 'days') body.days = Number($('edit-days').value);
   if (validity === 'expiry') body.expires_at = Math.floor(new Date($('edit-expiry').value).getTime() / 1000);
   submit('detail-dialog', event.submitter, 'edit-error', async () => {
-    await api('/v1/admin/licenses/' + row.id, body); await load(); openDetail(row.id); message('授权信息已保存，客户端下次联网续验后同步。');
+    await api('/v1/admin/licenses/' + row.id, body); await load(); await openDetail(row.id); message('授权信息已保存，客户端下次联网续验后同步。');
   });
 });
 function openAction(kind, ids, disabled) {
@@ -283,7 +396,7 @@ $('action-form').addEventListener('submit', event => {
         throw e;
       }
       $('action-dialog').close(); selected.clear(); preview = null;
-      await load(); if ($('detail-dialog').open && detailId) openDetail(detailId);
+      await load(); if ($('detail-dialog').open && detailId) await openDetail(detailId);
       message(`批量操作完成：已更新 ${result.changed} 项，跳过 ${result.skipped} 项。`);
     }
   }).then(() => { if (preview?.value.changed === 0) btn.disabled = true; });
@@ -292,11 +405,11 @@ $('confirm-unbind').addEventListener('click', event => {
   if (!unbindTarget) return; const target = { ...unbindTarget };
   submit('confirm-dialog', event.currentTarget, 'confirm-error', async () => {
     await api('/v1/admin/licenses/' + target.id, { action: 'unbind', activation_id: target.activation_id, expected_revision: target.revision });
-    $('confirm-dialog').close(); await load(); openDetail(target.id); message('设备已解绑，名额已释放。');
+    $('confirm-dialog').close(); await load(); await openDetail(target.id); message('设备已解绑，名额已释放。');
   });
 });
 $('bind-device-open').addEventListener('click', () => {
-  const row = licenses.find(r => r.id === detailId); if (row) openBindDialog(row);
+  const row = (detailRow?.id===detailId ? detailRow : licenses.find(r => r.id === detailId)); if (row) openBindDialog(row);
 });
 $('bind-device-history').addEventListener('change', event => {
   const option = event.currentTarget.selectedOptions[0];
@@ -310,12 +423,12 @@ $('bind-form').addEventListener('submit', event => {
   const body = { device_id: $('bind-device-id').value.trim().toLowerCase(), device_name: $('bind-device-name').value.trim(), expected_revision: target.revision };
   submit('bind-dialog', event.submitter, 'bind-error', async () => {
     await api(`/v1/admin/licenses/${target.id}/bind`, body);
-    $('bind-dialog').close(); await load(); if ($('detail-dialog').open) openDetail(target.id);
+    $('bind-dialog').close(); await load(); if ($('detail-dialog').open) await openDetail(target.id);
     message('设备已登记名额，请在目标电脑中输入激活码完成激活。');
   });
 });
 $('delete-license-open').addEventListener('click', () => {
-  const row = licenses.find(r => r.id === detailId); if (!row) return;
+  const row = (detailRow?.id===detailId ? detailRow : licenses.find(r => r.id === detailId)); if (!row) return;
   deleteTarget = { id: row.id, revision: row.revision, label: row.label };
   $('delete-scope').textContent = `将永久删除「${row.label}」及其历史设备记录。此操作无法撤销。`;
   $('delete-confirm-label').value = ''; $('delete-error').textContent = ''; openDialog('delete-dialog');
@@ -331,14 +444,20 @@ $('delete-form').addEventListener('submit', event => {
   });
 });
 $('single-renew').addEventListener('click', () => openAction('renew', [detailId]));
-$('single-toggle').addEventListener('click', () => { const row = licenses.find(r => r.id === detailId); if (row) openAction('set_disabled', [row.id], !row.disabled); });
+$('single-toggle').addEventListener('click', () => { const row = (detailRow?.id===detailId ? detailRow : licenses.find(r => r.id === detailId)); if (row) openAction('set_disabled', [row.id], !row.disabled); });
 for (const [id, kind, disabled] of [['bulk-renew', 'renew'], ['bulk-devices', 'set_devices'], ['bulk-enable', 'set_disabled', false], ['bulk-disable', 'set_disabled', true]]) $(id).addEventListener('click', () => openAction(kind, [...selected], disabled));
 $('clear-selection').addEventListener('click', () => { selected.clear(); render(); });
-$('prev-page').addEventListener('click', () => { page--; render(); }); $('next-page').addEventListener('click', () => { page++; render(); });
-$('page-size').addEventListener('change', () => { page = 1; render(); });
-$('search').addEventListener('input', resetView); $('type-filter').addEventListener('change', resetView); $('sort').addEventListener('change', () => { page = 1; render(); });
+$('prev-page').addEventListener('click', () => { if(page<=1 || loading)return; page--; void load(false).catch(e=>message(e.message,true)); });
+$('next-page').addEventListener('click', () => { if(!hasMore || loading)return; cursors[page]=nextCursor; page++; void load(false).catch(e=>message(e.message,true)); });
+$('device-more').addEventListener('click', () => { void openDetail(detailId,true).catch(e=>message(e.message,true)); });
+$('page-size').addEventListener('change', resetView);
+$('search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer=setTimeout(resetView,250); }); $('type-filter').addEventListener('change', resetView); $('sort').addEventListener('change', resetView);
 document.querySelectorAll('[data-filter]').forEach(btn => btn.addEventListener('click', () => { if (token) setFilter(btn.dataset.filter); }));
-$('reload').addEventListener('click', () => load().then(() => message('授权列表已刷新。')).catch(e => message(e.message, true)));
+document.querySelector('.brand').addEventListener('click', event => {
+  event.preventDefault();
+  if (token) { $('search').value = ''; $('type-filter').value = 'all'; setFilter('all'); }
+});
+$('reload').addEventListener('click', () => { detailCache.clear(); void load().then(() => message('授权列表已刷新。')).catch(e => message(e.message, true)); });
 for (const id of ['help-open', 'rules-open']) $(id).addEventListener('click', () => openDialog('help-dialog'));
 $('new-license').addEventListener('click', () => { $('create-error').textContent = ''; openDialog('create-dialog'); });
 $('plan').addEventListener('change', () => { const custom = $('plan').value === 'custom'; $('custom-days-field').hidden = !custom; $('custom-days').required = custom; });
@@ -360,10 +479,10 @@ function download(text, filename, type = 'text/plain;charset=utf-8') {
 $('download-code').addEventListener('click', () => { if (issued) download(`niuniu 授权信息\n客户：${issued.label}\n激活码：${issued.code}\n期限：${issued.permanent ? '永久' : issued.days + ' 天（从首次激活开始）'}\n设备上限：${issued.max_devices} 台电脑\n`, 'niuniu-license.txt'); });
 $('dismiss-code').addEventListener('click', () => { $('new-code').value = ''; $('issued-label').textContent = ''; issued = null; $('issued-dialog').close(); message('授权已创建。'); });
 $('export-list').addEventListener('click', () => {
-  const rows = selected.size ? licenses.filter(row => selected.has(row.id)) : filtered();
+  const rows = selected.size ? licenses.filter(row => selected.has(row.id)) : licenses;
   const csv = value => { const v = String(value); return '"' + (/^[=+\-@\t\r\n]/.test(v) ? "'" : '') + v.replaceAll('"', '""') + '"'; };
-  const values = [['客户备注', '激活码摘要', '状态', '授权期限', '已绑定设备', '设备上限', '创建时间'], ...rows.map(row => [row.label, row.hint, stateText[state(row)], term(row), row.activations.length, row.max_devices, date(row.created_at)])];
-  download('\ufeff' + values.map(row => row.map(csv).join(',')).join('\r\n'), 'niuniu-licenses.csv', 'text/csv;charset=utf-8'); message(`已导出 ${rows.length} 条授权摘要。完整激活码仅在创建时显示。`);
+  const values = [['客户备注', '激活码摘要', '状态', '授权期限', '已绑定设备', '设备上限', '创建时间'], ...rows.map(row => [row.label, row.hint, stateText[state(row)], term(row), boundCount(row), row.max_devices, date(row.created_at)])];
+  download('\ufeff' + values.map(row => row.map(csv).join(',')).join('\r\n'), 'niuniu-licenses.csv', 'text/csv;charset=utf-8'); message(`已导出 ${rows.length} 条本页授权摘要。完整激活码仅在创建时显示。`);
 });
 $('login-form').addEventListener('submit', event => {
   event.preventDefault(); const btn = event.submitter; if (btn.disabled) return;
@@ -379,18 +498,21 @@ $('login-form').addEventListener('submit', event => {
 $('captcha-refresh').addEventListener('click', () => { void loadCaptcha().catch(e => { $('login-error').textContent = e.message; }); });
 $('logout').addEventListener('click', () => {
   if (busyDialogs.size) return;
-  token = ''; clearSessionToken(); licenses = []; total = 0; selected.clear(); detailId = null; action = null; preview = null; unbindTarget = null; bindTarget = null; deleteTarget = null; issued = null; filter = 'all'; page = 1;
+  cacheVersion++; summaryVersion++; detailCache.clear(); detailPending.clear();
+  networkUI.reset();
+  inlineNetworkUI.reset();
+  token = ''; clearSessionToken(); licenses = []; loadVersion++; detailVersion++; loadController?.abort(); pageCache.clear(); cursors=[null]; hasMore=false; summary={all:0,active:0,pending:0,expiring:0,disabled:0,devices:0}; total = 0; selected.clear(); detailId = null; detailRow = null; action = null; preview = null; unbindTarget = null; bindTarget = null; deleteTarget = null; issued = null; filter = 'all'; page = 1;
   document.querySelectorAll('dialog').forEach(dialog => dialog.close());
   $('new-code').value = ''; $('issued-label').textContent = ''; $('detail-summary').replaceChildren(); $('device-list').replaceChildren(); $('preview-items').replaceChildren();
   $('edit-form').reset(); $('create-form').reset(); $('custom-days-field').hidden = true;
   $('search').value = ''; $('type-filter').value = 'all'; $('sort').value = 'created';
   document.body.classList.add('auth-locked');
   $('login').hidden = false; $('workspace').hidden = true; $('logout').hidden = true; $('new-license').disabled = true; render(); message('已退出管理。'); $('admin-token').focus();
+  void loadCaptcha().catch(e => { $('login-error').textContent=e.message; });
 });
 fetch('/health').then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(value => {
   $('connection').lastChild.textContent = '服务运行正常'; $('service-version').textContent = 'v' + value.version;
 }).catch(() => { $('connection').classList.add('offline'); $('connection').lastChild.textContent = '服务暂不可用'; });
-void loadCaptcha().catch(e => { $('captcha-question').textContent = '验证码加载失败'; $('login-error').textContent = e.message; });
 try {
   token = sessionStorage.getItem(SESSION_TOKEN_KEY) || '';
 } catch { token = ''; }
@@ -399,10 +521,12 @@ if (token) {
   btn.disabled = true;
   load().then(() => { showWorkspace(); })
     .catch(e => {
-      if (e.code === 'unauthorized') { clearSessionToken(); token = ''; }
+      if (e.code === 'unauthorized') { clearSessionToken(); token = ''; void loadCaptcha().catch(() => {}); }
       $('login-error').textContent = e.code === 'unauthorized'
         ? '保存的管理令牌已失效，请重新输入。'
         : '暂时无法连接授权服务；会话令牌已保留，刷新页面可重试。';
       if (e.code !== 'unauthorized') token = savedToken;
     }).finally(() => { btn.disabled = false; });
+} else {
+  void loadCaptcha().catch(e => { $('captcha-question').textContent = '验证码加载失败'; $('login-error').textContent = e.message; });
 }

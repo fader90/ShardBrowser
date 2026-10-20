@@ -1,4 +1,5 @@
-import { createNetworkUI } from './network.js?v=1.4.0';
+import { createNetworkUI } from './network.js?v=1.4.1';
+import { createInlineNetworkUI } from './inline-network.js?v=1.4.1';
 
 let token = '';
 let licenses = [];
@@ -72,6 +73,7 @@ function showWorkspace() {
   if (location.hash === '#network') void networkUI.showPage().catch(e => message(e.message, true));
 }
 const networkUI = createNetworkUI({ api, node, button, message, isLoggedIn: () => Boolean(token), onChanged: async () => { pageCache.clear(); if (token) await load(); } });
+const inlineNetworkUI = createInlineNetworkUI({ api, node, button, message, isLoggedIn: () => Boolean(token), onChanged: async () => { pageCache.clear(); if (token) await load(); } });
 function openNetworkConfig(licenseId = '', label = '') { return networkUI.openRoute(licenseId, label); }
 function loadNetworkConfig() { return networkUI.refreshSummary(); }
 function clearSessionToken() {
@@ -160,6 +162,7 @@ async function refreshSummary() {
   finally { if (summaryPending?.version === version) summaryPending = null; }
 }
 function render() {
+  inlineNetworkUI.beforeRender();
   renderMetrics();
   document.querySelectorAll('[data-filter]').forEach(btn => { btn.classList.toggle('active', btn.classList.contains('nav-item') && $('network-page').hidden && btn.dataset.filter === filter); btn.classList.toggle('selected', btn.parentElement.classList.contains('filter-tabs') && btn.dataset.filter === filter); btn.setAttribute('aria-pressed', String(btn.dataset.filter === filter)); });
   $('registry-title').firstChild.textContent = (filter === 'all' ? '授权列表' : stateText[filter] + '授权') + ' ';
@@ -169,7 +172,7 @@ function render() {
   $('filter-summary').textContent = `已显示第 ${page} 页 · ${items.length} 条${hasMore ? ' · 还有更多' : ''}`;
   const tableRows = document.createDocumentFragment();
   for (const row of visible) {
-    const tr = node('tr'); tr.classList.toggle('is-selected', selected.has(row.id));
+    const tr = node('tr'); tr.dataset.licenseId = row.id; tr.classList.toggle('is-selected', selected.has(row.id));
     const check = document.createElement('input'); check.type = 'checkbox'; check.checked = selected.has(row.id); check.setAttribute('aria-label', '选择 ' + row.label);
     check.addEventListener('change', () => { if (check.checked && selected.size >= 100) { check.checked = false; message('单次最多选择 100 项。', true); return; } if (check.checked) selected.add(row.id); else selected.delete(row.id); render(); });
     const tdCheck = node('td', null, 'check-cell'); tdCheck.append(check);
@@ -183,10 +186,7 @@ function render() {
     const canBind = !row.disabled && (row.expires_at === null || row.expires_at > Date.now() / 1000) && boundCount(row) < row.max_devices;
     if (canBind) actions.append(button('绑定设备', () => openBindDialog(row)));
     actions.append(button('续期', () => openAction('renew', [row.id]))); controls.append(actions);
-    const network = row.network || {}; const routeState = node('td', null, 'license-network-state');
-    routeState.append(node('strong', network.enabled ? '已启用' : '已关闭', network.enabled ? 'network-enabled' : 'muted'), node('small', network.inherit_global ? '继承全局' : '独立配置'));
-    const routeName = node('td', null, 'license-network-name'); routeName.append(node('strong', network.enabled ? network.label || '未选节点' : '—'), node('small', network.pre_enabled ? '前置：' + network.pre_label : '无前置'));
-    routeName.title = network.label || ''; tr.append(tdCheck, name, status, period, seats, created, routeState, routeName, controls); tableRows.append(tr);
+    tr.append(tdCheck, name, status, period, seats, created, ...inlineNetworkUI.cells(row), controls); tableRows.append(tr);
   }
   $('licenses').replaceChildren(tableRows);
   $('empty').hidden = items.length > 0;
@@ -248,7 +248,7 @@ async function fetchDetail(id, more = false) {
     value = await pending;
   }
   if(version!==detailVersion || !token)return null;
-  const row={ ...value.license, activations:[...value.license.activations] };
+  const row={ ...value.license, network: existing?.network, activations:[...value.license.activations] };
   if(more && existing)row.activations=[...existing.activations,...row.activations];
   const index=licenses.findIndex(item=>item.id===id);
   if(index>=0)licenses[index]=row;
@@ -500,6 +500,7 @@ $('logout').addEventListener('click', () => {
   if (busyDialogs.size) return;
   cacheVersion++; summaryVersion++; detailCache.clear(); detailPending.clear();
   networkUI.reset();
+  inlineNetworkUI.reset();
   token = ''; clearSessionToken(); licenses = []; loadVersion++; detailVersion++; loadController?.abort(); pageCache.clear(); cursors=[null]; hasMore=false; summary={all:0,active:0,pending:0,expiring:0,disabled:0,devices:0}; total = 0; selected.clear(); detailId = null; detailRow = null; action = null; preview = null; unbindTarget = null; bindTarget = null; deleteTarget = null; issued = null; filter = 'all'; page = 1;
   document.querySelectorAll('dialog').forEach(dialog => dialog.close());
   $('new-code').value = ''; $('issued-label').textContent = ''; $('detail-summary').replaceChildren(); $('device-list').replaceChildren(); $('preview-items').replaceChildren();

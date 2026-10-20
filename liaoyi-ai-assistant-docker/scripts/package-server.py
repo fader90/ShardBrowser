@@ -65,7 +65,7 @@ instructions = f'''# niuniu 服务器部署包 · {version}
 8787系统配置编辑、自动备份检查与 SOCKS5 上游代理需要配合 Docker{version}；聊天自动采集配合插件{extension_version}。
 客户资料及已选/未选标签一并同步，8787客户详情可查看；升级保留原配置与数据卷。
 
-本版本更新服务端默认业务配置，输入框配置默认正译/回译并沿用提供的医疗提示词。文件未加载时不要用默认值覆盖原文件；可执行 `docker compose exec liaoyi-cache node scripts/check-config.mjs` 查看脱敏文件权限/格式诊断。
+本版本修复 SOCKS5 代理开关在默认显式配置模式下被隐藏的问题；开关现位于系统配置页共用的服务端密钥与上游地址区域最前，可明确覆盖或恢复启动环境中的代理设置。文件未加载时不要用默认值覆盖原文件；可执行 `docker compose exec liaoyi-cache node scripts/check-config.mjs` 查看脱敏文件权限/格式诊断。
 
 MANIFEST.json 包含逐文件 SHA-256；ZIP 旁的 .sha256 校验文件在所在分类目录执行 `shasum -a 256 -c 文件名.zip.sha256`。
 客户字段完整性见 CUSTOMER_DATA_AUDIT.md；自动备份范围与限制见 REALTIME_BACKUP_AUDIT.md；配置说明见 DEPLOYMENT.md、HOT_CONFIG.md 和 config/runtime.example.zh-CN.md。

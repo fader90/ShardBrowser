@@ -114,7 +114,10 @@ export function createRuntimeConfig(filePath, env = process.env) {
     editable() {
       const config=load(), result={};
       for(const section of SECTIONS) result[section]={...(config[section] || {})};
-      return {config:result, defaults:JSON.parse(JSON.stringify(defaults)),pathConfigured:Boolean(filePath), stale:invalid,diagnostic};
+      // Empty backup overrides inherit the same defaults used by the upload endpoint.
+      // Keep these presentation defaults out of config so unrelated saves preserve inheritance.
+      const displayDefaults={...defaults,backup:backupPolicy(defaults)};
+      return {config:result, defaults:JSON.parse(JSON.stringify(displayDefaults)),pathConfigured:Boolean(filePath), stale:invalid,diagnostic};
     },
     saveEditable(value) {
       if(!filePath) throw Object.assign(new Error("未配置 RUNTIME_CONFIG_PATH，无法从管理台保存运行配置"),{statusCode:409});

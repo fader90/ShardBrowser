@@ -220,6 +220,28 @@ test('系统配置支持显式表单开关输入和配置文件双模式，均�
   }finally{f.dom.window.close();}
 });
 
+test('空备份配置按实际服务策略显示开启，保存其他字段保留继承和显式关闭',async()=>{
+  const {createRuntimeConfig,BACKUP_DEFAULTS}=await import('../runtime-config.js');
+  const view=createRuntimeConfig('',{}).editable();
+  const backupFields=Object.entries(BACKUP_DEFAULTS).filter(([,value])=>typeof value==='boolean');
+  for(const enabled of [true,false]){
+    const backup=enabled?{}:Object.fromEntries(backupFields.map(([key])=>[key,false]));
+    const f=boot(async(route,body)=>route==='runtime-config'?{...view,config:body.config || {backup}}:undefined);
+    try{
+      await f.login();f.$('config-nav').click();await wait(()=>f.$('runtime-config-status').textContent.includes('已读取当前业务热配置'));
+      const get=key=>f.w.document.querySelector('[data-config-field="'+key+'"]');
+      for(const [key] of backupFields)assert.equal(get('backup.'+key).checked,enabled,key);
+      assert.equal(get('backup.intervalSeconds').value,'5');assert.equal(get('backup.batchSize').value,'50');
+      assert.deepEqual(JSON.parse(f.$('runtime-config-json').value).backup,backup);
+      get('ai.temperature').value='0.3';get('ai.temperature').dispatchEvent(new f.w.Event('input',{bubbles:true}));
+      f.$('runtime-config-form-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('已保存。显式配置'));
+      const saved=f.calls.filter(call=>call.route==='runtime-config' && call.body.config).at(-1).body.config;
+      assert.equal(saved.ai.temperature,0.3);assert.deepEqual(saved.backup,backup);
+      for(const [key] of backupFields)assert.equal(get('backup.'+key).checked,enabled,key);
+    }finally{f.dom.window.close();}
+  }
+});
+
 test('系统配置显示模型选择、兜底顺序与模型文件参数，并可分别保存',async()=>{
   const f=boot();try{
     await f.login();f.$('config-nav').click();await wait(()=>f.$('model-config-json').value.includes('OPENAI_DEFAULT_TEXT_MODEL'));
@@ -298,6 +320,38 @@ test('系统配置密钥区只写不读，保存后清空输入且页面不回�
     f.$('secret-config-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('服务端密钥与上游地址已保存'));
     const calls=f.calls.filter(call=>call.route==='secrets');assert.ok(calls.some(call=>call.body.config?.GEMINI_API_KEY==='secret-only-test'));
     assert.equal(field.value,'');assert.doesNotMatch(f.$('runtime-config-status').textContent,/secret-only-test/);
+  }finally{f.dom.window.close();}
+});
+
+test('SOCKS5 开关反映环境配置，可热关闭、重新设置并恢复启动环境',async()=>{
+  let enabled=true,overridden=false;
+  const f=boot(async(route,body)=>{
+    if(route!=='secrets')return;
+    if(body.config && Object.hasOwn(body.config,'SOCKS5_PROXY')){enabled=Boolean(body.config.SOCKS5_PROXY);overridden=true;}
+    if(body.clear?.includes('SOCKS5_PROXY')){enabled=true;overridden=false;}
+    return {pathConfigured:true,configured:{SOCKS5_PROXY:enabled},overridden:{SOCKS5_PROXY:overridden}};
+  });
+  try{
+    await f.login();f.$('config-nav').click();
+    const toggle=f.$('proxy-enabled'),address=f.w.document.querySelector('[data-secret-field="SOCKS5_PROXY"]');
+    await wait(()=>f.$('proxy-toggle-status').textContent.includes('已开启'));
+    const secretPanel=f.w.document.querySelector('.secret-settings');
+    assert.equal(secretPanel.closest('#config-file-view'),null,'密钥区不应放在默认隐藏的配置文件标签页里');
+    assert.equal(secretPanel.closest('#config-explicit-view'),null,'密钥区应由两个配置模式共用');
+    assert.equal(secretPanel.hidden,false);assert.match(secretPanel.textContent,/SOCKS5 代理开关/);
+    assert.equal(toggle.checked,true);assert.match(f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent,/来自启动环境/);
+    toggle.checked=false;toggle.dispatchEvent(new f.w.Event('change',{bubbles:true}));
+    f.$('secret-config-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('SOCKS5 代理开关已更新'));
+    let save=f.calls.filter(call=>call.route==='secrets'&&call.body.config).at(-1);
+    assert.equal(save.body.config.SOCKS5_PROXY,'');assert.equal(toggle.checked,false);assert.equal(enabled,false);assert.equal(overridden,true);
+    assert.match(f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent,/已关闭/);
+    toggle.checked=true;toggle.dispatchEvent(new f.w.Event('change',{bubbles:true}));
+    f.$('secret-config-save').click();await tick();
+    assert.equal(f.calls.filter(call=>call.route==='secrets'&&call.body.config).length,1,'未填写代理地址不得保存启用状态');
+    address.value='socks5://new-proxy.test:1080';f.$('secret-config-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('SOCKS5 代理开关已更新'));
+    save=f.calls.filter(call=>call.route==='secrets'&&call.body.config).at(-1);assert.equal(save.body.config.SOCKS5_PROXY,'socks5://new-proxy.test:1080');assert.equal(toggle.checked,true);
+    const restore=f.w.document.querySelector('[data-clear-secret="SOCKS5_PROXY"]');assert.equal(restore.textContent,'恢复启动环境设置');restore.click();await wait(()=>!overridden && toggle.checked && f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent.includes('来自启动环境'));
+    assert.equal(enabled,true);assert.match(f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent,/来自启动环境/);
   }finally{f.dom.window.close();}
 });
 
