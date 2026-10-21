@@ -78,7 +78,7 @@ fi
 
 echo "构建运行：https://github.com/$repo/actions/runs/$run_id"
 echo "等待 EXE 产物可下载……"
-wait_for_checks="${SHARDX_WAIT_FOR_CHECKS:-1}"
+wait_for_checks="${SHARDX_WAIT_FOR_CHECKS:-0}"
 if [[ "$wait_for_checks" != "0" && "$wait_for_checks" != "1" ]]; then
   echo "SHARDX_WAIT_FOR_CHECKS 只能是 0 或 1。" >&2
   exit 1

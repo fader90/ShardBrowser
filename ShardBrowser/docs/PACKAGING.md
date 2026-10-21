@@ -113,14 +113,19 @@ SHARDX_WINDOWS_OUTPUT_DIR=/tmp/shardx-win npm run package:win
 SHARDX_FORCE_BUILD=1 npm run package:win
 ```
 
-快速迭代时，可在 SHA-256 校验通过后立即发布 EXE，不等 Actions 后置回归测试和缓存保存：
+默认在 SHA-256 校验通过后立即发布 EXE，不等待 Actions 后置回归测试和缓存保存：
 
 ```bash
-SHARDX_WAIT_FOR_CHECKS=0 npm run package:win
+npm run package:win
 ```
 
-CI 检查仍会继续运行，可从命令输出的 Actions 地址查看结果。默认值为
-`SHARDX_WAIT_FOR_CHECKS=1`，会等所有检查通过。相同分支的并发构建会排队，避免互相取消。
+CI 检查会继续在后台运行，可从命令输出的 Actions 地址查看结果。需要等全部检查通过后再发布文件时执行：
+
+```bash
+SHARDX_WAIT_FOR_CHECKS=1 npm run package:win
+```
+
+相同分支的并发构建会排队，避免互相取消。
 
 ### Windows EXE 本地验收
 
