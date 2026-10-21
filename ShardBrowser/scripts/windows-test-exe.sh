@@ -96,7 +96,9 @@ if [[ -n "$run_id" ]]; then
 else
   previous_cache_run_id="$(find_cache_branch_run)"
   echo "触发 Windows x64 构建：缓存分支 $repo@${cache_branch}，源码提交 $head_sha"
-  gh workflow run "$workflow" --repo "$repo" --ref "$cache_branch" -f "source_ref=$head_sha"
+  gh workflow run "$workflow" --repo "$repo" --ref "$cache_branch" \
+    -f "source_branch=$branch" \
+    -f "source_sha=$head_sha"
 
   for _ in {1..30}; do
     sleep 2
