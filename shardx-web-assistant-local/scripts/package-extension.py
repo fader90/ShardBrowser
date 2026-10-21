@@ -30,6 +30,8 @@ files = [
     "chat-export-floating.css",
     "chat-export-floating.js",
     "chat-export.js",
+    "connection-status.js",
+    "deployment-settings.js",
     "content.js",
     "edge-tts-vendor.js",
     "edge-tts.js",
@@ -49,14 +51,16 @@ for rel in files:
         raise SystemExit(f"打包文件无效：{rel}")
     contents[rel] = source.read_bytes()
 
+folder_name="niuniu-extension"
+contents["manifest.json"]=(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n").encode()
 dist = args.output_dir or workspace / "artifacts/archive" / "current/packages/extension"
 dist.mkdir(parents=True, exist_ok=True)
-output = dist / f"niuniu-extension-{version}.zip"
-unpacked = dist / "niuniu-extension"
+output = dist / f"{folder_name}-{version}.zip"
+unpacked = dist / folder_name
 buffer = io.BytesIO()
 with zipfile.ZipFile(buffer, "w") as archive:
     for rel, data in sorted(contents.items()):
-        info = zipfile.ZipInfo(f"niuniu-extension/{rel}", (2020, 1, 1, 0, 0, 0))
+        info = zipfile.ZipInfo(f"{folder_name}/{rel}", (2020, 1, 1, 0, 0, 0))
         info.compress_type = zipfile.ZIP_DEFLATED
         info.external_attr = 0o100644 << 16
         archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
@@ -64,17 +68,17 @@ with zipfile.ZipFile(buffer, "w") as archive:
 with zipfile.ZipFile(buffer) as archive:
     if archive.testzip():
         raise SystemExit("ZIP 完整性验证失败。")
-    expected = {f"niuniu-extension/{rel}" for rel in contents}
+    expected = {f"{folder_name}/{rel}" for rel in contents}
     if set(archive.namelist()) != expected:
         raise SystemExit("ZIP 文件清单与当前插件白名单不一致。")
     for rel, data in contents.items():
-        if archive.read(f"niuniu-extension/{rel}") != data:
+        if archive.read(f"{folder_name}/{rel}") != data:
             raise SystemExit(f"打包内容不一致：{rel}")
 
 history = workspace / ".artifacts-archive" / "package-versions" / str(time.time_ns()) / "extension"
-previous = list(dist.glob("niuniu-extension-*.zip"))
+previous = [item for item in dist.glob(f"{folder_name}-*.zip") if "local-docker" not in item.name]
 previous_readme = dist / "README.md"
-previous_unpacked = dist / "niuniu-extension"
+previous_unpacked = dist / folder_name
 if previous_readme.is_file():
     history.mkdir(parents=True, exist_ok=True)
     previous_readme.replace(history / previous_readme.name)
@@ -98,21 +102,14 @@ if not (unpacked / "manifest.json").is_file() or json.loads((unpacked / "manifes
 for rel, data in contents.items():
     if (unpacked / rel).read_bytes() != data:
         raise SystemExit(f"可直接加载目录内容不一致：{rel}")
-package_readme = f'''# 浏览器扩展 {version}
+package_readme = f'''# niuniu 统一插件 {version}
 
-直接加载目录：`niuniu-extension/`（`manifest.json` 位于目录根部，无需再解压）。
+只需加载 `niuniu-extension/`。ZIP：`niuniu-extension-{version}.zip`。不再区分本地版、远程版。
 
-在 Chrome 打开 `chrome://extensions/`，开启“开发者模式”，点击“加载已解压的扩展程序”，选择本目录中的 `niuniu-extension/` 文件夹。Edge 可用相同步骤打开 `edge://extensions/`。
+默认连接：普通翻译与 AI 为 `http://10.0.0.22:8999`；客户资料/聊天同步为 `https://browser.88honpay.com`。各自地址与令牌独立保存，可在插件或当前管理后台更改。
 
-压缩包：`{output.name}`。从 ZIP 安装时，先解压，再选择解压后根目录下的 `niuniu-extension/` 文件夹；不要在扩展管理页选择 ZIP 文件本身。
-
-另有本地 Docker 版副本：`niuniu-extension-local-docker/`，默认地址 `http://127.0.0.1:8787`，默认不带服务令牌；请填写本机 `.env` 的 `CACHE_API_TOKEN`。本地版 ZIP 为 `niuniu-extension-local-docker-{version}.zip`。两个版本为独立扩展设置，请只加载当前需要的版本。
-
-正式目录保留最新 ZIP 与可直接加载目录。旧版 ZIP、说明和加载目录移入工作区外层 `.artifacts-archive/package-versions/`。
-
-```sh
-shasum -a 256 -c {output.name}.sha256
-```
+两台服务使用同一份服务端发布包，按 `.env.example` 中文说明设置各自监听端口、对外地址和令牌。默认访问令牌预置，实际部署请确保与目标服务配置一致。
+个人显示、翻译、提示词和缓存偏好本机记忆；备份与采集由服务端管理。
 '''
 (dist / "README.md").write_text(package_readme)
 archive_root = dist.parents[1]
