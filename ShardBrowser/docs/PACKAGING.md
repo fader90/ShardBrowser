@@ -65,7 +65,9 @@ Windows Actions 编译缓存按 workflow 运行分支隔离，而不是按 `sour
 固定缓存分支为 `codex/package-niuniu-2.0.4-1724`；`package:win` 会在该分支运行
 workflow，并让 runner checkout 当前已推送的源码 commit SHA。这样功能分支变化不会冷启动
 1.2 GB Cargo target 缓存。`Cargo.lock` 哈希变化时会从固定分支的最近缓存做 restore-key
-回退，并在构建后保存新键；不变时复用精确键。
+回退，并在构建后保存新键；不变时复用精确键。EXE 上传后、完整回归开始前保存普通构建态
+target，避免测试专用 `NIUNIU_TEST_MANIFEST=1` 污染下一轮缓存 fingerprint。缓存格式升级到
+v3 后首轮会从 v2 快照迁移；之后相同源码构建可省去主 crate 的重复 release 编译。
 
 ### 环境要求
 
@@ -265,6 +267,8 @@ shasum -a 256 "$dmg" > "$dmg.sha256"
 
 Windows 构建使用 Cargo registry、Git checkout 和 `src-tauri/target` 缓存，
 并使用 `sccache`。第一次构建通常较慢；后续同一 Cargo.lock 的构建会明显缩短。
+测试通过 `NIUNIU_TEST_MANIFEST=1` 触发 build.rs 重跑，因此 target 缓存必须在测试前保存；
+不应把测试后的 target 当作普通 EXE 构建缓存。
 
 每次修改 Rust 依赖、`Cargo.lock`、Tauri 配置或内置插件资源后，仍可能触发较长的
 链接或重新编译。EXE 下载通常只需要几秒到几十秒，不是主要耗时来源。
