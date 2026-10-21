@@ -24,6 +24,7 @@ exe_name="$artifact_name.exe"
 origin_url="$(git remote get-url origin)"
 repo="${SHARDX_REPO:-$(gh repo view "$origin_url" --json nameWithOwner --jq .nameWithOwner)}"
 branch="${SHARDX_BRANCH:-$(git branch --show-current)}"
+cache_branch="${SHARDX_CACHE_BRANCH:-codex/package-niuniu-2.0.4-1724}"
 head_sha="$(git rev-parse HEAD)"
 
 # A remote runner builds the pushed commit, so reject unsaved source changes.
@@ -43,6 +44,12 @@ if [[ "$remote_sha" != "$head_sha" ]]; then
   exit 1
 fi
 
+cache_branch_sha="$(git ls-remote origin "refs/heads/$cache_branch" | awk '{print $1}')"
+if [[ -z "$cache_branch_sha" ]]; then
+  echo "固定 Windows 缓存分支 origin/$cache_branch 不存在。" >&2
+  exit 1
+fi
+
 find_reusable_run() {
   gh run list \
     --repo "$repo" \
@@ -54,20 +61,49 @@ find_reusable_run() {
     --jq '[.[] | select(.headSha == "'"$head_sha"'") | select(.status != "completed" or .conclusion == "success")][0].databaseId // empty'
 }
 
+find_cache_branch_run() {
+  gh run list \
+    --repo "$repo" \
+    --workflow "$workflow" \
+    --branch "$cache_branch" \
+    --event workflow_dispatch \
+    --limit 30 \
+    --json databaseId,status,conclusion,displayTitle |
+    python3 -c '
+import json
+import sys
+
+expected = f"Windows x64 {sys.argv[1]}"
+for run in json.load(sys.stdin):
+    if run.get("displayTitle") != expected:
+        continue
+    if run.get("status") != "completed" or run.get("conclusion") == "success":
+        print(run["databaseId"])
+        break
+' "$head_sha"
+}
+
 run_id=""
 if [[ "${SHARDX_FORCE_BUILD:-0}" != "1" ]]; then
   run_id="$(find_reusable_run)"
+  if [[ -z "$run_id" ]]; then
+    run_id="$(find_cache_branch_run)"
+  fi
 fi
 
 if [[ -n "$run_id" ]]; then
   echo "复用当前提交的构建：$run_id"
 else
-  echo "触发 Windows x64 构建：$repo@$branch"
-  gh workflow run "$workflow" --repo "$repo" --ref "$branch"
+  previous_cache_run_id="$(find_cache_branch_run)"
+  echo "触发 Windows x64 构建：缓存分支 $repo@$cache_branch，源码提交 $head_sha"
+  gh workflow run "$workflow" --repo "$repo" --ref "$cache_branch" -f "source_ref=$head_sha"
 
   for _ in {1..30}; do
     sleep 2
-    run_id="$(find_reusable_run)"
+    run_id="$(find_cache_branch_run)"
+    if [[ -n "$run_id" && "$run_id" == "$previous_cache_run_id" ]]; then
+      run_id=""
+    fi
     [[ -n "$run_id" ]] && break
   done
 

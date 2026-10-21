@@ -61,9 +61,11 @@ git push origin "$(git branch --show-current)"
 `../.github/workflows/windows-test-build.yml`，在 Windows x64 runner 上编译
 便携式 EXE，然后自动下载到本机。
 
-Windows Actions 编译缓存按分支隔离。频繁迭代时请固定在一个长期测试分支上，
-每轮修改提交并推送到同一分支；新建不同分支会重新冷启动缓存。`Cargo.lock` 不变时，
-现在只保存一次约 1.2 GB 编译缓存，后续同分支构建直接复用；依赖锁文件变化时才建立新缓存。
+Windows Actions 编译缓存按 workflow 运行分支隔离，而不是按 `source_ref` 隔离。
+固定缓存分支为 `codex/package-niuniu-2.0.4-1724`；`package:win` 会在该分支运行
+workflow，并让 runner checkout 当前已推送的源码 commit SHA。这样功能分支变化不会冷启动
+1.2 GB Cargo target 缓存。`Cargo.lock` 哈希变化时会从固定分支的最近缓存做 restore-key
+回退，并在构建后保存新键；不变时复用精确键。
 
 ### 环境要求
 
@@ -89,7 +91,7 @@ npm run package:win
 脚本 `scripts/windows-test-exe.sh` 会：
 
 1. 检查远程分支是否包含当前提交。
-2. 查找当前提交已有的成功构建；没有时触发 Windows Actions。
+2. 查找当前提交已有的成功构建；没有时在固定缓存分支运行 Windows Actions，并传入当前完整 commit SHA。
 3. 等待 `niuniu-<package.json版本>-windows-x64` artifact。
 4. 下载 EXE、完整的 app-local Visual C++ 运行库、`SHA256SUMS.txt` 与 `BUILD-PROVENANCE.json`。
 5. 强制检查 `msvcp140.dll` 和 `vcruntime140.dll`，校验所有文件的 SHA-256，再生成便携 ZIP。
@@ -130,7 +132,20 @@ CI 检查会继续在后台运行，可从命令输出的 Actions 地址查看�
 SHARDX_WAIT_FOR_CHECKS=1 npm run package:win
 ```
 
-相同分支的并发构建会排队，避免互相取消。
+固定缓存分支的并发构建会排队，避免互相取消。默认缓存分支可用
+`SHARDX_CACHE_BRANCH` 覆盖。
+
+也可以直接手动触发同一流程：
+
+```bash
+gh workflow run windows-test-build.yml \
+  --repo fader90/ShardX \
+  --ref codex/package-niuniu-2.0.4-1724 \
+  -f source_ref="$(git rev-parse HEAD)"
+```
+
+`--ref` 决定 Cargo cache scope；`source_ref` 决定实际打包的源码提交。必须使用完整、已推送的
+commit SHA，避免将缓存分支当前旧源码误打成新版本。
 
 ### Windows EXE 本地验收
 

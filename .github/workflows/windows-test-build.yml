@@ -1,10 +1,16 @@
 name: niuniu Windows Build
+run-name: Windows x64 ${{ github.event.inputs.source_ref || github.sha }}
 
 on:
   push:
     branches:
       - codex/windows-exe-test
   workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Full 40-character commit SHA to build while using this branch's Windows build cache
+        required: true
+        type: string
 
 concurrency:
   group: windows-test-${{ github.ref }}
@@ -26,8 +32,21 @@ jobs:
       RUSTC_WRAPPER: sccache
 
     steps:
+      - name: Validate source commit
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        env:
+          SOURCE_REF: ${{ github.event.inputs.source_ref }}
+        run: |
+          if ($env:SOURCE_REF -notmatch '^[0-9a-fA-F]{40}$') {
+            throw "source_ref must be a full 40-character commit SHA"
+          }
+
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.source_ref || github.sha }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -73,8 +92,9 @@ jobs:
       - name: Set up compiler cache
         uses: mozilla-actions/sccache-action@v0.0.11
 
-      # Cache the release target once per dependency lockfile. The cache is
-      # branch-scoped, so repeat packaging builds should use the same branch.
+      # Cache scope follows the workflow ref, not the checked-out source ref.
+      # Dispatch release builds on the long-lived packaging branch and pass
+      # the source commit through workflow_dispatch.source_ref.
       - name: Cache Cargo registry and rolling Windows build
         id: cargo-cache
         uses: actions/cache/restore@v4
