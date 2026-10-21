@@ -14,15 +14,10 @@
 
 | 分支 | 用途 | 状态 |
 | --- | --- | --- |
-| `main` | GitHub 默认主线 | 当前基线；不是 Windows 缓存分支 |
-| `codex/niuniu-2.1.12-contact-stability` | niuniu 2.1.12 产品源码与当前功能测试 | 当前产品分支；提交后用 `npm run package:win` 打包 |
+| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.12 / 插件 1.7.42；日常开发、测试及发布来源 |
 | `codex/package-niuniu-2.0.4-1724` | Windows workflow 与长期 Cargo 缓存 | 固定打包基础设施分支；手动触发时传入产品分支和 SHA |
-| `codex/desktop-2.1.1-flow-fixes`、`codex/niuniu-2.1.10-windows-build` | 旧桌面修复与 2.1.10 构建 | 历史分支 |
-| `codex/windows-2.1.0-sync`、`codex/windows-2.1.8-sync`、`codex/windows-2.1.9-sync` | 旧 Windows 版本同步 | 历史分支 |
-| `codex/windows-exe-test` | 2.0.5 时代旧测试构建线 | 旧 workflow 分支，不作为当前打包入口 |
-| `codex/niuniu-branding`、`codex/windows-release-2.0.4-no-star-20261019` | 旧品牌/授权版快照 | 独立历史线；不与 `main` 直接比较，不要合并到当前产品线 |
 
-截至 2026-10-21，仓库没有打开中的 PR。历史分支仍可能包含未合并改动，所以此整理只标注用途，不自动删除远端引用。
+整理前的九个旧分支 tip 已分别归档为 `archive/2026-10-22/<原分支名>` 标签，并保存在仓库外 Git bundle；不需要用多个活动分支维持历史。
 
 ## 2.1.2 桌面流程与品牌修复
 
@@ -81,11 +76,20 @@ workflow，并让 runner checkout 当前已推送的源码 commit SHA。这样�
 1.2 GB Cargo target 缓存。`Cargo.lock` 哈希变化时会从固定分支的最近缓存做 restore-key
 回退，并在构建后保存新键；不变时复用精确键。EXE 上传后、完整回归开始前保存普通构建态
 target，避免测试专用 `NIUNIU_TEST_MANIFEST=1` 污染下一轮缓存 fingerprint。缓存格式升级到
-v3 后首轮会从 v2 快照迁移；是否能进一步减少相同源码的主 crate 重编，仍需连续构建实测。
+v3 后首轮会从 v2 快照迁移。2026-10-22 的强制重打包实测（Actions run
+`39635808962`）命中并恢复了 v3 精确缓存：约 1.28 GiB 缓存恢复用时 2 分 07 秒，前端依赖安装
+39 秒，EXE 编译 6 分 10 秒；从触发到本机 ZIP 校验完成约 10 分钟。缓存确实被跨运行持久复用，
+但它不能保证 Rust 编译步骤免编，也不能保证 Actions 排队和网络耗时固定。
+
+速度预期分两种：不改源码、同一 commit 且仍在 GitHub Actions 产物 14 天保留期内，再运行默认
+`npm run package:win` 时，脚本会复用该提交已成功的 Actions 产物，不重新编译；有新源码 commit
+时会启动新构建并恢复固定分支上的 Cargo 缓存，本次热缓存重建约 10 分钟。`SHARDX_FORCE_BUILD=1`
+会跳过已有成功构建，即使源码没变也强制重编。因此相同提交复用产物是最快路径；新提交的热缓存
+路径已实测，但实际时间仍受 runner 调度、缓存下载和源码改动影响。
 
 分支职责固定为：`codex/package-niuniu-2.0.4-1724` 只承载稳定的 Windows workflow 和 Cargo
-缓存；`codex/niuniu-2.1.12-contact-stability`（或后续功能分支）承载产品源码。不要在每个功能
-分支复制或重建一套 Windows 缓存。脚本把功能分支名和完整 SHA 传入 workflow；runner 先 checkout
+缓存；`main` 承载产品源码。不要在每个功能分支复制或重建一套 Windows 缓存。脚本把 `main` 和完整
+SHA 传入 workflow；runner 先 checkout
 该已推送分支，再核对 checkout 的 HEAD 与 SHA 完全一致，避免输入错误 SHA 或分支移动时构建错版本。
 
 ### 环境要求
