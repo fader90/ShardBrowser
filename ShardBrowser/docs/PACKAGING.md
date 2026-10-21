@@ -2,7 +2,7 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前桌面源码：程序 **2.1.2**、内置插件 **1.7.27**。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+当前交付基线：程序 **2.1.12**、内置插件 **1.7.42**。每次构建仍以目标提交中的版本和 provenance 为准；分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
 
 ## 2.1.1 授权与桌面流程修复
 
@@ -81,12 +81,12 @@ workflow，并让 runner checkout 当前已推送的源码 commit SHA。这样�
 1.2 GB Cargo target 缓存。`Cargo.lock` 哈希变化时会从固定分支的最近缓存做 restore-key
 回退，并在构建后保存新键；不变时复用精确键。EXE 上传后、完整回归开始前保存普通构建态
 target，避免测试专用 `NIUNIU_TEST_MANIFEST=1` 污染下一轮缓存 fingerprint。缓存格式升级到
-v3 后首轮会从 v2 快照迁移；之后相同源码构建可省去主 crate 的重复 release 编译。
+v3 后首轮会从 v2 快照迁移；是否能进一步减少相同源码的主 crate 重编，仍需连续构建实测。
 
 分支职责固定为：`codex/package-niuniu-2.0.4-1724` 只承载稳定的 Windows workflow 和 Cargo
 缓存；`codex/niuniu-2.1.12-contact-stability`（或后续功能分支）承载产品源码。不要在每个功能
 分支复制或重建一套 Windows 缓存。脚本把功能分支名和完整 SHA 传入 workflow；runner 先 checkout
-该已推送分支，再核对 checkout 的 HEAD 与 SHA 完全一致，避免跨分支按隐藏 SHA fetch 失败或构建错版本。
+该已推送分支，再核对 checkout 的 HEAD 与 SHA 完全一致，避免输入错误 SHA 或分支移动时构建错版本。
 
 ### 环境要求
 
