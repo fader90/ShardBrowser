@@ -2,9 +2,6 @@ name: niuniu Windows Build
 run-name: Windows x64 ${{ github.event.inputs.source_sha || github.sha }}
 
 on:
-  push:
-    branches:
-      - codex/windows-exe-test
   workflow_dispatch:
     inputs:
       source_branch:
