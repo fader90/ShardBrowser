@@ -10,6 +10,20 @@
 
 客户端更新保留现有浏览器数据。已运行浏览器需退出并重新启动，才能应用新版启动和代理逻辑。macOS DMG 为 ad-hoc 签名，未进行 Apple 公证。Windows EXE 未进行 Authenticode 签名。
 
+## 分支用途
+
+| 分支 | 用途 | 状态 |
+| --- | --- | --- |
+| `main` | GitHub 默认主线 | 当前基线；不是 Windows 缓存分支 |
+| `codex/niuniu-2.1.12-contact-stability` | niuniu 2.1.12 产品源码与当前功能测试 | 当前产品分支；提交后用 `npm run package:win` 打包 |
+| `codex/package-niuniu-2.0.4-1724` | Windows workflow 与长期 Cargo 缓存 | 固定打包基础设施分支；手动触发时传入产品分支和 SHA |
+| `codex/desktop-2.1.1-flow-fixes`、`codex/niuniu-2.1.10-windows-build` | 旧桌面修复与 2.1.10 构建 | 历史分支 |
+| `codex/windows-2.1.0-sync`、`codex/windows-2.1.8-sync`、`codex/windows-2.1.9-sync` | 旧 Windows 版本同步 | 历史分支 |
+| `codex/windows-exe-test` | 2.0.5 时代旧测试构建线 | 旧 workflow 分支，不作为当前打包入口 |
+| `codex/niuniu-branding`、`codex/windows-release-2.0.4-no-star-20261019` | 旧品牌/授权版快照 | 独立历史线；不与 `main` 直接比较，不要合并到当前产品线 |
+
+截至 2026-10-21，仓库没有打开中的 PR。历史分支仍可能包含未合并改动，所以此整理只标注用途，不自动删除远端引用。
+
 ## 2.1.2 桌面流程与品牌修复
 
 Windows 浏览器运行时同时清除任务栏窗口菜单中的裸 `ShardX` 名称和带配置名称的标题；品牌标记升级后，旧运行时会重新提取再打标。工作区导入/导出和数据目录迁移会阻止并发启动及另一轮工作区操作。网络路由后台检查改为每 5 秒一次；旧授权服务缺少快速检查接口时，启动时回退到标准续验，后台探测降为每分钟一次。
@@ -61,13 +75,18 @@ git push origin "$(git branch --show-current)"
 `../.github/workflows/windows-test-build.yml`，在 Windows x64 runner 上编译
 便携式 EXE，然后自动下载到本机。
 
-Windows Actions 编译缓存按 workflow 运行分支隔离，而不是按 `source_ref` 隔离。
+Windows Actions 编译缓存按 workflow 运行分支隔离，而不是按检出的产品分支隔离。
 固定缓存分支为 `codex/package-niuniu-2.0.4-1724`；`package:win` 会在该分支运行
 workflow，并让 runner checkout 当前已推送的源码 commit SHA。这样功能分支变化不会冷启动
 1.2 GB Cargo target 缓存。`Cargo.lock` 哈希变化时会从固定分支的最近缓存做 restore-key
 回退，并在构建后保存新键；不变时复用精确键。EXE 上传后、完整回归开始前保存普通构建态
 target，避免测试专用 `NIUNIU_TEST_MANIFEST=1` 污染下一轮缓存 fingerprint。缓存格式升级到
 v3 后首轮会从 v2 快照迁移；之后相同源码构建可省去主 crate 的重复 release 编译。
+
+分支职责固定为：`codex/package-niuniu-2.0.4-1724` 只承载稳定的 Windows workflow 和 Cargo
+缓存；`codex/niuniu-2.1.12-contact-stability`（或后续功能分支）承载产品源码。不要在每个功能
+分支复制或重建一套 Windows 缓存。脚本把功能分支名和完整 SHA 传入 workflow；runner 先 checkout
+该已推送分支，再核对 checkout 的 HEAD 与 SHA 完全一致，避免跨分支按隐藏 SHA fetch 失败或构建错版本。
 
 ### 环境要求
 
@@ -143,11 +162,12 @@ SHARDX_WAIT_FOR_CHECKS=1 npm run package:win
 gh workflow run windows-test-build.yml \
   --repo fader90/ShardX \
   --ref codex/package-niuniu-2.0.4-1724 \
-  -f source_ref="$(git rev-parse HEAD)"
+  -f source_branch="$(git branch --show-current)" \
+  -f source_sha="$(git rev-parse HEAD)"
 ```
 
-`--ref` 决定 Cargo cache scope；`source_ref` 决定实际打包的源码提交。必须使用完整、已推送的
-commit SHA，避免将缓存分支当前旧源码误打成新版本。
+`--ref` 决定 Cargo cache scope；`source_branch` 决定 runner 从哪里 checkout，`source_sha` 必须与
+该分支当前 HEAD 完全相同。两者都必须已推送，否则打包会在 checkout/校验阶段失败。
 
 ### Windows EXE 本地验收
 
