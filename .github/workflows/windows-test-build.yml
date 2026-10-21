@@ -112,8 +112,9 @@ jobs:
           $runtimeFiles = Get-ChildItem $env:NIUNIU_VC_RUNTIME_DIR -File |
             Where-Object { $_.Extension -in '.dll', '.manifest' } |
             Sort-Object Name
-          if (-not ($runtimeFiles | Where-Object { $_.Name -ceq 'msvcp140.dll' })) {
-            throw "App-local runtime package is missing msvcp140.dll"
+          if (-not ($runtimeFiles | Where-Object { $_.Name -ceq 'msvcp140.dll' }) -or
+              -not ($runtimeFiles | Where-Object { $_.Name -ceq 'vcruntime140.dll' })) {
+            throw "App-local runtime package is missing msvcp140.dll / vcruntime140.dll"
           }
           foreach ($runtimeFile in $runtimeFiles) {
             Copy-Item $runtimeFile.FullName "staging/$($runtimeFile.Name)"
@@ -133,6 +134,35 @@ jobs:
 
       - name: Record exact build source and embedded resources
         run: node scripts/build-provenance.mjs staging/${{ steps.package.outputs.name }}.exe staging/BUILD-PROVENANCE.json
+
+      - name: Verify executable loads the packaged Visual C++ runtime
+        shell: pwsh
+        run: |
+          $binary = (Resolve-Path "staging/${{ steps.package.outputs.name }}.exe").Path
+          $runtime = (Resolve-Path "staging/msvcp140.dll").Path
+          $process = Start-Process -FilePath $binary -WorkingDirectory $env:RUNNER_TEMP -PassThru
+          try {
+            $loaded = $false
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              Start-Sleep -Milliseconds 500
+              $process.Refresh()
+              if ($process.HasExited) {
+                throw "Packaged executable exited during startup: $($process.ExitCode)"
+              }
+              $module = $process.Modules | Where-Object { $_.ModuleName -ieq 'msvcp140.dll' }
+              if ($module) {
+                if ($module.FileName -ine $runtime) {
+                  throw "Executable loaded a system runtime instead of the packaged DLL: $($module.FileName)"
+                }
+                $loaded = $true
+                break
+              }
+            }
+            if (-not $loaded) { throw 'Executable did not load the packaged msvcp140.dll' }
+            Write-Host "Verified app-local runtime loaded from $runtime"
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
 
       - name: Upload verified Windows executable
         uses: actions/upload-artifact@v4

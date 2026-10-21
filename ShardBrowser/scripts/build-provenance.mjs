@@ -28,6 +28,19 @@ for (const [name, constant] of [['background.js', 'BACKGROUND_VERSION'], ['conte
   if (version !== manifest.version) throw new Error(`${name} version mismatch`);
 }
 const tracked = execFileSync('git', ['ls-files', '-z', 'src', 'src-tauri/src', 'src-tauri/build.rs', 'src-tauri/license-config.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'package.json', 'package-lock.json'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+const vcRuntimeDir = process.env.NIUNIU_VC_RUNTIME_DIR;
+const vcRuntimeFiles = {};
+if (process.platform === 'win32') {
+  if (!vcRuntimeDir) throw new Error('NIUNIU_VC_RUNTIME_DIR is required for Windows builds');
+  for (const entry of (await readdir(vcRuntimeDir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.isFile() && /\.(?:dll|manifest)$/i.test(entry.name)) {
+      vcRuntimeFiles[entry.name] = hash(await readFile(path.join(vcRuntimeDir, entry.name)));
+    }
+  }
+  if (!Object.hasOwn(vcRuntimeFiles, 'msvcp140.dll') || !Object.hasOwn(vcRuntimeFiles, 'vcruntime140.dll')) {
+    throw new Error('The selected Visual C++ runtime does not include msvcp140.dll / vcruntime140.dll');
+  }
+}
 const sourceFiles = {};
 const normalizedSourceFiles = {};
 for (const name of tracked) {
@@ -47,6 +60,7 @@ const provenance = {
   extension_files_lf: await files(extension, '', true),
   frontend_files: await files('dist'),
   proxy_engine_files: await files('src-tauri/resources/sing-box'),
+  vc_runtime_files: vcRuntimeFiles,
 };
 await writeFile(output, JSON.stringify(provenance, null, 2) + '\n');
 console.log(`Recorded build provenance: desktop ${provenance.app_version}, extension ${manifest.version}, commit ${provenance.commit}`);

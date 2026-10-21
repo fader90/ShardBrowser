@@ -166,10 +166,8 @@ unzip -j "$partial_zip" -d "$payload_dir" >/dev/null
   echo "Windows artifact is missing app-local MSVC runtime DLLs (msvcp140.dll / vcruntime140.dll)." >&2
   exit 1
 }
-runtime_files=("$payload_dir"/*.dll)
-manifest_files=("$payload_dir"/*.manifest)
 package_sidecars=()
-for file in "${runtime_files[@]}" "${manifest_files[@]}"; do
+for file in "$payload_dir"/*.dll "$payload_dir"/*.manifest; do
   package_sidecars+=("$(basename "$file")")
 done
 [[ -f "$payload_dir/SHA256SUMS.txt" && -f "$payload_dir/BUILD-PROVENANCE.json" ]] || {
@@ -192,10 +190,11 @@ else
   echo "https://github.com/$repo/actions/runs/$run_id"
 fi
 
-# Include provenance and the final package checksum in the manifest.
+# Require checksums for every executable/runtime file before adding provenance.
 python3 - "$payload_dir" "$exe_name" <<'PY'
 from pathlib import Path
 import hashlib
+import json
 import sys
 
 directory, filename = Path(sys.argv[1]), sys.argv[2]
@@ -206,7 +205,16 @@ if manifest.exists():
         if line.strip():
             digest, name = line.split('  ', 1)
             entries[name] = digest
-entries[filename] = hashlib.sha256((directory / filename).read_bytes()).hexdigest()
+provenance = json.loads((directory / 'BUILD-PROVENANCE.json').read_text())
+runtime = provenance.get('vc_runtime_files', {})
+for file in directory.iterdir():
+    if file.name != filename and file.suffix.lower() not in ('.dll', '.manifest'):
+        continue
+    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    if entries.get(file.name) != digest:
+        raise SystemExit(f'Missing or incorrect package checksum for {file.name}')
+    if file.suffix.lower() in ('.dll', '.manifest') and runtime.get(file.name) != digest:
+        raise SystemExit(f'Missing or incorrect runtime provenance for {file.name}')
 entries['BUILD-PROVENANCE.json'] = hashlib.sha256((directory / 'BUILD-PROVENANCE.json').read_bytes()).hexdigest()
 temporary = directory / 'SHA256SUMS.txt.part'
 temporary.write_text(''.join(f'{digest}  {name}\n' for name, digest in sorted(entries.items())))

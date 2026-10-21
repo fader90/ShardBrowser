@@ -2,6 +2,9 @@ use crate::licensing::ProxyRoute;
 use crate::proxy::ProxyEntry;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+#[cfg(any(windows, test))]
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{atomic::{AtomicU8, Ordering}, Arc};
@@ -100,7 +103,6 @@ fn engine_path() -> Result<PathBuf> {
     let root = crate::runtime::runtime_dir()?.join("proxy-engine-1.14.3");
     std::fs::create_dir_all(&root)?;
     let binary = root.join(name);
-    use sha2::{Digest, Sha256};
     let embedded = include_bytes!(env!("NIUNIU_PROXY_ENGINE_PATH"));
     if !std::fs::read(&binary).is_ok_and(|data| Sha256::digest(data) == Sha256::digest(embedded)) {
         let staging = root.join(format!("engine-{}.tmp", uuid::Uuid::new_v4()));
@@ -119,7 +121,92 @@ fn engine_path() -> Result<PathBuf> {
             include_bytes!("../resources/sing-box/COPYING"),
         )?;
     }
+    #[cfg(windows)]
+    install_packaged_vc_runtime(&root)?;
     Ok(binary)
+}
+
+#[cfg(any(windows, test))]
+fn install_vc_runtime_files(
+    package_dir: &Path,
+    target_dir: &Path,
+    files: &serde_json::Map<String, Value>,
+) -> Result<usize> {
+    let mut verified = Vec::new();
+    for (name, expected_hash) in files {
+        let path = Path::new(name);
+        ensure!(
+            path.components().count() == 1
+                && path.file_name().and_then(|value| value.to_str()) == Some(name.as_str())
+                && matches!(path.extension().and_then(|value| value.to_str()), Some(ext) if ext.eq_ignore_ascii_case("dll") || ext.eq_ignore_ascii_case("manifest")),
+            "invalid Visual C++ runtime file name"
+        );
+        let expected_hash = expected_hash
+            .as_str()
+            .context("invalid Visual C++ runtime hash")?;
+        ensure!(
+            expected_hash.len() == 64
+                && expected_hash.bytes().all(|value| value.is_ascii_hexdigit()),
+            "invalid Visual C++ runtime hash"
+        );
+        let source = std::fs::read(package_dir.join(name))
+            .with_context(|| format!("read packaged runtime file {name}"))?;
+        let actual_hash = Sha256::digest(&source)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        ensure!(actual_hash.eq_ignore_ascii_case(expected_hash), "packaged runtime file hash mismatch: {name}");
+        verified.push((name.clone(), source));
+    }
+    ensure!(
+        files.contains_key("msvcp140.dll") && files.contains_key("vcruntime140.dll"),
+        "package is missing the Visual C++ runtime files"
+    );
+
+    std::fs::create_dir_all(target_dir)?;
+    let mut installed = 0;
+    for (name, contents) in verified {
+        let target = target_dir.join(&name);
+        if std::fs::read(&target).is_ok_and(|existing| existing == contents) {
+            continue;
+        }
+        let staging = target_dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+        if let Err(error) = std::fs::write(&staging, &contents) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(error).with_context(|| format!("stage runtime file {name}"));
+        }
+        if target.exists() {
+            if let Err(error) = std::fs::remove_file(&target) {
+                let _ = std::fs::remove_file(&staging);
+                return Err(error).with_context(|| format!("replace runtime file {name}"));
+            }
+        }
+        if let Err(error) = std::fs::rename(&staging, &target) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(error).with_context(|| format!("install runtime file {name}"));
+        }
+        installed += 1;
+    }
+    Ok(installed)
+}
+
+#[cfg(windows)]
+fn install_packaged_vc_runtime(target_dir: &Path) -> Result<()> {
+    let package_dir = std::env::current_exe()?
+        .parent()
+        .context("launcher executable has no parent directory")?
+        .to_path_buf();
+    let provenance_path = package_dir.join("BUILD-PROVENANCE.json");
+    if !provenance_path.is_file() {
+        return Ok(());
+    }
+    let provenance: Value = serde_json::from_slice(&std::fs::read(provenance_path)?)?;
+    let files = provenance
+        .get("vc_runtime_files")
+        .and_then(Value::as_object)
+        .context("package is missing Visual C++ runtime provenance")?;
+    install_vc_runtime_files(&package_dir, target_dir, files)?;
+    Ok(())
 }
 
 fn decode(value: &str) -> String {
@@ -353,9 +440,50 @@ impl ProxyEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+    use std::fs;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn packaged_vc_runtime_is_verified_and_staged_next_to_proxy_engine() {
+        let root = std::env::temp_dir().join(format!("niuniu-vc-runtime-test-{}", uuid::Uuid::new_v4()));
+        let package = root.join("package");
+        let engine = root.join("proxy-engine");
+        fs::create_dir_all(&package).unwrap();
+        let runtime = [
+            ("msvcp140.dll", b"test-msvcp".as_slice()),
+            ("vcruntime140.dll", b"test-vcruntime".as_slice()),
+            ("Microsoft.VC143.CRT.manifest", b"test-manifest".as_slice()),
+        ];
+        let files: serde_json::Map<String, Value> = runtime
+            .iter()
+            .map(|(name, data)| {
+                fs::write(package.join(name), data).unwrap();
+                let hash = Sha256::digest(data).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+                ((*name).to_string(), Value::String(hash))
+            })
+            .collect();
+        assert_eq!(install_vc_runtime_files(&package, &engine, &files).unwrap(), 3);
+        for (name, data) in runtime {
+            assert_eq!(fs::read(engine.join(name)).unwrap(), data);
+        }
+        assert_eq!(install_vc_runtime_files(&package, &engine, &files).unwrap(), 0);
+
+        let missing_main_runtime = files.iter().filter(|(name, _)| name.as_str() != "msvcp140.dll")
+            .map(|(name, hash)| (name.clone(), hash.clone())).collect();
+        assert!(install_vc_runtime_files(&package, &engine, &missing_main_runtime).is_err());
+        let unsafe_file = BTreeMap::from([("../msvcp140.dll".to_string(), Value::String("0".repeat(64)))]);
+        assert!(install_vc_runtime_files(&package, &engine, &unsafe_file.into_iter().collect()).is_err());
+
+        // Reject a tampered package before writing any runtime into a fresh target.
+        fs::write(package.join("vcruntime140.dll"), b"corrupted").unwrap();
+        let fresh_engine = root.join("fresh-engine");
+        assert!(install_vc_runtime_files(&package, &fresh_engine, &files).is_err());
+        assert!(!fresh_engine.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     async fn read_header(stream: &mut TcpStream) -> Vec<u8> {
         let mut value = Vec::new();
