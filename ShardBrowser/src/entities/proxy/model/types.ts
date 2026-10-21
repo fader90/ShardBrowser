@@ -30,12 +30,20 @@ export type ProxyTestSnapshot = {
   provider: string;
 };
 
+export type NetworkCheckResult = {
+  ip: string;
+  latency_ms: number;
+  country_code: string;
+};
+
 export type BulkRowState = {
   entry: ProxyEntry;
   selected: boolean;
   status: "idle" | "testing" | "ok" | "fail";
+  latency_ms?: number;
   tcp_ms?: number | null;
   udp_ms?: number | null;
+  ip?: string;
   country?: string;
   error?: string;
 };

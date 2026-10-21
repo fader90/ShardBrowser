@@ -217,6 +217,32 @@ test("备份和导出热配置校验，五类任务提示词替换，不重复�
   }
 });
 
+test("三组高频热配置通过同一配置接口实时返回新版本",async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"shardx-hot-client-config-"));
+  const listener=net.createServer();await new Promise(resolve=>listener.listen(0,"127.0.0.1",resolve));const port=listener.address().port;await new Promise(resolve=>listener.close(resolve));
+  const token="test-only-hot-config-token-1234567890",runtimeFile=path.join(dir,"runtime.json"),modelFile=path.join(dir,".env");
+  fs.writeFileSync(runtimeFile,JSON.stringify({translationService:{provider:"google",fallbackOrder:["zhipu","groq"]},ai:{cacheEnabled:true,remoteCacheEnabled:true,cacheTtlDays:9}}));
+  fs.writeFileSync(modelFile,"GEMINI_DEFAULT_TEXT_MODEL=hot-model-one\nGEMINI_DEFAULT_VOICE_MODEL=hot-voice-one\nGEMINI_FALLBACK_TEXT_MODEL=hot-fallback-one\nGEMINI_FALLBACK_VOICE_MODEL=hot-fallback-voice-one\nCACHE_DEFAULT_TTL_DAYS=7\nCACHE_MAX_ENTRIES_PER_NAMESPACE=7000\n");
+  const child=spawn(process.execPath,["server.js"],{cwd:root,env:{...process.env,PORT:String(port),DB_PATH:path.join(dir,"data.db"),CACHE_API_TOKEN:token,RUNTIME_CONFIG_PATH:runtimeFile,RUNTIME_MODEL_CONFIG_PATH:modelFile},stdio:"ignore"});
+  t.after(async()=>{child.kill("SIGTERM");await new Promise(resolve=>child.once("exit",resolve));fs.rmSync(dir,{recursive:true,force:true});});
+  const url="http://127.0.0.1:"+port;
+  for(let i=0;i<100;i++){try{if((await fetch(url+"/health")).ok)break;}catch{}await new Promise(resolve=>setTimeout(resolve,30));}
+  const post=async body=>{const response=await fetch(url+"/v1/config",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify(body)});assert.equal(response.status,200);return response.json();};
+  const first=await post({accountId:"10001@c.us"});
+  assert.equal(first.modelConfig.effectiveAi.model,"hot-model-one");assert.equal(first.modelConfig.effectiveAi.fallbackModel,"hot-fallback-one");assert.equal(first.modelConfig.effectiveAi.cacheTtlDays,9);
+  assert.equal(first.modelConfig.cachePolicy.CACHE_DEFAULT_TTL_DAYS,7);assert.equal(first.modelConfig.cachePolicy.CACHE_MAX_ENTRIES_PER_NAMESPACE,7000);
+  assert.equal(first.config.translationService.provider,"google");assert.deepEqual(first.config.translationService.fallbackOrder,["zhipu","groq"]);
+  const firstVersion=first.modelConfig.version;
+  fs.writeFileSync(modelFile,"GEMINI_DEFAULT_TEXT_MODEL=hot-model-two\nGEMINI_DEFAULT_VOICE_MODEL=hot-voice-two\nGEMINI_FALLBACK_TEXT_MODEL=hot-fallback-two\nGEMINI_FALLBACK_VOICE_MODEL=hot-fallback-voice-two\nCACHE_DEFAULT_TTL_DAYS=11\nCACHE_MAX_ENTRIES_PER_NAMESPACE=8000\n");
+  fs.writeFileSync(runtimeFile,JSON.stringify({translationService:{provider:"zhipu",fallbackOrder:["groq","gemini"]},ai:{cacheEnabled:false,remoteCacheEnabled:false,cacheTtlDays:13}}));
+  const second=await post({accountId:"10001@c.us"});
+  assert.equal(second.modelConfig.effectiveAi.model,"hot-model-two");assert.equal(second.modelConfig.effectiveAi.fallbackModel,"hot-fallback-two");assert.equal(second.modelConfig.effectiveAi.cacheTtlDays,13);
+  assert.equal(second.modelConfig.cachePolicy.CACHE_DEFAULT_TTL_DAYS,11);assert.equal(second.modelConfig.cachePolicy.CACHE_MAX_ENTRIES_PER_NAMESPACE,8000);
+  assert.equal(second.config.ai.cacheEnabled,false);assert.equal(second.config.ai.remoteCacheEnabled,false);
+  assert.equal(second.config.translationService.provider,"zhipu");assert.deepEqual(second.config.translationService.fallbackOrder,["groq","gemini"]);
+  assert.notEqual(second.modelConfig.version,firstVersion);
+});
+
 test("真实 HTTP 服务：鉴权、恢复、revision冲突、配置及缓存兼容",async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"shardx-http-"));
   const listener=net.createServer();await new Promise(r=>listener.listen(0,"127.0.0.1",r));const port=listener.address().port;await new Promise(r=>listener.close(r));
@@ -253,12 +279,13 @@ test("真实 HTTP 服务：鉴权、恢复、revision冲突、配置及缓存兼
   await new Promise(r=>upstream.listen(0,"127.0.0.1",r));
   t.after(()=>new Promise(r=>upstream.close(r)));
   const providerUrl="http://127.0.0.1:"+upstream.address().port+"/chat";
-  let hot={ai:{apiFormat:"openai-chat",model:"test-model-one",rolePrompt:"服务器热提示词",temperature:0.4},secrets:{OPENAI_API_KEY:"test-key-first",OPENAI_CHAT_URL:providerUrl}};
+  let hot={ai:{apiFormat:"openai-chat",model:"test-model-one",rolePrompt:"服务器热提示词",temperature:0.4,contextMessageCount:20,cacheEnabled:true},secrets:{OPENAI_API_KEY:"test-key-first",OPENAI_CHAT_URL:providerUrl}};
   fs.writeFileSync(file,JSON.stringify(hot));
-  let ai=await post("/v1/ai/generate",{accountId:account,provider:"gemini",prompt:"操作提示词",text:"虚构输入",temperature:1.9});
+  let ai=await post("/v1/ai/generate",{accountId:account,provider:"gemini",prompt:"操作提示词",text:"虚构输入",temperature:1.9,personalPreferences:{model:"stale-model",rolePrompt:"旧个人角色",contextMessageCount:0,cacheEnabled:false}});
   assert.equal(ai.status,200);assert.equal(ai.text,"模拟AI结果");
   assert.equal(received.model,"test-model-one");assert.equal(received.temperature,0.4);assert.equal(authorization,"Bearer test-key-first");
-  assert.match(received.messages[0].content,/服务器热提示词/);
+  assert.match(received.messages[0].content,/服务器热提示词/);assert.doesNotMatch(received.messages[0].content,/旧个人角色/);
+  assert.equal((await post("/v1/config",{accountId:account})).config.ai.contextMessageCount,20);
   hot.ai.model="test-model-two";hot.secrets.OPENAI_API_KEY="test-key-second";
   fs.writeFileSync(file,JSON.stringify(hot));
   ai=await post("/v1/ai/generate",{accountId:account,provider:"gemini",prompt:"操作",text:"虚构输入"});
@@ -267,7 +294,7 @@ test("真实 HTTP 服务：鉴权、恢复、revision冲突、配置及缓存兼
   for(const task of ["reply","translation","understanding","composer","voice"]) {
     hot.ai[task+"Prompt"]=`远程${task} {{targetLanguage}}`;
     fs.writeFileSync(file,JSON.stringify(hot));
-    ai=await post("/v1/ai/generate",{accountId:account,provider:"gemini",text:"模拟正文",task,taskPrompt:"浏览器旧提示词",rolePrompt:"旧角色",taskContext:{targetLanguage:"简体中文"},contextPrompt:"模拟上下文"});
+    ai=await post("/v1/ai/generate",{accountId:account,provider:"gemini",text:"模拟正文",task,taskPrompt:"浏览器旧提示词",rolePrompt:"旧角色",personalPreferences:{rolePrompt:"旧个人角色",[task+"Prompt"]:"旧个人任务"},taskContext:{targetLanguage:"简体中文"},contextPrompt:"模拟上下文"});
     assert.equal(ai.status,200);
     assert.equal(received.messages[0].content,`服务器热提示词\n\n远程${task} 简体中文\n\n模拟上下文`);
   }
@@ -292,15 +319,15 @@ test("真实 HTTP 服务：鉴权、恢复、revision冲突、配置及缓存兼
   assert.equal((await post("/v1/chats/backup",backup)).written,1);
   const filtered=(await post("/v1/chats/messages",{accountId:account,chatId:chat})).messages.find(m=>m.id==="filtered-native");
   assert.equal(filtered.originalText,undefined);assert.equal(filtered.translations,undefined);
-  // Account-saved choices apply without a server override; enforce the same policy for direct HTTP callers.
+  // Account-saved legacy choices must not reduce the server capture policy, including direct HTTP callers.
   const selection=Object.fromEntries(["includeText","includeSender","includeTime","includeQuote","includeStatus","includeOriginal","includeTranslations","includeAiResults","includeAttachments"].map(key=>[key,false]));
   assert.equal((await post("/v1/sync/push",{accountId:account,changes:[{key:"settings:backup",baseRevision:0,value:selection}]})).status,200);
   hot.backup={};fs.writeFileSync(file,JSON.stringify(hot));
   backup.messages=[message("minimal-native",{sender:"测试客户",time:"12:00",quote:"不备份引用",status:"已读",operator:"测试",originalText:"不备份原文",translationText:"不备份译文",translations:[{label:"译",text:"不备份"}],contextNote:"不备份分析",replySuggestion:"不备份建议",attachments:[{type:"file",url:"https://example.test/file"}]})];
   assert.equal((await post("/v1/chats/backup",backup)).written,1);
   const minimal=(await post("/v1/chats/messages",{accountId:account,chatId:chat})).messages.find(m=>m.id==="minimal-native");
-  assert.deepEqual(minimal,{id:"minimal-native",direction:"incoming",isRevoked:false});
-  hot.backup={includeText:true};fs.writeFileSync(file,JSON.stringify(hot));
+  assert.equal(minimal.text,"Hola");assert.equal(minimal.sender,"测试客户");assert.equal(minimal.originalText,"不备份原文");
+  hot.backup={...selection,includeText:true};fs.writeFileSync(file,JSON.stringify(hot));
   backup.messages=[message("managed-native",{sender:"仍不备份发送人"})];
   assert.equal((await post("/v1/chats/backup",backup)).written,1);
   const managed=(await post("/v1/chats/messages",{accountId:account,chatId:chat})).messages.find(m=>m.id==="managed-native");
@@ -309,13 +336,13 @@ test("真实 HTTP 服务：鉴权、恢复、revision冲突、配置及缓存兼
   assert.equal((await post("/v1/chats/messages",{accountId:account,chatId:chat})).messages.length,4);
 });
 
-test("实际部署配置允许按账号选择备份与导出内容，未设置时继承默认值",()=>{
+test("实际部署允许个人导出筛选；备份策略只接受服务端配置",()=>{
   const file=path.join(root,"config/runtime.json");
   if(!fs.existsSync(file))return;
   const runtime=createRuntimeConfig(file,{}), effective=runtime.effective({backup:{includeText:false},session:{fields:{text:true,session:true}}});
   assert.equal(effective.stale,false);
   assert.ok(!effective.managed.backup.includes("includeText"));
   assert.ok(!effective.managed.session.includes("fields"));
-  assert.equal(effective.config.backup.includeText,false);
+  assert.equal(effective.config.backup.includeText,undefined);
   assert.equal(effective.config.session.fields.session,true);
 });

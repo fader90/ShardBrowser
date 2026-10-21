@@ -5,6 +5,7 @@ const path=require('node:path');
 const {JSDOM}=require('jsdom');
 const html=fs.readFileSync(path.join(__dirname,'../admin/index.html'),'utf8');
 const source=fs.readFileSync(path.join(__dirname,'../admin/admin.js'),'utf8');
+const stylesheet=fs.readFileSync(path.join(__dirname,'../admin/admin.css'),'utf8');
 const defaults=JSON.parse(fs.readFileSync(path.join(__dirname,'../runtime-defaults.json'),'utf8'));
 const token='test-only-admin-ui-token-1234567890';
 const a='10001@c.us',b='10002@c.us',chat='20001@c.us';
@@ -13,7 +14,7 @@ const tick=()=>new Promise(r=>setTimeout(r,0));
 async function wait(fn){for(let i=0;i<100;i++){if(fn())return;await tick();}throw Error('界面未完成预期操作');}
 function boot(override) {
   const dom=new JSDOM(html,{url:'https://archive.example.test/admin/',runScripts:'outside-only'}),w=dom.window,calls=[],downloads=[],filenames=[];
-  w.AbortSignal={timeout:()=>undefined};
+  w.AbortSignal={timeout:()=>undefined,any:signals=>signals[0]};
   let tickAutomatic;const interval=w.setInterval.bind(w);w.setInterval=(callback,ms)=>{if(ms===5000)tickAutomatic=callback;return interval(callback,ms);};
   w.Blob=class{constructor(parts){this.parts=parts;}};
   w.URL.createObjectURL=blob=>{downloads.push(blob.parts.join(''));return 'blob:sample';};w.URL.revokeObjectURL=()=>{};
@@ -23,6 +24,7 @@ function boot(override) {
     const body=JSON.parse(options.body),route=url.split('/').at(-1);calls.push({route,body,auth:options.headers.Authorization});
     let data=override?await override(route,body):undefined;
     if(data===undefined){
+      if(route==='connections')data={reports:[]};
       if(route==='overview')data={workspace:'default',accountCount:2,conversationCount:2,messageCount:104,lastBackupAt:Date.now()};
       if(route==='runtime-config')data={pathConfigured:true,stale:false,config:{ai:{contextMessageCount:'all'},backup:{enabled:true,autoBackup:true,intervalSeconds:5}}};
       if(route==='secrets')data={pathConfigured:true,stale:false,configured:{},overridden:{}};
@@ -201,6 +203,31 @@ test('系统配置页读取业务热配置并保存校验后的 JSON，不触碰
   }finally{f.dom.window.close();}
 });
 
+test('聊天记录支持全屏查看并可通过按钮或 Esc 退出',async()=>{
+  const f=boot();try{
+    await f.login();
+    f.$('open-messages').click();
+    await wait(()=>f.$('messages-fullscreen-toggle').isConnected && f.$('read-count').textContent.includes('100 / 102'));
+    const toggle=f.$('messages-fullscreen-toggle');
+    const messageCount=f.$('messages').querySelectorAll('.message').length;
+    assert.equal(messageCount,100);
+    assert.equal(f.w.document.body.classList.contains('message-fullscreen'),false);
+    toggle.click();
+    assert.equal(f.w.document.body.classList.contains('message-fullscreen'),true);
+    assert.equal(f.$('messages').querySelectorAll('.message').length,messageCount,'全屏缩放只调整视图，不移除聊天数据');
+    assert.match(stylesheet,/body\.message-fullscreen #console>\.sidebar\{display:none\}/,'全屏时隐藏侧栏，避免挤占聊天内容区高度');
+    assert.equal(toggle.getAttribute('aria-pressed'),'true');
+    assert.match(toggle.textContent,/退出全屏/);
+    f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    assert.equal(f.w.document.body.classList.contains('message-fullscreen'),false);
+    assert.equal(toggle.getAttribute('aria-pressed'),'false');
+    toggle.click();
+    assert.equal(f.w.document.body.classList.contains('message-fullscreen'),true);
+    toggle.click();
+    assert.equal(f.w.document.body.classList.contains('message-fullscreen'),false);
+  }finally{f.dom.window.close();}
+});
+
 test('系统配置支持显式表单开关输入和配置文件双模式，均保存到同一热配置接口',async()=>{
   const f=boot();try{
     await f.login();f.$('config-nav').click();await wait(()=>f.$('runtime-config-status').textContent.includes('已读取当前业务热配置'));
@@ -208,13 +235,38 @@ test('系统配置支持显式表单开关输入和配置文件双模式，均�
     const cards=f.w.document.querySelectorAll('#runtime-config-form > .config-card');assert.ok(cards.length>=6);assert.equal(cards[0].querySelector('.config-card-body').hidden,false);assert.equal(cards[1].querySelector('.config-card-body').hidden,true);
     cards[1].querySelector('.config-card-toggle').click();assert.equal(cards[1].querySelector('.config-card-body').hidden,false);
     const auto=f.$('runtime-config-form').querySelector('[data-config-field="backup.autoBackup"]');assert.equal(auto.checked,true);
+    const timeZone=f.$('runtime-config-form').querySelector('[data-config-field="translation.floatingTimeZone"]');assert.equal(timeZone.tagName,'SELECT');assert.equal(timeZone.value,'America/Mexico_City');assert.equal(timeZone.options[0].textContent,'墨西哥城（中部时间）');assert.ok(timeZone.querySelector('option[value="Asia/Shanghai"]'));
+    const floatingPosition=f.$('runtime-config-form').querySelector('[data-config-field="translation.floatingPosition"]');assert.equal(floatingPosition.value,'chat-header');assert.match(floatingPosition.options[0].textContent,/聊天顶部右侧操作区/);
+    const floatingFontSize=f.$('runtime-config-form').querySelector('[data-config-field="translation.floatingFontSize"]');assert.equal(floatingFontSize.value,'20');floatingFontSize.value='22';floatingFontSize.dispatchEvent(new f.w.Event('change',{bubbles:true}));
     const temperature=f.$('runtime-config-form').querySelector('[data-config-field="ai.temperature"]');temperature.value='0.4';temperature.dispatchEvent(new f.w.Event('input',{bubbles:true}));
     f.$('runtime-config-form-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('显式配置会在下一次'));
-    let request=f.calls.filter(call=>call.route==='runtime-config').at(-1);assert.equal(request.body.config.ai.temperature,0.4);assert.equal(request.body.config.backup.enabled,true);
+    let request=f.calls.filter(call=>call.route==='runtime-config').at(-1);assert.equal(request.body.config.ai.temperature,0.4);assert.equal(request.body.config.backup.enabled,true);assert.equal(request.body.config.translation.floatingFontSize,22);
     f.$('config-file-mode').click();assert.equal(f.$('config-explicit-view').hidden,true);assert.equal(f.$('config-file-view').hidden,false);
     f.$('runtime-config-json').value=JSON.stringify({ai:{temperature:0.6}});f.$('runtime-config-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('已保存。模型'));
     request=f.calls.filter(call=>call.route==='runtime-config').at(-1);assert.equal(request.body.config.ai.temperature,0.6);
   }finally{f.dom.window.close();}
+});
+
+test('空备份配置按实际服务策略显示开启，保存其他字段保留继承和显式关闭',async()=>{
+  const {createRuntimeConfig,BACKUP_DEFAULTS}=await import('../runtime-config.js');
+  const view=createRuntimeConfig('',{}).editable();
+  const backupFields=Object.entries(BACKUP_DEFAULTS).filter(([,value])=>typeof value==='boolean');
+  for(const enabled of [true,false]){
+    const backup=enabled?{}:Object.fromEntries(backupFields.map(([key])=>[key,false]));
+    const f=boot(async(route,body)=>route==='runtime-config'?{...view,config:body.config || {backup}}:undefined);
+    try{
+      await f.login();f.$('config-nav').click();await wait(()=>f.$('runtime-config-status').textContent.includes('已读取当前业务热配置'));
+      const get=key=>f.w.document.querySelector('[data-config-field="'+key+'"]');
+      for(const [key] of backupFields)assert.equal(get('backup.'+key).checked,enabled,key);
+      assert.equal(get('backup.intervalSeconds').value,'5');assert.equal(get('backup.batchSize').value,'50');
+      assert.deepEqual(JSON.parse(f.$('runtime-config-json').value).backup,backup);
+      get('ai.temperature').value='0.3';get('ai.temperature').dispatchEvent(new f.w.Event('input',{bubbles:true}));
+      f.$('runtime-config-form-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('已保存。显式配置'));
+      const saved=f.calls.filter(call=>call.route==='runtime-config' && call.body.config).at(-1).body.config;
+      assert.equal(saved.ai.temperature,0.3);assert.deepEqual(saved.backup,backup);
+      for(const [key] of backupFields)assert.equal(get('backup.'+key).checked,enabled,key);
+    }finally{f.dom.window.close();}
+  }
 });
 
 test('系统配置显示模型选择、兜底顺序与模型文件参数，并可分别保存',async()=>{
@@ -267,7 +319,7 @@ test('空覆盖展示完整缺省值，一键补齐只填写缺失字段且保�
   try{
     await f.login();f.$('config-nav').click();await wait(()=>f.$('runtime-config-json').value.includes('0.7'));
     const get=key=>f.w.document.querySelector('[data-config-field="'+key+'"]');
-    for(const key of ['ai.sourceLanguage','ai.thinkingMode','ai.inputPrimaryLanguage','ai.inputTertiaryLanguage','ai.ttsProvider','ai.ttsFormat','ai.ttsVoice','ai.ttsSpeakingRate','ai.rolePrompt','ai.replyPrompt','translation.incomingSource'])assert.ok(get(key).value,key);
+    for(const key of ['ai.sourceLanguage','ai.thinkingMode','translation.inputPrimaryLanguage','translation.inputTertiaryLanguage','ai.ttsProvider','ai.ttsFormat','ai.ttsVoice','ai.ttsSpeakingRate','ai.rolePrompt','ai.replyPrompt','translation.incomingSource'])assert.ok(get(key).value,key);
     assert.equal(get('ai.temperature').value,'0.7');
     assert.equal(get('ai.ttsSampleRate').value,'24000');
     assert.deepEqual(JSON.parse(f.$('runtime-config-json').value),{ai:{temperature:0.7}});
@@ -298,6 +350,39 @@ test('系统配置密钥区只写不读，保存后清空输入且页面不回�
   }finally{f.dom.window.close();}
 });
 
+test('SOCKS5 开关反映环境配置，可热关闭、重新设置并恢复启动环境',async()=>{
+  let enabled=true,overridden=false;
+  const f=boot(async(route,body)=>{
+    if(route!=='secrets')return;
+    if(body.config && Object.hasOwn(body.config,'SOCKS5_PROXY')){enabled=Boolean(body.config.SOCKS5_PROXY);overridden=true;}
+    if(body.clear?.includes('SOCKS5_PROXY')){enabled=true;overridden=false;}
+    return {pathConfigured:true,configured:{SOCKS5_PROXY:enabled},overridden:{SOCKS5_PROXY:overridden}};
+  });
+  try{
+    await f.login();f.$('config-nav').click();
+    const toggle=f.$('proxy-enabled'),address=f.w.document.querySelector('[data-secret-field="SOCKS5_PROXY"]');
+    await wait(()=>f.$('proxy-toggle-status').textContent.includes('已开启'));
+    const secretPanel=f.w.document.querySelector('.secret-settings');
+    assert.equal(secretPanel.closest('#config-file-view'),null,'密钥区不应放在默认隐藏的配置文件标签页里');
+    assert.equal(secretPanel.closest('#config-explicit-view'),null,'密钥区应由两个配置模式共用');
+    assert.equal(secretPanel.hidden,false);assert.match(secretPanel.textContent,/SOCKS5 代理开关/);
+    assert.equal(toggle.checked,true);assert.match(f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent,/来自启动环境/);
+    toggle.checked=false;toggle.dispatchEvent(new f.w.Event('change',{bubbles:true}));
+    await wait(()=>!enabled && f.$('runtime-config-status').textContent.includes('SOCKS5 代理已关闭'));
+    let save=f.calls.filter(call=>call.route==='secrets'&&call.body.config).at(-1);
+    assert.equal(save.body.config.SOCKS5_PROXY,'');assert.equal(toggle.checked,false);assert.equal(enabled,false);assert.equal(overridden,true);
+    assert.match(f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent,/已关闭/);
+    toggle.checked=true;toggle.dispatchEvent(new f.w.Event('change',{bubbles:true}));
+    f.$('secret-config-save').click();await tick();
+    assert.equal(f.calls.filter(call=>call.route==='secrets'&&call.body.config).length,1,'未填写代理地址不得保存启用状态');
+    assert.equal(toggle.checked,false,'没有代理地址时立即恢复关闭状态');
+    address.value='socks5://new-proxy.test:1080';toggle.checked=true;toggle.dispatchEvent(new f.w.Event('change',{bubbles:true}));await wait(()=>enabled && f.$('runtime-config-status').textContent.includes('SOCKS5 代理已启用'));
+    save=f.calls.filter(call=>call.route==='secrets'&&call.body.config).at(-1);assert.equal(save.body.config.SOCKS5_PROXY,'socks5://new-proxy.test:1080');assert.equal(toggle.checked,true);
+    const restore=f.w.document.querySelector('[data-clear-secret="SOCKS5_PROXY"]');assert.equal(restore.textContent,'恢复启动环境设置');restore.click();await wait(()=>!overridden && toggle.checked && f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent.includes('来自启动环境'));
+    assert.equal(enabled,true);assert.match(f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent,/来自启动环境/);
+  }finally{f.dom.window.close();}
+});
+
 test('退出与401失效清理令牌和已显示的账号、客户、消息内容',async()=>{
   let expired=false;const f=boot(async()=>expired?{status:401}:undefined);try{
     await f.login();assert.equal(f.w.sessionStorage.length,1);
@@ -307,3 +392,16 @@ test('退出与401失效清理令牌和已显示的账号、客户、消息内�
     assert.equal(f.w.sessionStorage.length,0);
   }finally{f.dom.window.close();}
 });
+
+ test('系统配置展示三套连接与数据去向，离线报告不显示绿色可用',async()=>{
+  const f=boot(async(route)=>route==='connections'?{reports:[{accountId:a,clientId:'sample-device',extensionVersion:'1.7.32',lastSeen:Date.now(),stale:false,connections:[{key:'translation',mode:'docker',url:'http://10.0.0.10:8999',location:'local',status:'ok',latencyMs:8},{key:'ai',mode:'docker',url:'http://10.0.0.10:8999',location:'local',status:'error',latencyMs:null},{key:'sync',mode:'docker',url:'https://remote.example',location:'remote',status:'ok',latencyMs:80}],backup:{enabled:true,autoBackup:true}}]}:undefined);
+  try{await f.login();f.$('config-nav').click();await wait(()=>f.$('connections-list').textContent.includes('remote.example'));
+   assert.match(f.$('connections-list').textContent,/普通翻译 · 本地 Docker · 可用/);
+   assert.match(f.$('connections-list').textContent,/资料 \/ 聊天同步 · 远程服务/);
+   assert.doesNotMatch(f.$('connections-list').textContent,/10001@c.us|sample-device|最近上报|插件 1/);
+   assert.equal(f.w.document.querySelector('[data-secret-field="TRANSLATION_DOCKER_URL"]').value,'http://10.0.0.10:8999');
+   assert.equal(f.w.document.querySelectorAll('.connection-route i[data-status=ok]').length,2);
+   assert.equal(f.w.document.querySelectorAll('[data-config-field="ai.inputTranslationMode"]').length,0);
+   assert.equal(f.w.document.querySelector('[data-config-field="translation.inputTranslationMode"]').options.length,3);
+  }finally{f.dom.window.close();}
+ });

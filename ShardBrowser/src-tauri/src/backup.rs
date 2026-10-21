@@ -340,9 +340,7 @@ fn add_portable_cookies<W: Write + std::io::Seek>(
 }
 
 pub fn export_workspace(path: &Path) -> Result<u64> {
-    if !process::Tracker::shared().running().is_empty() {
-        anyhow::bail!("close every running profile before exporting the workspace");
-    }
+    let _operation = process::Tracker::shared().reserve_exclusive()?;
     if !path
         .extension()
         .and_then(|value| value.to_str())
@@ -691,6 +689,15 @@ fn unique_sibling(target: &Path, label: &str) -> Result<PathBuf> {
     )))
 }
 
+fn resolve_import_root(path: &Path, label: &str) -> Result<PathBuf> {
+    let resolved = fs::canonicalize(path)
+        .with_context(|| format!("resolve workspace {label} root {}", path.display()))?;
+    if !resolved.is_dir() {
+        anyhow::bail!("workspace {label} root is not a directory");
+    }
+    Ok(resolved)
+}
+
 fn copy_entry_to_file<R: Read>(reader: &mut R, dest: &Path) -> Result<(u64, String)> {
     let mut out = File::create(dest).with_context(|| format!("create {}", dest.display()))?;
     let mut hasher = Sha256::new();
@@ -857,13 +864,11 @@ fn read_portable_cookies(
 }
 
 pub fn import_workspace(path: &Path) -> Result<ImportReport> {
-    if !process::Tracker::shared().running().is_empty() {
-        anyhow::bail!("close every running profile before importing a workspace");
-    }
+    let _operation = process::Tracker::shared().reserve_exclusive()?;
     let validation = validate_archive(path)?;
     let portable_cookies = read_portable_cookies(path, &validation)?;
-    let config = store::config_root()?;
-    let data = store::data_root()?;
+    let config = resolve_import_root(&store::config_root()?, "config")?;
+    let data = resolve_import_root(&store::data_root()?, "data")?;
     let current_settings = settings::load()?;
     let config_stage = unique_sibling(&config, "stage-config")?;
     let data_stage = unique_sibling(&data, "stage-data")?;
@@ -948,6 +953,82 @@ mod tests {
     fn rejects_data_directories_under_config_namespace() {
         assert!(archive_payload_rel(Path::new("config/profiles/a.json")).is_err());
         assert!(archive_payload_rel(Path::new("config/settings.json")).is_ok());
+    }
+
+    #[cfg(unix)]
+    fn create_directory_alias(target: &Path, alias: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, alias)
+    }
+
+    #[cfg(windows)]
+    fn create_directory_alias(target: &Path, alias: &Path) -> std::io::Result<()> {
+        junction::create(target, alias)
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn import_resolves_branded_directory_alias_before_install() {
+        let base = std::env::temp_dir().join(format!(
+            "niuniu-workspace-symlink-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let legacy = base.join("shardx-launcher");
+        let branded = base.join("niuniu");
+        let config_stage = base.join("config-stage");
+        let data_stage = base.join("data-stage");
+        let backup_config = base.join("backup-config");
+        let backup_data = base.join("backup-data");
+
+        fs::create_dir_all(legacy.join("profiles")).unwrap();
+        fs::create_dir_all(legacy.join("user-data")).unwrap();
+        fs::create_dir_all(legacy.join("extensions")).unwrap();
+        fs::create_dir_all(legacy.join("trash")).unwrap();
+        fs::write(legacy.join("settings.json"), b"old settings").unwrap();
+        create_directory_alias(&legacy, &branded).unwrap();
+
+        fs::create_dir_all(&config_stage).unwrap();
+        fs::write(config_stage.join("settings.json"), b"imported settings").unwrap();
+        fs::create_dir_all(&data_stage).unwrap();
+        for name in DATA_TOP {
+            fs::create_dir_all(data_stage.join(name)).unwrap();
+        }
+        fs::write(
+            data_stage.join("profiles/imported.json"),
+            b"imported profile",
+        )
+        .unwrap();
+
+        let config = resolve_import_root(&branded, "config").unwrap();
+        let data = resolve_import_root(&branded, "data").unwrap();
+        let (moved, installed) = install_staged(
+            &config,
+            &data,
+            &config_stage,
+            &data_stage,
+            &backup_config,
+            &backup_data,
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read(legacy.join("settings.json")).unwrap(),
+            b"imported settings"
+        );
+        assert_eq!(
+            fs::read(legacy.join("profiles/imported.json")).unwrap(),
+            b"imported profile"
+        );
+        assert_eq!(
+            fs::read(branded.join("settings.json")).unwrap(),
+            b"imported settings"
+        );
+
+        rollback_import(&moved, &installed);
+        assert_eq!(
+            fs::read(legacy.join("settings.json")).unwrap(),
+            b"old settings"
+        );
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

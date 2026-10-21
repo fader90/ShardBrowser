@@ -25,9 +25,9 @@ export function SettingsPage() {
   const [s, setS] = useState<Settings>({
     browser_path: null,
     theme: "dark",
-    geo_checker: "ip-api.com",
+    geo_checker: "ipwho.is",
     screen_resolution_mode: "fingerprint",
-    helper_enabled: true,
+    helper_enabled: false,
     helper_triggers: [],
     extra_args: "",
     api_enabled: true,
@@ -80,7 +80,7 @@ export function SettingsPage() {
         <Select
           label={t("settings.providerLabel")}
           size="small"
-          value={s.geo_checker ?? "ip-api.com"}
+          value={s.geo_checker ?? "ipwho.is"}
           onChange={(v) => setS({ ...s, geo_checker: v })}
           options={[
             { value: "ip-api.com", label: t("settings.geoIpApiCom") },
@@ -117,10 +117,10 @@ export function SettingsPage() {
         <div className="flex flex-col gap-3">
           <Switch
             label={t("settings.helperEnableLabel")}
-            checked={s.helper_enabled ?? true}
+            checked={s.helper_enabled ?? false}
             onChange={(checked) => setS({ ...s, helper_enabled: checked })}
           />
-          {(s.helper_enabled ?? true) && (
+          {(s.helper_enabled ?? false) && (
             <div>
               <div className="mb-1.5 text-label-xs text-text-sub-600">
                 {t("settings.helperReactTo")}

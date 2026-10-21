@@ -47,7 +47,7 @@ async function run(baseline,browser){
   }
   assert.equal((await (await fetch(url+'/health')).json()).version,require('../package.json').version);
   assert.equal(await page.locator('#stat-customers').textContent(),'4');assert.equal(await page.locator('#stat-chats').textContent(),'6');
-  assert.equal(await page.locator('.section-nav a').count(),3);assert.equal(await page.locator('#reader').isVisible(),false);
+  assert.equal(await page.locator('#main-nav a').count(),3);assert.equal(await page.locator('#reader').isVisible(),false);
   assert.equal(await page.locator('#workbench').getAttribute('data-view'),'customers');
   await page.screenshot({path:path.join(out,'customers-desktop.png'),fullPage:true});
   passed.push('Correct global customer/conversation counts; actual customers view uses full directory');
@@ -58,10 +58,20 @@ async function run(baseline,browser){
   assert.equal(await page.locator('.profile-identity[open]').count(),0);
   await page.screenshot({path:path.join(out,'profile-desktop.png'),fullPage:true});
   await page.locator('#open-messages').click();assert.equal(await page.locator('#messages-panel').isVisible(),true);assert.equal(await page.locator('#profile-panel').isVisible(),false);
-  assert.equal(await page.locator('.section-nav [aria-current="page"]').getAttribute('href'),'#messages');
+  assert.equal(await page.locator('#main-nav [aria-current="page"]').getAttribute('href'),'#messages');
   const box=await page.locator('#messages').boundingBox();assert.ok(box.height>180 && box.y+box.height<=950,JSON.stringify(box));
   await page.screenshot({path:path.join(out,'messages-desktop.png'),fullPage:true});
   passed.push('Profile and messages are separate panels; chat reading area stays inside viewport');
+  await page.locator('#messages-fullscreen-toggle').click();
+  assert.equal(await page.locator('#console>.sidebar').isVisible(),false,'fullscreen hides the account sidebar instead of stacking it above chat data');
+  const fullscreenMessages=await page.locator('#messages').boundingBox();
+  assert.ok(fullscreenMessages.height>600,JSON.stringify(fullscreenMessages));
+  assert.equal(await page.locator('#messages .message').count(),100,'fullscreen keeps every loaded chat record');
+  await page.screenshot({path:path.join(out,'messages-fullscreen-desktop.png'),fullPage:true});
+  await page.locator('#messages-fullscreen-toggle').click();
+  assert.equal(await page.locator('#console>.sidebar').isVisible(),true);
+  assert.equal(await page.locator('#messages .message').count(),100);
+  passed.push('Fullscreen gives the entire viewport to the chat data area and preserves loaded messages');
   await page.locator('#message-query').fill('101');await page.locator('#message-form button[type="submit"]').click();await page.waitForFunction(()=>document.getElementById('read-count').textContent==='1 / 1 条');
   await page.locator('#refresh').click();await page.waitForFunction(()=>!document.getElementById('refresh').disabled);
   assert.equal(await page.locator('#message-query').inputValue(),'101');assert.equal(await page.locator('#read-count').textContent(),'1 / 1 条');
@@ -84,7 +94,7 @@ async function run(baseline,browser){
   await page.route('**/admin/api/messages',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({ok:false,error:'SAMPLE 消息暂不可读'})}));
   await page.locator(`[data-chat="${only}"]`).click();await page.waitForFunction(()=>document.getElementById('customer-profile').textContent.includes('没有聊天也能查阅和导出'));
   await page.waitForFunction(()=>!document.getElementById('messages-retry').hidden);assert.equal(await page.locator('#export-profile-json').isDisabled(),false);
-  await page.locator('#open-messages').click();assert.equal(await page.locator('#messages-retry').isVisible(),true);await page.unroute('**/admin/api/messages');await page.locator('#messages-retry').click();await page.waitForFunction(()=>document.getElementById('read-count').textContent==='0 / 0 条');
+  await page.locator('#open-messages').click();await page.waitForFunction(()=>!document.getElementById('messages-retry').hidden);await page.unroute('**/admin/api/messages');await page.locator('#messages-retry').click();await page.waitForFunction(()=>document.getElementById('read-count').textContent==='0 / 0 条');
   passed.push('Message failure does not block independent customer profile/export; retry recovers');
   await page.locator('a[data-view="customers"]').click();
   const changes=Array.from({length:105},(_,i)=>({key:'contact:'+(6215500000000+i)+'@c.us',baseRevision:0,value:{name:'分页客户 '+(i+1),stage:'待联系'}}));

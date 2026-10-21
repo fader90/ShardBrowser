@@ -25,7 +25,7 @@ test('备份选择在入队及队列重启后上传前过滤，重新开启字�
   assert.deepEqual(state.pending['20001@c.us\nsparse'].value,{id:'sparse',direction:'incoming',isRevoked:false});
 });
 
-test('刚保存但尚未同步的备份选择立即用于入队，服务端受管字段仍优先',async()=>{
+test('本地待同步备份设置不能减少服务端采集字段',async()=>{
   const context=vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../sync-background.js'),'utf8'),context);
   const pending={pending:{'settings:backup':{value:{includeText:false,includeSender:false},deleted:false}}};
@@ -33,10 +33,10 @@ test('刚保存但尚未同步的备份选择立即用于入队，服务端受�
   let policy=context.effectiveBackupPolicy(effective,pending);
   const queue=new BackupQueue({save:async()=>{},request:async()=>{},fingerprint:async x=>x});
   await queue.stage('20001@c.us','客户',[message],Date.now(),policy);
-  assert.equal(queue.state.pending['20001@c.us\nnative'].value.text,undefined);
+  assert.equal(queue.state.pending['20001@c.us\nnative'].value.text,'正文');
   effective.managed.backup=['includeText'];
   policy=context.effectiveBackupPolicy(effective,pending);
-  assert.equal(policy.includeText,true);assert.equal(policy.includeSender,false);
+  assert.equal(policy.includeText,true);assert.equal(policy.includeSender,undefined);
 });
 
 function boot(request) {
@@ -72,7 +72,7 @@ test('登录账号和客户号码可见；读取全部跨页；TXT/JSON只包含
   try {
     await tick();
     assert.match(f.panel.querySelector('[data-backup-owner]').textContent,/10001@c.us/);
-    for(const key of Object.keys(off))assert.equal(f.panel.querySelector(`[data-backup-field="${key}"]`).disabled,false);
+    for(const key of Object.keys(off))assert.equal(f.panel.querySelector(`[data-backup-field="${key}"]`).disabled,true);
     await click(f,'list');
     assert.match(f.panel.querySelector('[data-backup-results]').textContent,/\+20001/);
     assert.match(f.panel.querySelector('[data-backup-results]').textContent,/不是手机号/);
@@ -124,16 +124,32 @@ test('全部读取中途失败时保留上次已读取快照，不冒充全部�
   } finally {f.dom.window.close();}
 });
 
-test('备份字段选择保存，Docker明确管理的字段保留只读',async()=>{
+test('个人不能修改备份采集字段；服务端策略可改变且保持只读',async()=>{
   const f=boot(async()=>({ok:true}));
-  try {
+  try{
     await tick();
-    const input=f.panel.querySelector('[data-backup-field="includeText"]');
-    input.checked=false;input.dispatchEvent(new f.w.Event('change'));await tick();
-    assert.equal(f.values['shardx.chatExport.settings.v1'].backup.includeText,false);
-    f.exporter.applySettings({backup:{includeText:true}},{backup:['includeText']});
-    assert.equal(input.checked,true);assert.equal(input.disabled,true);
-  } finally {f.dom.window.close();}
+    for(const field of f.panel.querySelectorAll('[data-backup-field]'))assert.equal(field.disabled,true);
+    const before=f.exporter.settings().backup.includeText;
+    const input=f.panel.querySelector('[data-backup-field="includeText"]');input.checked=!before;input.dispatchEvent(new f.w.Event('change',{bubbles:true}));await tick();
+    assert.equal(f.exporter.settings().backup.includeText,before);
+    f.exporter.applySettings({backup:{includeText:false,autoBackup:false}},{backup:['includeText','autoBackup']});
+    assert.equal(f.exporter.settings().backup.includeText,false);assert.equal(f.exporter.settings().backup.autoBackup,false);
+    assert.equal(input.disabled,true);
+  }finally{f.dom.window.close();}
+});
+
+test('悬浮导出工具为个人记忆，服务端热更新与备份策略不会覆盖个人选择',async()=>{
+  const f=boot(async()=>({ok:true}));
+  try{
+    await tick();
+    const input=f.panel.querySelector('[data-export-floating]');
+    assert.equal(input.disabled,false);
+    input.checked=false;input.dispatchEvent(new f.w.Event('change',{bubbles:true}));await tick();
+    assert.equal(f.values['niuniu.personal.session.v1'].floatingEnabled,false);
+    f.exporter.applySettings({session:{floatingEnabled:true},backup:{includeText:true}},{session:['floatingEnabled'],backup:['includeText']});
+    assert.equal(input.checked,false);assert.equal(input.disabled,false);
+    assert.equal(f.exporter.settings().backup.includeText,true);
+  }finally{f.dom.window.close();}
 });
 
 test('自动备份默认5秒，2050条已加载消息分批上传且不受导出字段选择影响',async()=>{

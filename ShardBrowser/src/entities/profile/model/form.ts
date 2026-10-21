@@ -1,6 +1,6 @@
 import type { ProfileForm, NoiseMode } from "./types";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
-import { AUTO_TZ, AUTO_LANG, DEFAULT_BLOCKED_PORTS, WEBGL_NOISE_INTENSITY, CLIENT_RECTS_MAX_OFFSET } from "../../../shared/constants";
+import { AUTO_LANG, DEFAULT_TIMEZONE, DEFAULT_BLOCKED_PORTS, WEBGL_NOISE_INTENSITY, CLIENT_RECTS_MAX_OFFSET } from "../../../shared/constants";
 import { deriveAcceptLanguage, deriveLanguagesArray } from "../../../shared/lib/utils";
 
 export const defaultForm = (): ProfileForm => ({
@@ -26,7 +26,7 @@ export const defaultForm = (): ProfileForm => ({
   // Empty = inherit donor; setGpu refreshes via enrich_picks_for_preset.
   platform_version: "",
 
-  timezone: AUTO_TZ,
+  timezone: DEFAULT_TIMEZONE,
   language: AUTO_LANG,
 
   webrtc: "auto",
@@ -69,7 +69,7 @@ export function fromStored(stored: any): ProfileForm {
   f.screen_w = stored?.screen?.width ?? 0;
   f.screen_h = stored?.screen?.height ?? 0;
   f.device_memory = stored?.navigator?.device_memory ?? 16;
-  f.timezone = stored?.timezone ?? AUTO_TZ;
+  f.timezone = stored?.timezone ?? DEFAULT_TIMEZONE;
   f.language = stored?.navigator?.language ?? AUTO_LANG;
   f.webrtc = (stored?.webrtc === "replace" ? "tcp_only" : stored?.webrtc) ?? "auto";
   f.do_not_track = !!stored?.navigator?.do_not_track;

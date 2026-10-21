@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ProxyEntry, ProxyTestSnapshot } from "./types";
+import type { NetworkCheckResult, ProxyEntry, ProxyTestSnapshot } from "./types";
 
 export const proxyList = () => invoke<ProxyEntry[]>("proxy_list");
 export const proxySave = (entry: ProxyEntry) => invoke<ProxyEntry>("proxy_save", { entry });
@@ -18,6 +18,7 @@ export const emptyProxy = (): ProxyEntry => ({
 });
 export const proxyDelete = (id: string) => invoke("proxy_delete", { id });
 export const proxyFullTest = (entry: ProxyEntry) => invoke<ProxyTestSnapshot>("proxy_full_test", { entry });
+export const networkCheck = (entry: ProxyEntry | null) => invoke<NetworkCheckResult>("network_check", { entry });
 export const proxyLastTest = (id: string) => invoke<ProxyTestSnapshot | null>("proxy_last_test", { id });
 export const proxyHistory = (id: string) => invoke<ProxyTestSnapshot[]>("proxy_history", { id });
 export const proxyBulkParse = (text: string, kind: ProxyEntry["kind"]) => invoke<ProxyEntry[]>("proxy_bulk_parse", { text, kind });

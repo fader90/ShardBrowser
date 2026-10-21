@@ -4,6 +4,9 @@ mod api;
 mod automation;
 mod backup;
 mod bookmarks;
+#[cfg(test)]
+mod chain_proxy;
+mod proxy_engine;
 mod brand_browser;
 mod cdp;
 mod cookies;
@@ -29,6 +32,37 @@ mod store;
 mod sync_bus;
 mod trash;
 mod wasm;
+
+pub const DEFAULT_TIMEZONE: &str = "Asia/Shanghai";
+
+pub fn ensure_default_timezone(config: &mut serde_json::Map<String, Value>) {
+    if config.get("timezone").and_then(Value::as_str).is_none() {
+        config.insert("timezone".into(), Value::String(DEFAULT_TIMEZONE.into()));
+    }
+}
+
+#[cfg(test)]
+mod timezone_defaults_tests {
+    use super::ensure_default_timezone;
+    use serde_json::{json, Map, Value};
+
+    #[test]
+    fn missing_timezone_defaults_to_shanghai_without_overriding_explicit_choices() {
+        let mut missing = Map::new();
+        ensure_default_timezone(&mut missing);
+        assert_eq!(missing["timezone"], "Asia/Shanghai");
+
+        for explicit in ["America/Los_Angeles", "auto"] {
+            let mut config = Map::from_iter([("timezone".into(), json!(explicit))]);
+            ensure_default_timezone(&mut config);
+            assert_eq!(config["timezone"], explicit);
+        }
+
+        let mut null_value = Map::from_iter([("timezone".into(), Value::Null)]);
+        ensure_default_timezone(&mut null_value);
+        assert_eq!(null_value["timezone"], "Asia/Shanghai");
+    }
+}
 
 use serde_json::Value;
 
@@ -454,6 +488,11 @@ pub fn save_profile_core(
         .and_then(|v| v.as_str())
         .map(|s| s.is_empty())
         .unwrap_or(true);
+    if is_new {
+        if let Some(config) = payload.as_object_mut() {
+            ensure_default_timezone(config);
+        }
+    }
     if is_new && enrich {
         if let Some(obj) = payload.as_object_mut() {
             enrich_new_config(window, obj);
@@ -1054,7 +1093,7 @@ fn data_root_get() -> Result<DataRootInfo, String> {
 /// Progress goes out as `data-migration` events; nothing launches until done.
 #[tauri::command]
 async fn data_root_migrate(app: tauri::AppHandle, path: String) -> Result<u64, String> {
-    if !process::Tracker::shared().running().is_empty() {
+    if process::Tracker::shared().has_active() {
         return Err("close every running profile first".into());
     }
     let dst = std::path::PathBuf::from(&path);
@@ -1173,7 +1212,7 @@ fn profile_create_from_template(
     create_from_fingerprint_core(Some(&window), &template_id)
 }
 
-/// Merge library fingerprint into fresh profile map; tz/lang/geo set to "auto" sentinel.
+/// Merge library fingerprint into a new profile with the Shanghai timezone default.
 pub fn merge_library_fingerprint(
     template_id: &str,
 ) -> Result<serde_json::Map<String, Value>, String> {
@@ -1200,8 +1239,8 @@ pub fn merge_library_fingerprint(
         }
     }
 
-    // launch-time resolver fills tz/lang/geo from the bound proxy
-    merged.insert("timezone".into(), Value::String("auto".into()));
+    // Language and geolocation can follow the proxy, but timezone defaults to Shanghai.
+    merged.insert("timezone".into(), Value::String(DEFAULT_TIMEZONE.into()));
     if let Some(nav) = merged.get_mut("navigator").and_then(|v| v.as_object_mut()) {
         nav.insert("language".into(), Value::String("auto".into()));
         nav.remove("accept_language");
@@ -1417,6 +1456,13 @@ async fn proxy_geo(
     provider: Option<String>,
 ) -> Result<proxy::GeoInfo, String> {
     proxy::geo_check(&entry, provider)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn network_check(entry: Option<proxy::ProxyEntry>) -> Result<proxy::NetworkCheck, String> {
+    proxy::network_check(entry.as_ref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -1765,10 +1811,7 @@ fn sync_close_panel(app: tauri::AppHandle) -> Result<(), String> {
 
 /// True if profile has a running browser process.
 pub fn is_profile_running(profile_id: &str) -> bool {
-    process::Tracker::shared()
-        .running()
-        .iter()
-        .any(|r| r.profile_id == profile_id)
+    process::Tracker::shared().is_busy(profile_id)
 }
 
 #[tauri::command]
@@ -2268,6 +2311,7 @@ pub fn run() {
             proxy_check,
             proxy_check_udp,
             proxy_geo,
+            network_check,
             proxy_full_test,
             proxy_history,
             proxy_last_test,
@@ -2312,6 +2356,7 @@ pub fn run() {
         .setup(|app| {
             let _ = APP_HANDLE.set(app.handle().clone());
             tauri::async_runtime::spawn(licensing::maintain());
+            tauri::async_runtime::spawn(licensing::watch_network_config());
 
             {
                 use tauri::menu::{Menu, MenuItem};

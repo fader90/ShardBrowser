@@ -1,4 +1,4 @@
-import { canonicalJid, MESSAGE_SEARCH } from "./store.js";
+import { canonicalJid, messageSearch } from "./store.js";
 
 // Read-only management views, always restricted to this deployment's workspace.
 export function createAdminStore(db, workspace, store) {
@@ -93,7 +93,7 @@ export function createAdminStore(db, workspace, store) {
           ON t.workspace=@workspace AND t.account=@account AND t.record_key='tag:' || ids.value AND t.deleted=0
           WHERE (COALESCE(json_extract(t.value,'$.customerKey'),'wa:' || json_extract(t.value,'$.customerJid'),'wa:' || c.chatId)='wa:' || c.chatId)
           AND instr(lower(json_extract(t.value,'$.name')),lower(@query))>0) OR
-        EXISTS(SELECT 1 FROM chat_messages m WHERE m.workspace=@workspace AND m.account=@account AND m.chat=c.chatId AND ${MESSAGE_SEARCH}))`;
+        EXISTS(SELECT 1 FROM chat_messages m WHERE m.workspace=@workspace AND m.account=@account AND m.chat=c.chatId AND ${messageSearch(opts.query)}))`;
       const rows=db.prepare(`${customerRows} SELECT c.*,
         (SELECT COUNT(*) FROM chat_messages m WHERE m.workspace=@workspace AND m.account=@account AND m.chat=c.chatId) AS messageCount,
         (SELECT m.value FROM chat_messages m WHERE m.workspace=@workspace AND m.account=@account AND m.chat=c.chatId ORDER BY m.rowid DESC LIMIT 1) AS previewValue

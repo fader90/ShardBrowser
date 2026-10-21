@@ -52,7 +52,7 @@ fn mint(secret: &str, ttl_secs: u64) -> Result<String, String> {
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     let now = unix_now();
     let claims = Claims {
-        sub: "shardx-api".into(),
+        sub: "niuniu-api".into(),
         iat: now,
         exp: now.saturating_add(ttl_secs),
     };
@@ -121,7 +121,7 @@ async fn auth(req: Request, next: Next) -> Result<Response, StatusCode> {
 async fn health() -> Json<Value> {
     Json(json!({
         "ok": true,
-        "name": "shardx-launcher",
+        "name": "niuniu-launcher",
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }

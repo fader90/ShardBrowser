@@ -1,4 +1,9 @@
 fn main() {
+    let engine_name = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") { "sing-box.exe" } else { "sing-box" };
+    let engine = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("resources/sing-box").join(engine_name);
+    assert!(engine.is_file(), "Run node scripts/prepare-proxy-engine.mjs before building");
+    println!("cargo:rustc-env=NIUNIU_PROXY_ENGINE_PATH={}", engine.display());
+    println!("cargo:rerun-if-changed={}", engine.display());
     tauri_build::build();
     // tauri-build/embed-resource attaches the resource manifest to binaries
     // only. The library test executable also imports TaskDialogIndirect from

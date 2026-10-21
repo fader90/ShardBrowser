@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@proxyshard/shardx-ui-kit";
-import { licenseActivate, licensePing, licenseRefresh, licenseStatus, licenseStateText, type LicenseStatus } from "../../entities/license";
+import { licenseActivate, licenseDomainLabel, licensePing, licenseRefresh, licenseStatus, licenseStateText, type LicenseStatus } from "../../entities/license";
 import { Field } from "../../shared/ui/Field";
 import { CopyField } from "../../shared/ui/CopyField";
 import { useT, useLang } from "../../shared/i18n";
@@ -18,6 +18,7 @@ export function LicenseCard() {
   const [serviceOnline, setServiceOnline] = useState<boolean | null>(null);
   const defaultDeviceName = info?.device_id ? `niuniu-${info.device_id.slice(-6)}` : "";
   const licenseUnavailable = info?.state === "revoked";
+  const licenseDomain = licenseDomainLabel(server);
   useEffect(() => {
     let gone = false;
     licenseStatus().then(value => { if (!gone) { setInfo(value); setServer(value.server_url); setName(current => current || `niuniu-${value.device_id.slice(-6)}`); } })
@@ -39,10 +40,14 @@ export function LicenseCard() {
   const act = async (refresh: boolean) => {
     setBusy(true); setError(""); setMessage("");
     try {
-      const value = refresh ? await licenseRefresh() : await licenseActivate(server, code, name.trim() || defaultDeviceName);
-      setInfo(value); setServer(value.server_url);
+      const value = refresh ? await licenseRefresh(server) : await licenseActivate(server, code, name.trim() || defaultDeviceName);
+      setInfo(value);
+      // Keep a manually entered endpoint visible when validation fails. A
+      // successful response is the point at which the new endpoint is saved.
+      if (!refresh || !value.last_error) setServer(value.server_url);
       if (!refresh) setCode("");
-      if (value.last_error) setError(value.last_error);
+      if (value.last_error && !value.can_launch) setError(value.last_error);
+      else if (value.last_error) setMessage(t("license.checkFailedStillValid", { error: value.last_error }));
       else setMessage(value.can_launch ? t("license.success") : t("license.restricted"));
       window.dispatchEvent(new Event("license-changed"));
     } catch (e) { setError(String(e)); }
@@ -54,6 +59,7 @@ export function LicenseCard() {
         <p className="m-0 text-paragraph-xs text-text-sub-600">{t("license.intro")}</p>
         <span className="flex shrink-0 items-center gap-1.5 text-label-xs text-text-sub-600" aria-live="polite">
           <span className={`size-2 rounded-full ${licenseUnavailable || serviceOnline === false ? "bg-error-base" : serviceOnline === true ? "bg-success-base" : "bg-text-soft-400"}`} />
+          {licenseDomain && <span className="rounded-4 bg-bg-weak-50 px-1.5 py-0.5 font-medium text-text-soft-400">{licenseDomain}</span>}
           {serviceOnline === true ? t("license.serviceOnline") : serviceOnline === false ? t("license.serviceOffline") : t("license.serviceChecking")}
         </span>
       </div>
@@ -63,7 +69,9 @@ export function LicenseCard() {
         {info?.last_verified_at && <dl className="mb-0 grid grid-cols-[auto_1fr] gap-x-5 gap-y-1">
           <dt>{t("license.expiry")}</dt><dd className="m-0">{info.expires_at === null ? t("license.permanent") : date(info.expires_at)}</dd>
           <dt>{t("license.lastVerified")}</dt><dd className="m-0">{date(info.last_verified_at)}</dd>
+          <dt>{t("license.upstreamProxy")}</dt><dd className="m-0">{info.upstream_proxy_enabled ? t("license.upstreamEnabled", { count: info.upstream_proxy_count }) : t("license.upstreamDisabled")}</dd>
         </dl>}
+        <p className="mb-0 mt-2">{t("license.upstreamApplyHint")}</p>
       </div>
       {info?.device_id && <div><p className="mb-1 mt-0 text-label-xs text-text-sub-600">{t("license.deviceId")}</p><CopyField value={info.device_id} /></div>}
       <form className="flex flex-col gap-3" onSubmit={e => { e.preventDefault(); if (!busy) void act(false); }}>

@@ -42,7 +42,8 @@ impl ProxyEntry {
             ProxyKind::Http => "http",
             ProxyKind::Https => "https",
         };
-        let host_port = format!("{}:{}", self.host, self.port);
+        let host = self.host.trim_matches(['[', ']']);
+        let host_port = if host.contains(':') { format!("[{host}]:{}", self.port) } else { format!("{host}:{}", self.port) };
         if self.username.is_empty() && self.password.is_empty() {
             format!("{scheme}://{host_port}")
         } else {
@@ -67,7 +68,11 @@ pub fn load() -> Result<ProxyStore> {
         return Ok(ProxyStore::default());
     }
     let body = fs::read_to_string(&path)?;
-    Ok(serde_json::from_str(&body).unwrap_or_default())
+    decode_store(&body)
+}
+
+fn decode_store(body: &str) -> Result<ProxyStore> {
+    serde_json::from_str(body).context("代理配置无法读取，原文件已保留 / Invalid proxy store; original file preserved")
 }
 
 fn save(s: &ProxyStore) -> Result<()> {
@@ -131,13 +136,36 @@ pub fn get(id: &str) -> Result<Option<ProxyEntry>> {
 
 /// SOCKS5/HTTP CONNECT probe; returns RTT in ms on success.
 pub async fn probe(entry: &ProxyEntry) -> Result<u128> {
+    tokio::time::timeout(std::time::Duration::from_secs(8), probe_inner(entry))
+        .await.context("proxy handshake timeout")?
+}
+
+async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use tokio::time::{timeout, Duration, Instant};
 
     let started = Instant::now();
-    let addr = format!("{}:{}", entry.host, entry.port);
-    let mut stream = timeout(Duration::from_secs(8), TcpStream::connect(&addr))
+    if matches!(entry.kind, ProxyKind::Https) {
+        // HTTPS proxy authentication must travel inside TLS, just as it does
+        // for real browser traffic. A plain CONNECT leaks credentials and
+        // incorrectly reports every TLS-only proxy as broken.
+        let relay = crate::proxy_engine::ProxyEngine::start(crate::licensing::ProxyRoute {
+            primary: entry.to_proxy_server_arg(), pre_proxy: None,
+        }, None).await?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(format!("http://{}", relay.address))?)
+            .timeout(Duration::from_secs(8))
+            .build()?;
+        // The local mixed listener may acknowledge CONNECT before its remote
+        // dial finishes. Complete a TLS request through the tunnel to prove
+        // that the remote proxy authenticated and forwarded the connection.
+        client.get("https://example.com/").send().await
+            .context("HTTPS proxy tunnel failed")?;
+        return Ok(started.elapsed().as_millis());
+    }
+    let mut stream = timeout(Duration::from_secs(8), TcpStream::connect((entry.host.trim_matches(['[', ']']), entry.port)))
         .await
         .context("connect timeout")??;
 
@@ -388,7 +416,7 @@ pub async fn probe_udp(entry: &ProxyEntry) -> Result<u128> {
     let started = Instant::now();
     let mut tcp = timeout(
         Duration::from_secs(8),
-        TcpStream::connect(format!("{}:{}", entry.host, entry.port)),
+        TcpStream::connect((entry.host.trim_matches(['[', ']']), entry.port)),
     )
     .await
     .context("connect timeout")??;
@@ -465,7 +493,7 @@ pub async fn probe_udp(entry: &ProxyEntry) -> Result<u128> {
     // another one — RFC 1928 names BND.ADDR as where to SEND, not as where
     // replies come from. Behind a VPN that rewrites source addresses this is
     // the difference between a working relay and a silent timeout.
-    let udp = UdpSocket::bind("0.0.0.0:0").await?;
+    let udp = UdpSocket::bind(if bind_addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }).await?;
     let mut pkt: Vec<u8> = Vec::with_capacity(32);
     // SOCKS5 UDP header: RSV(2)=0, FRAG=0, ATYP=IPv4, DST=<stun>, PORT.
     pkt.extend_from_slice(&[0, 0, 0, 0x01]);
@@ -517,6 +545,79 @@ pub struct GeoInfo {
     pub provider: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkCheck {
+    pub ip: String,
+    pub latency_ms: u128,
+    pub country_code: String,
+}
+
+/// Read the public IP and the time taken to request it through the selected route.
+pub async fn network_check(entry: Option<&ProxyEntry>) -> Result<NetworkCheck> {
+    if let Some(entry) = entry {
+        anyhow::ensure!(
+            !entry.host.trim().is_empty() && entry.port != 0,
+            "Invalid proxy host or port"
+        );
+    }
+    // “Direct” means no profile proxy. Keep the authorization-level upstream
+    // route: with it enabled, direct traffic exits through the front proxy.
+    // A selected profile proxy is appended after that route by ProxyEngine.
+    let relay = match crate::licensing::next_upstream_proxy()? {
+        Some(route) => Some(crate::proxy_engine::ProxyEngine::start(route, entry.cloned()).await?),
+        None => None,
+    };
+    let http_proxy = relay
+        .as_ref()
+        .map(|relay| format!("http://{}", relay.address));
+    let result = network_check_via(
+        entry,
+        http_proxy.as_deref(),
+        &provider_chain(&preferred_geo_provider()),
+    )
+    .await;
+    match (result, relay.as_ref().and_then(|relay| relay.diagnostic_hint())) {
+        (Err(error), Some(hint)) => Err(error.context(hint)),
+        (result, _) => result,
+    }
+}
+
+async fn network_check_via(
+    entry: Option<&ProxyEntry>,
+    http_proxy: Option<&str>,
+    providers: &[String],
+) -> Result<NetworkCheck> {
+    let mut failures = Vec::new();
+    for provider in providers {
+        let started = tokio::time::Instant::now();
+        // A local relay already includes the selected proxy in its chain.
+        let target = if http_proxy.is_some() { None } else { entry };
+        match geo_check_one_with_proxy(target, provider, http_proxy).await {
+            Ok(info) => {
+                if info.ip.parse::<std::net::IpAddr>().is_err() {
+                    failures.push(format!("{provider}: IP service returned an invalid IP"));
+                    continue;
+                }
+                return Ok(NetworkCheck {
+                    ip: info.ip,
+                    latency_ms: started.elapsed().as_millis(),
+                    country_code: info.country_code,
+                });
+            }
+            Err(error) => failures.push(format!("{provider}: {error:#}")),
+        }
+    }
+    anyhow::bail!("IP check failed: {}", failures.join("; "))
+}
+
+fn preferred_geo_provider() -> String {
+    let local = settings::load().ok().and_then(|s| s.geo_checker);
+    match local.as_deref() {
+        Some("ipwho.is") | None => configured_geo_provider(),
+        Some(custom) => custom.to_string(),
+    }
+}
+
 /// Probe IP/country the world sees when traffic exits the proxy.
 pub async fn geo_check(entry: &ProxyEntry, provider_override: Option<String>) -> Result<GeoInfo> {
     geo_check_via(Some(entry), provider_override).await
@@ -532,20 +633,23 @@ fn provider_chain(chosen: &str) -> Vec<String> {
     out
 }
 
+pub fn configured_geo_provider() -> String {
+    crate::licensing::network_config().geo_provider
+}
+
 /// Probe geo through `entry` if Some, else direct. Tries the chosen provider,
 /// then the others; the error carries what each one said.
 pub async fn geo_check_via(
     entry: Option<&ProxyEntry>,
     provider_override: Option<String>,
 ) -> Result<GeoInfo> {
-    let chosen = provider_override
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            settings::load()
-                .ok()
-                .and_then(|s| s.geo_checker)
-                .unwrap_or_else(|| "ip-api.com".into())
-        });
+    let chosen = provider_override.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        let local = settings::load().ok().and_then(|s| s.geo_checker);
+        match local.as_deref() {
+            Some("ipwho.is") | None => configured_geo_provider(),
+            Some(custom) => custom.to_string(),
+        }
+    });
 
     let mut failures = Vec::new();
     for provider in provider_chain(&chosen) {
@@ -566,7 +670,27 @@ pub async fn geo_check_via(
     anyhow::bail!("every geo source failed — {}", failures.join("; "))
 }
 
+pub async fn geo_check_through_local_proxy(proxy_url: &str, provider_override: Option<String>) -> Result<GeoInfo> {
+    let chosen = provider_override.filter(|value| !value.is_empty()).unwrap_or_else(configured_geo_provider);
+    let mut failures = Vec::new();
+    for provider in provider_chain(&chosen) {
+        match geo_check_one_with_http_proxy(&provider, Some(proxy_url)).await {
+            Ok(info) => return Ok(info),
+            Err(error) => failures.push(format!("{provider}: {error}")),
+        }
+    }
+    anyhow::bail!("every geo source failed — {}", failures.join("; "))
+}
+
 async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<GeoInfo> {
+    geo_check_one_with_proxy(entry, provider, None).await
+}
+
+async fn geo_check_one_with_http_proxy(provider: &str, http_proxy: Option<&str>) -> Result<GeoInfo> {
+    geo_check_one_with_proxy(None, provider, http_proxy).await
+}
+
+async fn geo_check_one_with_proxy(entry: Option<&ProxyEntry>, provider: &str, http_proxy: Option<&str>) -> Result<GeoInfo> {
     let url = match provider {
         "ip-api.com" => "http://ip-api.com/json/?fields=status,message,query,country,countryCode,regionName,city,isp,timezone,lat,lon",
         "ipapi.co" => "https://ipapi.co/json/",
@@ -592,13 +716,15 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
         };
         let proxy = reqwest::Proxy::all(&proxy_url).context("bad proxy URL")?;
         builder = builder.proxy(proxy);
+    } else if let Some(proxy_url) = http_proxy {
+        builder = builder.proxy(reqwest::Proxy::all(proxy_url).context("invalid local proxy URL")?);
     } else {
         // Direct check: bypass any system proxy.
         builder = builder.no_proxy();
     }
     let client = builder.build()?;
 
-    let body: serde_json::Value = client.get(url).send().await?.json().await?;
+    let body: serde_json::Value = client.get(url).send().await?.error_for_status()?.json().await?;
 
     let s = |v: &serde_json::Value, k: &str| {
         v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
@@ -689,6 +815,233 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
         anyhow::bail!("{provider}: answered without an IP");
     }
     Ok(info)
+}
+
+#[cfg(test)]
+mod network_check_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::{timeout, Duration};
+
+    #[test]
+    fn damaged_proxy_store_is_an_error_instead_of_an_empty_list() {
+        assert!(decode_store("{truncated").is_err());
+        assert!(decode_store(r#"{"proxies":"invalid"}"#).is_err());
+        assert!(decode_store(r#"{"proxies":[]}"#).unwrap().proxies.is_empty());
+    }
+
+    #[test]
+    fn ipv6_proxy_arguments_are_valid_urls_with_credentials_preserved() {
+        let mut proxy = entry("[::1]:1080".parse().unwrap(), ProxyKind::Socks5);
+        for host in ["::1", "[::1]"] {
+            proxy.host = host.into();
+            let value = url::Url::parse(&proxy.to_proxy_server_arg()).unwrap();
+            assert_eq!(value.host_str(), Some("[::1]"));
+            assert_eq!(value.port(), Some(1080));
+            assert_eq!(value.username(), "user");
+            assert_eq!(value.password(), Some("p%40ss%3Aword"));
+        }
+    }
+
+    #[tokio::test]
+    async fn ipv6_tcp_probe_connects_to_a_socks_proxy() {
+        let listener = TcpListener::bind("[::1]:0").await.unwrap();
+        let mut proxy = entry(listener.local_addr().unwrap(), ProxyKind::Socks5);
+        proxy.username.clear(); proxy.password.clear();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0; 3]; stream.read_exact(&mut hello).await.unwrap();
+            assert_eq!(hello, [5, 1, 0]); stream.write_all(&[5, 0]).await.unwrap();
+        });
+        probe(&proxy).await.unwrap(); server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn https_probe_starts_tls_instead_of_sending_plaintext_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = entry(listener.local_addr().unwrap(), ProxyKind::Https);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut first = [0; 3]; stream.read_exact(&mut first).await.unwrap();
+            assert_eq!(first[0], 22, "The first bytes must be a TLS handshake, never CONNECT or authentication");
+            assert_eq!(first[1], 3);
+        });
+        assert!(timeout(Duration::from_secs(10), probe(&proxy)).await.unwrap().is_err());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires access to a public IP service"]
+    async fn live_direct_ip_request() {
+        // No personal proxy: use the license-level upstream when enabled,
+        // otherwise use the host network.
+        let result = network_check(None).await.unwrap();
+        assert!(result.ip.parse::<std::net::IpAddr>().is_ok());
+        println!("Live IP request succeeded: {} ms", result.latency_ms);
+    }
+
+    fn entry(address: SocketAddr, kind: ProxyKind) -> ProxyEntry {
+        ProxyEntry {
+            id: String::new(),
+            name: String::new(),
+            kind,
+            host: address.ip().to_string(),
+            port: address.port(),
+            username: "user".into(),
+            password: "p@ss:word".into(),
+            country: String::new(),
+            notes: String::new(),
+        }
+    }
+
+    async fn header(socket: &mut TcpStream) -> String {
+        timeout(Duration::from_secs(3), async {
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                assert!(bytes.len() < 8192);
+                bytes.push(socket.read_u8().await.unwrap());
+            }
+            String::from_utf8(bytes).unwrap()
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn reply(socket: &mut TcpStream, status: u16, body: &str) {
+        socket.write_all(format!("HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_proxy_reports_exit_ip_and_request_time_with_authentication() {
+        use base64::Engine;
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = entry(server.local_addr().unwrap(), ProxyKind::Http);
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let request = header(&mut socket).await;
+            assert!(request.starts_with("GET http://ip-api.com/"));
+            let auth = base64::engine::general_purpose::STANDARD.encode("user:p@ss:word");
+            assert!(request.to_ascii_lowercase().contains(&format!(
+                "proxy-authorization: basic {}",
+                auth.to_ascii_lowercase()
+            )));
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            reply(
+                &mut socket,
+                200,
+                r#"{"status":"success","query":"203.0.113.42","countryCode":"US"}"#,
+            )
+            .await;
+        });
+        let result = network_check_via(Some(&proxy), None, &["ip-api.com".into()])
+            .await
+            .unwrap();
+        assert_eq!(result.ip, "203.0.113.42");
+        assert_eq!(result.country_code, "US");
+        assert!(result.latency_ms >= 30);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn socks5_proxy_uses_remote_dns_and_password_authentication() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = entry(server.local_addr().unwrap(), ProxyKind::Socks5);
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            assert_eq!(socket.read_u8().await.unwrap(), 5);
+            let mut methods = vec![0; socket.read_u8().await.unwrap() as usize];
+            socket.read_exact(&mut methods).await.unwrap();
+            assert!(methods.contains(&2));
+            socket.write_all(&[5, 2]).await.unwrap();
+            assert_eq!(socket.read_u8().await.unwrap(), 1);
+            let mut user = vec![0; socket.read_u8().await.unwrap() as usize];
+            socket.read_exact(&mut user).await.unwrap();
+            let mut password = vec![0; socket.read_u8().await.unwrap() as usize];
+            socket.read_exact(&mut password).await.unwrap();
+            assert_eq!(user, b"user");
+            assert_eq!(password, b"p@ss:word");
+            socket.write_all(&[1, 0]).await.unwrap();
+            let mut connect = [0; 4];
+            socket.read_exact(&mut connect).await.unwrap();
+            assert_eq!(connect, [5, 1, 0, 3]);
+            let mut host = vec![0; socket.read_u8().await.unwrap() as usize];
+            socket.read_exact(&mut host).await.unwrap();
+            assert_eq!(host, b"ip-api.com");
+            assert_eq!(socket.read_u16().await.unwrap(), 80);
+            socket
+                .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0])
+                .await
+                .unwrap();
+            assert!(header(&mut socket).await.starts_with("GET /json/"));
+            reply(&mut socket, 200, r#"{"query":"2001:db8::42"}"#).await;
+        });
+        let result = timeout(
+            Duration::from_secs(4),
+            network_check_via(Some(&proxy), None, &["ip-api.com".into()]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.ip, "2001:db8::42");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_chain_covers_https_and_fallback_latency_excludes_failed_attempt() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local_proxy = format!("http://{}", server.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            assert!(header(&mut socket)
+                .await
+                .starts_with("CONNECT ipapi.co:443"));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            reply(&mut socket, 502, "{}").await;
+            let (mut socket, _) = server.accept().await.unwrap();
+            assert!(header(&mut socket)
+                .await
+                .starts_with("GET http://ip-api.com/"));
+            reply(&mut socket, 200, r#"{"query":"198.51.100.7"}"#).await;
+        });
+        let unreachable = entry("127.0.0.1:1".parse().unwrap(), ProxyKind::Socks5);
+        let result = timeout(
+            Duration::from_secs(5),
+            network_check_via(
+                Some(&unreachable),
+                Some(&local_proxy),
+                &["ipapi.co".into(), "ip-api.com".into()],
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.ip, "198.51.100.7");
+        assert!(result.latency_ms < 250);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn error_status_and_invalid_ip_are_never_successful_checks() {
+        for (status, body) in [
+            (407, r#"{"query":"203.0.113.1"}"#),
+            (200, r#"{"query":"invalid"}"#),
+        ] {
+            let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = entry(server.local_addr().unwrap(), ProxyKind::Http);
+            let task = tokio::spawn(async move {
+                let (mut socket, _) = server.accept().await.unwrap();
+                header(&mut socket).await;
+                reply(&mut socket, status, body).await;
+            });
+            assert!(
+                network_check_via(Some(&proxy), None, &["ip-api.com".into()])
+                    .await
+                    .is_err()
+            );
+            task.await.unwrap();
+        }
+    }
 }
 
 /// Map ISO-3166 alpha-2 to BCP-47 locale (coarse).

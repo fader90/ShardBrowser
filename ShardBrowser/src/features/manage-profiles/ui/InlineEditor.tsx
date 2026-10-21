@@ -13,7 +13,7 @@ import { ExtensionPicker } from "./ExtensionPicker";
 import { ProxySelect } from "./ProxySelect";
 import { HOST_OS } from "../../../shared/lib/utils";
 import {
-  AUTO_TZ, AUTO_LANG, TIMEZONES, LOCALES,
+  AUTO_TZ, AUTO_LANG, DEFAULT_TIMEZONE, TIMEZONES, LOCALES,
   MEMORY_OPTIONS, CPU_OPTIONS, MEDIA_COUNT_OPTIONS, REFRESH_RATE_OPTIONS,
   SCREEN_RESOLUTIONS,
   OS_OPTIONS, matchesOs, osIdFor,
@@ -193,6 +193,7 @@ export function InlineEditor({
               options={MEMORY_OPTIONS}
             />
           </div>
+          <p className="text-xs text-muted-foreground">{t("inlineEditor.hardwareHelp")}</p>
 
           <SelectField
             label={t("inlineEditor.refreshRateLabel")}
@@ -228,14 +229,14 @@ export function InlineEditor({
             </>
           )}
 
-          <label className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1">
             <span className="text-label-base font-medium text-text-strong-900">{t("inlineEditor.proxyLabel")}</span>
             <ProxySelect
               value={f.proxy_id}
               proxies={proxies}
               onChange={(id) => u("proxy_id", id)}
             />
-          </label>
+          </div>
 
           <ColorSwatches
             label={t("inlineEditor.colorLabel")}
@@ -250,7 +251,7 @@ export function InlineEditor({
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1">
               <CSSelect
-                value={f.timezone}
+                value={f.timezone || DEFAULT_TIMEZONE}
                 title={t("inlineEditor.timezoneLabel")}
                 onChange={(v) => u("timezone", v)}
                 options={TIMEZONES.map((tz) => ({

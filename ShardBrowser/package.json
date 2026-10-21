@@ -1,15 +1,16 @@
 {
   "name": "niuniu-launcher",
   "private": true,
-  "version": "2.0.4",
+  "version": "2.1.12",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build:ui-kit": "npm --prefix ui-kit ci --no-audit --no-fund && npm --prefix ui-kit run build:lib",
     "sync:extension": "node scripts/sync-browser-extension.mjs",
-    "prebuild": "npm run sync:extension && npm run build:ui-kit",
+    "prebuild": "npm run sync:extension && node scripts/prepare-proxy-engine.mjs && npm run build:ui-kit",
     "build": "tsc && vite build",
     "package:win:test": "bash scripts/windows-test-exe.sh",
+    "package:win": "bash scripts/windows-test-exe.sh",
     "preview": "vite preview",
     "tauri": "tauri",
     "check:i18n": "node scripts/check-i18n.mjs"

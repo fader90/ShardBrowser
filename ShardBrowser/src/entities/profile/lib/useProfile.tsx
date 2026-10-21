@@ -125,6 +125,7 @@ export type ProfileStore = {
   /// as a truthy flag (any number = running) and as the anchor for the ticking
   /// uptime display in the Status column.
   running: Record<string, number>;
+  upstreamRoutes: Record<string, boolean>;
   /// Profiles whose `launch()` call is in-flight (pre-flight probes can be slow).
   startBusy: Set<string>;
   selected: Set<string>;
@@ -209,6 +210,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
   fingerprints: new Array<FingerprintEntry>(),
 
   running: {},
+  upstreamRoutes: {},
   startBusy: new Set<string>(),
   selected: new Set<string>(),
 
@@ -264,11 +266,13 @@ export const useProfile = create<ProfileStore>((set, get) => ({
         const now = Date.now();
         const prev = get().running;
         const next: Record<string, number> = {};
+        const upstreamRoutes: Record<string, boolean> = {};
         for (const r of list) {
           next[r.profile_id] = prev[r.profile_id] ?? (now - r.uptime_ms);
+          upstreamRoutes[r.profile_id] = r.upstream_proxy;
         }
         const justExited = Object.keys(prev).some((id) => !(id in next));
-        set({ running: next });
+        set({ running: next, upstreamRoutes });
         if (justExited) get().reload();
       } catch {}
     };

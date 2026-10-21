@@ -22,7 +22,7 @@ export function WorkspaceTransfer() {
 
   const saveWorkspace = async () => {
     const date = new Date().toISOString().slice(0, 10);
-    const path = await saveDialog({ defaultPath: "shardx-workspace-" + date + ".zip", filters: [{ name: "ZIP", extensions: ["zip"] }], title: t("workspaceTransfer.exportDialog") });
+    const path = await saveDialog({ defaultPath: "niuniu-workspace-" + date + ".zip", filters: [{ name: "ZIP", extensions: ["zip"] }], title: t("workspaceTransfer.exportDialog") });
     if (typeof path !== "string") return;
     setBusy("export");
     try { toast.ok(t("workspaceTransfer.exported", { size: formatBytes(await workspaceExport(path)) })); }

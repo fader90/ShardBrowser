@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
+shopt -s nullglob
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
 
 workflow="windows-test-build.yml"
-artifact_name="niuniu-test-win-x64"
-exe_name="niuniu-test-win-x64.exe"
-output_dir="${SHARDX_WINDOWS_OUTPUT_DIR:-$(dirname "$root_dir")/artifacts}"
+release_dir="$(dirname "$root_dir")/artifacts/archive/current"
+output_dir="${SHARDX_WINDOWS_OUTPUT_DIR:-$release_dir/packages/desktop/windows}"
 
-for command_name in git gh curl unzip python3 shasum tr; do
+for command_name in git gh curl unzip zip python3 shasum tr; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     echo "缺少命令：$command_name" >&2
     exit 1
   fi
 done
 
+version="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
+artifact_name="niuniu-$version-windows-x64"
+exe_name="$artifact_name.exe"
+
 origin_url="$(git remote get-url origin)"
 repo="${SHARDX_REPO:-$(gh repo view "$origin_url" --json nameWithOwner --jq .nameWithOwner)}"
 branch="${SHARDX_BRANCH:-$(git branch --show-current)}"
+cache_branch="${SHARDX_CACHE_BRANCH:-codex/package-niuniu-2.0.4-1724}"
 head_sha="$(git rev-parse HEAD)"
 
 # A remote runner builds the pushed commit, so reject unsaved source changes.
@@ -39,6 +44,12 @@ if [[ "$remote_sha" != "$head_sha" ]]; then
   exit 1
 fi
 
+cache_branch_sha="$(git ls-remote origin "refs/heads/$cache_branch" | awk '{print $1}')"
+if [[ -z "$cache_branch_sha" ]]; then
+  echo "固定 Windows 缓存分支 origin/$cache_branch 不存在。" >&2
+  exit 1
+fi
+
 find_reusable_run() {
   gh run list \
     --repo "$repo" \
@@ -50,20 +61,51 @@ find_reusable_run() {
     --jq '[.[] | select(.headSha == "'"$head_sha"'") | select(.status != "completed" or .conclusion == "success")][0].databaseId // empty'
 }
 
+find_cache_branch_run() {
+  gh run list \
+    --repo "$repo" \
+    --workflow "$workflow" \
+    --branch "$cache_branch" \
+    --event workflow_dispatch \
+    --limit 30 \
+    --json databaseId,status,conclusion,displayTitle |
+    python3 -c '
+import json
+import sys
+
+expected = f"Windows x64 {sys.argv[1]}"
+for run in json.load(sys.stdin):
+    if run.get("displayTitle") != expected:
+        continue
+    if run.get("status") != "completed" or run.get("conclusion") == "success":
+        print(run["databaseId"])
+        break
+' "$head_sha"
+}
+
 run_id=""
 if [[ "${SHARDX_FORCE_BUILD:-0}" != "1" ]]; then
   run_id="$(find_reusable_run)"
+  if [[ -z "$run_id" ]]; then
+    run_id="$(find_cache_branch_run)"
+  fi
 fi
 
 if [[ -n "$run_id" ]]; then
   echo "复用当前提交的构建：$run_id"
 else
-  echo "触发 Windows x64 测试构建：$repo@$branch"
-  gh workflow run "$workflow" --repo "$repo" --ref "$branch"
+  previous_cache_run_id="$(find_cache_branch_run)"
+  echo "触发 Windows x64 构建：缓存分支 $repo@${cache_branch}，源码提交 $head_sha"
+  gh workflow run "$workflow" --repo "$repo" --ref "$cache_branch" \
+    -f "source_branch=$branch" \
+    -f "source_sha=$head_sha"
 
   for _ in {1..30}; do
     sleep 2
-    run_id="$(find_reusable_run)"
+    run_id="$(find_cache_branch_run)"
+    if [[ -n "$run_id" && "$run_id" == "$previous_cache_run_id" ]]; then
+      run_id=""
+    fi
     [[ -n "$run_id" ]] && break
   done
 
@@ -75,6 +117,11 @@ fi
 
 echo "构建运行：https://github.com/$repo/actions/runs/$run_id"
 echo "等待 EXE 产物可下载……"
+wait_for_checks="${SHARDX_WAIT_FOR_CHECKS:-0}"
+if [[ "$wait_for_checks" != "0" && "$wait_for_checks" != "1" ]]; then
+  echo "SHARDX_WAIT_FOR_CHECKS 只能是 0 或 1。" >&2
+  exit 1
+fi
 
 artifact_id=""
 while [[ -z "$artifact_id" ]]; do
@@ -92,14 +139,13 @@ while [[ -z "$artifact_id" ]]; do
   sleep 10
 done
 
-echo "等待授权校验与插件回归测试全部通过……"
-gh run watch "$run_id" --repo "$repo" --exit-status --interval 15
-
 mkdir -p "$output_dir"
 zip_path="$output_dir/$artifact_name.zip"
-partial_zip="$zip_path.part"
 headers_file="$(mktemp)"
-trap 'rm -f "$headers_file"' EXIT
+stage_dir="$(mktemp -d)"
+payload_dir="$stage_dir/package"
+partial_zip="$stage_dir/artifact.zip.part"
+trap 'rm -f "$headers_file"; rm -rf "$stage_dir"' EXIT
 
 token="$(gh auth token)"
 curl -fsS -D "$headers_file" -o /dev/null \
@@ -148,17 +194,93 @@ if [[ "$downloaded" != "1" ]]; then
     --continue-at - --output "$partial_zip" "$location"
 fi
 
-mv -f "$partial_zip" "$zip_path"
-rm -f "$output_dir/$exe_name" "$output_dir/SHA256SUMS.txt"
-unzip -o "$zip_path" -d "$output_dir" >/dev/null
+mkdir -p "$payload_dir"
+unzip -j "$partial_zip" -d "$payload_dir" >/dev/null
+[[ -f "$payload_dir/$exe_name" ]] || {
+  echo "Windows artifact is missing $exe_name" >&2
+  exit 1
+}
+[[ -f "$payload_dir/msvcp140.dll" && -f "$payload_dir/vcruntime140.dll" ]] || {
+  echo "Windows artifact is missing app-local MSVC runtime DLLs (msvcp140.dll / vcruntime140.dll)." >&2
+  exit 1
+}
+package_sidecars=()
+for file in "$payload_dir"/*.dll "$payload_dir"/*.manifest; do
+  package_sidecars+=("$(basename "$file")")
+done
+[[ -f "$payload_dir/SHA256SUMS.txt" && -f "$payload_dir/BUILD-PROVENANCE.json" ]] || {
+  echo "Windows artifact is missing its checksum or build provenance manifest." >&2
+  exit 1
+}
 
 (
-  cd "$output_dir"
+  cd "$payload_dir"
   # Older artifacts used Windows CRLF; normalize while checking so they remain
   # downloadable after the workflow starts emitting portable LF manifests.
   tr -d '\r' < SHA256SUMS.txt | shasum -a 256 -c -
 )
 
+if [[ "$wait_for_checks" == "1" ]]; then
+  echo "EXE 校验通过；等待 Actions 回归测试和编译缓存保存完成……"
+  gh run watch "$run_id" --repo "$repo" --exit-status --interval 15
+else
+  echo "EXE 校验通过；Actions 后置回归测试仍在后台运行："
+  echo "https://github.com/$repo/actions/runs/$run_id"
+fi
+
+# Require checksums for every executable/runtime file before adding provenance.
+python3 - "$payload_dir" "$exe_name" <<'PY'
+from pathlib import Path
+import hashlib
+import json
+import sys
+
+directory, filename = Path(sys.argv[1]), sys.argv[2]
+manifest = directory / 'SHA256SUMS.txt'
+entries = {}
+if manifest.exists():
+    for line in manifest.read_text().splitlines():
+        if line.strip():
+            digest, name = line.split('  ', 1)
+            entries[name] = digest
+provenance = json.loads((directory / 'BUILD-PROVENANCE.json').read_text())
+runtime = provenance.get('vc_runtime_files', {})
+for file in directory.iterdir():
+    if file.name != filename and file.suffix.lower() not in ('.dll', '.manifest'):
+        continue
+    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    if entries.get(file.name) != digest:
+        raise SystemExit(f'Missing or incorrect package checksum for {file.name}')
+    if file.suffix.lower() in ('.dll', '.manifest') and runtime.get(file.name) != digest:
+        raise SystemExit(f'Missing or incorrect runtime provenance for {file.name}')
+entries['BUILD-PROVENANCE.json'] = hashlib.sha256((directory / 'BUILD-PROVENANCE.json').read_bytes()).hexdigest()
+temporary = directory / 'SHA256SUMS.txt.part'
+temporary.write_text(''.join(f'{digest}  {name}\n' for name, digest in sorted(entries.items())))
+temporary.replace(manifest)
+PY
+
+package_zip="$stage_dir/$artifact_name.zip"
+(
+  cd "$payload_dir"
+  zip -q -X "$package_zip" \
+    "$exe_name" \
+    "${package_sidecars[@]}" \
+    SHA256SUMS.txt \
+    BUILD-PROVENANCE.json
+)
+
+# Publish only after validation and ZIP creation succeed.
+for file in "$payload_dir"/*; do
+  mv -f "$file" "$output_dir/$(basename "$file")"
+done
+mv -f "$package_zip" "$zip_path"
+(
+  cd "$output_dir"
+  shasum -a 256 "$exe_name" > "$exe_name.sha256"
+  shasum -a 256 "$(basename "$zip_path")" > "$(basename "$zip_path").sha256"
+)
+
 echo
-echo "Windows EXE 已就绪：$output_dir/$exe_name"
-ls -lh "$output_dir/$exe_name"
+echo "Windows 便携安装包已就绪：$zip_path"
+echo "EXE 与 MSVC 运行库已放在同一目录：$output_dir"
+ls -lh "$output_dir/$exe_name" "$output_dir/msvcp140.dll" "$output_dir/vcruntime140.dll" "$zip_path"

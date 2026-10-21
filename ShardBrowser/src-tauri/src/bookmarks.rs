@@ -11,7 +11,10 @@ use std::path::Path;
 /// Marker on the managed folder node. Anything carrying it is ours to replace.
 const MANAGED_KEY: &str = "shardx_managed";
 /// What the managed folder is called inside the browser.
-const MANAGED_FOLDER: &str = "ShardX";
+const MANAGED_FOLDER: &str = "niuniu";
+/// Older builds used this visible folder name. Keep recognizing it so the
+/// next bookmark sync can replace it without losing user bookmarks.
+const LEGACY_MANAGED_FOLDER: &str = "ShardX";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Bookmark {
@@ -217,5 +220,7 @@ fn is_managed(node: &Value) -> bool {
     node.get("meta_info")
         .and_then(|m| m.get(MANAGED_KEY))
         .is_some()
-        || node.get("name").and_then(|v| v.as_str()) == Some(MANAGED_FOLDER)
+        || [MANAGED_FOLDER, LEGACY_MANAGED_FOLDER]
+            .iter()
+            .any(|name| node.get("name").and_then(|v| v.as_str()) == Some(*name))
 }

@@ -53,7 +53,13 @@
 | `outgoingTarget` | 语言 / es | 实际发送给对方的语言 |
 | `cacheEnabled` | boolean / true | 普通译文缓存 |
 | `cacheTtlDays` | 整数1–365 / 15 | 缓存有效期 |
+| `floatingShowTime` | boolean / true | 在 WhatsApp 聊天顶部右侧操作区悬浮显示地区时间 |
+| `floatingTimeZone` | IANA时区 / `America/Mexico_City` | 地区时间的时区，默认墨西哥城时间 |
+| `floatingFontSize` | 整数10–32 / `20` | 悬浮时间字号，单位px，立即热更新 |
+| `floatingPosition` | `chat-header` | 悬浮在当前聊天顶部右侧操作区（搜索/更多按钮附近）；旧版 `above-translation` / `below-translation` 值仍可读取并迁移为此位置 |
 | `conversations` | 对象 / {} | `wa:<JID>` → `{autoIncoming:boolean,translateOnSend:boolean}`；单会话开关优先于全局 |
+
+拖动悬浮时间可在聊天顶部操作区调整位置；偏移保存在当前浏览器本地存储中，刷新页面后恢复，不通过 Docker 热配置同步。
 
 语言代码：`zh-CN, zh-TW, en, es, pt, fr, de, it, ja, ko, ru, ar, hi, id, vi, th, tr`。只有源语言允许 `auto`；AI第二行源语言另支持 `same-as-first`。
 
@@ -61,14 +67,14 @@
 
 | 字段 | 类型 / 示例 | 效果 |
 | --- | --- | --- |
-| `provider` | google / gemini / groq / zhipu | 默认 google 免费接口 |
-| `fallbackOrder` | 上述服务组成的去重数组 / [] | 按顺序兜底，空数组禁止切换其它供应商 |
+| `provider` | google / gemini / groq / zhipu | 默认 zhipu 智谱 |
+| `fallbackOrder` | 上述服务组成的去重数组 / `groq, google, gemini` | 按顺序兜底，空数组可禁用兜底 |
 | `geminiModel` | 字符串 | Gemini翻译模型 |
 | `groqModel` | 字符串 | Groq翻译模型 |
 | `zhipuModel` | 字符串 | 智谱翻译模型 |
 | `configVersion` | 整数1–100 | 旧客户端兼容元数据，通常不必填写 |
 
-运行文件保留 `provider:google, fallbackOrder:[]`。不会因配置了AI Key而自动将普通翻译切成付费AI服务。Google免费接口不是 Cloud Translation Key 接口；Docker远程模式仅Google免费，其它供应商须明确选择。服务端上游凭证放在 `secrets`，不回传浏览器。
+运行文件默认使用 `provider:zhipu, fallbackOrder:[groq, google, gemini]`，智谱失败时按顺序调用兜底。配置 `secrets.GOOGLE_TRANSLATE_API_KEY` 后，Google服务使用官方 Cloud Translation v2；未配置时使用免费 `translate_a/single` 兼容路径。服务端上游凭证放在 `secrets`，不回传浏览器。
 
 ## AI `ai`
 
@@ -96,7 +102,7 @@
 | `sourceLanguage` | 语言 / auto | AI消息翻译源语言 |
 | `targetLanguage` | 语言 / zh-CN | 收到消息AI翻译、语音目标语言 |
 | `outgoingTargetLanguage` | 语言 / zh-CN | 已发送消息的本地AI释义语言，不改变实际发送消息 |
-| `inputTranslationMode` | auto / manual / off | 输入框本地AI辅助翻译方式，不自动发送 |
+| `inputTranslationMode` | auto / manual / off | 已迁至 translation.inputTranslationMode；底部普通翻译预览，不自动发送 |
 | `inputPrimaryLanguage` | 语言 / zh-CN | 第一行输入语言 |
 | `inputSecondaryLanguage` | 语言 / es | 第一行译文语言 |
 | `inputTertiaryLanguage` | 语言或same-as-first | 第二行源语言，默认跟随第一行目标 |
@@ -168,7 +174,7 @@ CSS语法由浏览器校验；无效选择器会提示修正。AI自动翻译串
 
 ## 服务端上游凭证与地址 `secrets`
 
-只接受字符串字段 `GEMINI_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, ZHIPU_API_KEY, GOOGLE_CLOUD_TTS_API_KEY, GEMINI_API_BASE_URL, OPENAI_CHAT_URL, OPENAI_RESPONSES_URL, OPENAI_TRANSCRIPTIONS_URL, OPENAI_MODELS_URL, GOOGLE_CLOUD_TTS_BASE_URL, GROQ_API_BASE_URL, ZHIPU_API_BASE_URL`。这些项支持下一请求热覆盖，字段缺省继承启动环境/默认地址，空字符串明确清空；地址需为http(s)且不带用户名/密码；基础URL不带查询串或片段，OpenAI完整URL保留服务要求的查询参数。模板保持空对象，不含实际凭证。Groq和智谱填基础URL，自动拼接 `/chat/completions`。
+只接受字符串字段 `GEMINI_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, ZHIPU_API_KEY, GOOGLE_TRANSLATE_API_KEY, GOOGLE_CLOUD_TTS_API_KEY, GEMINI_API_BASE_URL, OPENAI_CHAT_URL, OPENAI_RESPONSES_URL, OPENAI_TRANSCRIPTIONS_URL, OPENAI_MODELS_URL, GOOGLE_CLOUD_TTS_BASE_URL, GROQ_API_BASE_URL, ZHIPU_API_BASE_URL`。这些项支持下一请求热覆盖，字段缺省继承启动环境/默认地址，空字符串明确清空；地址需为http(s)且不带用户名/密码；基础URL不带查询串或片段，OpenAI完整URL保留服务要求的查询参数。模板保持空对象，不含实际凭证。`GOOGLE_TRANSLATE_API_KEY` 用于普通翻译官方 Cloud Translation v2，`GOOGLE_CLOUD_TTS_API_KEY` 仅用于语音合成；Groq和智谱填基础URL，自动拼接 `/chat/completions`。
 
 Docker模式中的上游地址使用这里的URL，而不是浏览器的 `ai.baseUrl/endpoint/voiceApiUrl`。`requestMode`、Docker服务地址、访问令牌和缓存命名空间不作为远程业务参数：连接地址/令牌由客户管理连接设置保存到扩展本地；缓存命名空间按账号隔离派生。
 
@@ -186,3 +192,45 @@ Docker模式中的上游地址使用这里的URL，而不是浏览器的 `ai.bas
 - 仅搜索已经备份的数据；不会主动读取全部WhatsApp历史、恢复到WhatsApp或重发。查询无结果不等于聊天被删除。
 
 本地校验运行文件（不输出凭证）：在Docker项目目录运行 `node --input-type=module -e 'import fs from "node:fs"; import {validateConfig} from "./runtime-config.js"; validateConfig(JSON.parse(fs.readFileSync("config/runtime.json","utf8"))); console.log("配置校验通过")'`。容器内执行时路径应使用实际挂载位置。
+
+## 1.6.32 三套连接与底部翻译
+
+系统配置页增加“三套连接与数据去向”。插件1.7.31（本地 Docker 版1.7.32）每30秒报告普通翻译、AI、资料同步的地址与连接认证状态，不上传访问令牌。各服务均保存最近报告，便于在本地或远程后台查看。超过90秒没有上报显示离线；连接可用不表示聊天已全部备份。
+
+普通翻译与AI可连接本地 `http://10.0.0.10:8999`，客户资料同步可单独填写远程HTTPS地址。客户资料、标签及业务配置使用资料同步连接；开启聊天备份时，已加载并采集到的聊天消息使用同一连接，附件仅包含链接。AI共享缓存跟随AI地址；普通翻译缓存跟随普通翻译地址。扩展直连不使用Docker存储。
+
+底部翻译模式与四个语言字段从 `ai.input*` 迁至 `translation.input*`。旧配置读取时兼容迁移，显式保存后写入新位置；原有密钥、数据和其他配置保留。三个模式为 `auto`（自动显示译西和译中）、`manual`（仅点击按钮翻译）、`off`（关闭底部翻译）。这些是默认值，业务员在插件普通翻译页保存的个人选择优先于热配置，点击“恢复后台默认”清除个人覆盖。发送前翻译仍由 `translation.translateOnSend` 单独控制。
+
+升级保留原 `.env`、`config/runtime.json`、Compose项目名及数据卷，更新服务代码并重新构建镜像。新模块 `connections.js` 必须一并部署。远程与本地后台都需要显示报告时，两端都升级服务包。
+
+## 1.6.33 三套 Docker 连接热配置
+
+“服务端密钥与上游地址”增加普通翻译、AI翻译、资料/聊天同步各自的Docker地址和访问令牌。地址显示当前值，令牌仅写入不回显，空令牌保留已有值。对应 secrets 字段为 TRANSLATION_DOCKER_URL/TOKEN、AI_DOCKER_URL/TOKEN、SYNC_DOCKER_URL/TOKEN。Docker地址必须为不含路径、账号和查询参数的http(s)源地址；远程建议HTTPS。密钥保存在服务端runtime.json中，不进入业务配置、连接报告或管理端状态响应。
+
+配套插件主源1.7.32、本地Docker版1.7.33通过已授权连接读取路由热配置。优先普通翻译Docker后台，其次资料同步后台；没有配置的路由保留现有设置。更新地址时必须提供对应访问令牌，不会将旧地址令牌带到新地址。仅在浏览器已有地址权限时自动应用；默认10.0.0.10地址已声明权限，其他新地址需要在插件中先授予地址权限。显式关闭的资料同步保持关闭。
+
+连接概览只显示三行服务地址与状态，去除账号、设备及上报时间。
+
+## 1.6.34 多地址与个人偏好边界
+
+同一插件可同时连接多套部署：翻译与AI连接A，客户资料和聊天备份连接B，也可三项分别连接。服务端业务代码完全相同；本地服务包只调整Compose项目、数据卷和默认监听端口。新安装本地包默认0.0.0.0:8999，不要求部署主机拥有固定10.0.0.10地址。实际插件地址填写目标主机IP或HTTPS域名。已有部署保留原.env、runtime.json和数据卷，只按需要更改监听地址，避免清空已有数据。
+
+个人偏好优先于Docker默认：客户界面与快捷工具、输入框翻译、收发语言/自动翻译、时钟、AI翻译语言/消息按钮/语音开关/自动翻译、上下文提示词及缓存选项。偏好保存在本浏览器，客户显示按登录账号与客户隔离；不作为共享业务设置发送给其他使用者。服务端收到personalPreferences后仅接受白名单字段并复用正常配置校验；仍使用服务端密钥和上游端点。
+
+备份/采集的enabled、autoBackup、间隔、批次和include字段由资料同步服务的runtime配置统一决定；个人不能更改备份策略与消息/输入/语音选择器。未设置时使用服务端默认，不接受账号保存或本地待同步的旧备份设置覆盖。个人导出范围只影响下载内容。
+
+路由热配置固定首次有效管理服务；更改路由后不会转而接受新目标服务对原连接的反向覆盖。同一路由内容未变不会重复覆盖手动选择；各项分别校验权限及令牌，失败项不阻塞其他项。新域名/私有IP第一次使用仍需浏览器授予可选地址权限。
+
+## 1.6.35 单服务代码包与.env统一配置
+
+本地/远程只发布同一份ZIP，PUBLISH_ADDRESS/PUBLISH_PORT设置宿主机监听，容器内部仍为8787。DOCKER_SERVICE_URL可作为三项目标地址的共同缺省，DOCKER_SERVICE_TOKEN空时使用本服务CACHE_API_TOKEN；六个单项连接字段可覆盖共同缺省，不同源不会自动继承共同令牌。Compose已转发全部连接环境字段及GOOGLE_TRANSLATE_API_KEY。原本地包显式卷升级见docker-compose.volume.yml，务必保持原数据卷与项目名。
+
+插件1.7.35仅发布统一包：普通翻译、AI默认本地10.0.0.10:8999，资料/聊天默认远程browser.88honpay.com。新默认不覆盖已有自定义连接。
+
+## 1.6.36 / 1.7.36 状态上报修复
+
+1.7.35的共用存储读取函数只接受对象，使尚未创建或已存为字符串的clientId读取成{}；因此真实连接检测正常，但POST /v1/connections/report被400拒绝，后台没有报告。修复保留字符串/布尔值等原始存储类型，状态上报对无效ID自动生成有效UUID并持久化，路由内容版本标记也恢复正常读取。
+
+插件现在按服务目的地记录入库确认与下次上报时间，排除探测耗时变化造成的无意义重复上报；失败端30秒后重试，成功端约55秒心跳。不能只凭HTTP200判成功，必须返回ok:true、received:true。后台拒绝格式错误时显示字段名，例如clientId，不回显字段内容或凭据。
+
+升级插件至1.7.36后重新加载并刷新WhatsApp；服务升级1.6.36以获得详细诊断。已有1.6.35服务同样能接收修复后的合法报告，不需要清空数据库、重新填写令牌或关闭代理。连接检测灯只代表服务请求可用，入库失败会额外提示。

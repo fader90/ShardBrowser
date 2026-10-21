@@ -82,6 +82,12 @@ fn paths_for(id: &str) -> Result<(PathBuf, PathBuf)> {
 /// Archive the profile, then delete the original. The archive holds the
 /// profile JSON verbatim plus the kept user-data files under `user-data/`.
 pub fn move_to_trash(id: &str) -> Result<TrashEntry> {
+    let guard = crate::process::Tracker::shared().reserve(id)?;
+    move_to_trash_reserved(&guard)
+}
+
+pub(crate) fn move_to_trash_reserved(guard: &crate::process::ProfileGuard<'_>) -> Result<TrashEntry> {
+    let id = guard.profile_id();
     let stored = profile::load_raw(id)?;
     let (zip_path, meta_path) = paths_for(id)?;
 

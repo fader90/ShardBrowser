@@ -267,7 +267,8 @@ jobs:
           rel="src-tauri/target/${{ matrix.target }}/release"
           src="$rel/niuniu.exe"
           test -f "$src"
-          cp -v "$src" "staging/niuniu-portable-${{ matrix.label }}.exe"
+          version="$(node -p 'require("./package.json").version')"
+          cp -v "$src" "staging/niuniu-$version-windows-x64.exe"
           ls -la staging/
 
       - name: Upload to workflow artifacts (intermediate)
@@ -313,7 +314,7 @@ jobs:
             ## Install
 
             * **macOS** (Apple Silicon — M1/M2/M3/M4) — download the `.dmg` and drag *niuniu.app* to Applications.  The build isn't notarized (no Apple Developer ID), so macOS blocks it on first launch — clear the quarantine flag in Terminal, then open it normally: `xattr -dr com.apple.quarantine "/Applications/niuniu.app"`  (alternative: *System Settings → Privacy & Security → Open Anyway*).
-            * **Windows** — `.msi` installer, or the installer-free **portable** `niuniu-portable-win-x64.exe` (just run it — needs the Evergreen WebView2 runtime, preinstalled on Windows 10/11).  SmartScreen will warn: *More info* → *Run anyway* (the build isn't signed with Authenticode).
+            * **Windows** — `.msi` installer, or the installer-free **portable** `niuniu-<version>-windows-x64.exe` (just run it — needs the Evergreen WebView2 runtime, preinstalled on Windows 10/11).  SmartScreen will warn: *More info* → *Run anyway* (the build isn't signed with Authenticode).
             * **Linux** — `.AppImage` (`chmod +x` and run) or `.deb` (`sudo apt install ./...deb`).
 
             On first launch the launcher downloads the patched niuniu browser, Widevine CDM and a starter library of 170 device profiles from our CDN.  After that it boots straight to the workspace.

@@ -15,10 +15,32 @@ function searchOptions(options = {}) {
   return {query:query.trim(), direction, latest};
 }
 // Literal substring matching: %, _ and SQL-looking input are never treated as patterns/code.
-export const MESSAGE_SEARCH = `instr(lower(COALESCE(json_extract(m.value,'$.text'),'') || char(10) ||
-  COALESCE(json_extract(m.value,'$.originalText'),'') || char(10) || COALESCE(json_extract(m.value,'$.translationText'),'') || char(10) ||
-  COALESCE((SELECT group_concat(json_extract(tr.value,'$.text'),char(10)) FROM json_each(m.value,'$.translations') tr),'') || char(10) || COALESCE(json_extract(m.value,'$.contextNote'),'') || char(10) ||
-  COALESCE(json_extract(m.value,'$.replySuggestion'),'') || char(10) || COALESCE(json_extract(m.value,'$.quote'),'')),lower(@query))>0`;
+const messageBody = alias => `COALESCE(json_extract(${alias}.value,'$.text'),'') || char(10) ||
+  COALESCE(json_extract(${alias}.value,'$.originalText'),'') || char(10) || COALESCE(json_extract(${alias}.value,'$.translationText'),'') || char(10) ||
+  COALESCE((SELECT group_concat(json_extract(tr.value,'$.text'),char(10)) FROM json_each(${alias}.value,'$.translations') tr),'') || char(10) || COALESCE(json_extract(${alias}.value,'$.contextNote'),'') || char(10) ||
+  COALESCE(json_extract(${alias}.value,'$.replySuggestion'),'') || char(10) || COALESCE(json_extract(${alias}.value,'$.quote'),'')`;
+export const MESSAGE_SEARCH = `instr(lower(${messageBody('m')}),lower(@query))>0`;
+export function messageSearch(query = '') {
+  return [...query].length >= 3
+    ? `(m.rowid IN (SELECT rowid FROM chat_message_search_v1 WHERE chat_message_search_v1 MATCH ('"' || replace(@query,'"','""') || '"')) AND ${MESSAGE_SEARCH})`
+    : MESSAGE_SEARCH;
+}
+function migrateMessageSearch(db) {
+  db.exec(`CREATE INDEX IF NOT EXISTS message_page_v1 ON chat_messages(workspace,account,chat);
+    CREATE INDEX IF NOT EXISTS message_direction_page_v1 ON chat_messages(workspace,account,chat,json_extract(value,'$.direction'));`);
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='chat_message_search_v1'").get())return;
+  db.transaction(()=>{
+    db.exec(`CREATE VIRTUAL TABLE chat_message_search_v1 USING fts5(body,tokenize='trigram');
+      INSERT INTO chat_message_search_v1(rowid,body) SELECT m.rowid,${messageBody('m')} FROM chat_messages m;
+      CREATE TRIGGER chat_search_insert AFTER INSERT ON chat_messages BEGIN
+        INSERT INTO chat_message_search_v1(rowid,body) VALUES(new.rowid,${messageBody('new')}); END;
+      CREATE TRIGGER chat_search_update AFTER UPDATE OF value ON chat_messages WHEN old.value<>new.value BEGIN
+        DELETE FROM chat_message_search_v1 WHERE rowid=old.rowid;
+        INSERT INTO chat_message_search_v1(rowid,body) VALUES(new.rowid,${messageBody('new')}); END;
+      CREATE TRIGGER chat_search_delete AFTER DELETE ON chat_messages BEGIN
+        DELETE FROM chat_message_search_v1 WHERE rowid=old.rowid; END;`);
+  })();
+}
 function messagePreview(raw,query) {
   if(!raw)return "";
   const message=JSON.parse(raw), fields=[["正文",message.text],["原文",message.originalText],["译文",message.translationText],...(message.translations || []).map(item=>["译文",item.text]),["语境",message.contextNote],["建议",message.replySuggestion],["引用",message.quote]];
@@ -88,6 +110,7 @@ export function createStore(db, workspace = "default") {
     CREATE TABLE IF NOT EXISTS chat_conversations (
     workspace TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL,
     updated_at INTEGER NOT NULL, PRIMARY KEY(workspace,account,chat));`);
+  migrateMessageSearch(db);
   const messageGet = db.prepare("SELECT rowid,* FROM chat_messages WHERE workspace=? AND account=? AND chat=? AND message_id=?");
   const messagePut = db.prepare(`INSERT INTO chat_messages VALUES(?,?,?,?,?,?,?)
     ON CONFLICT(workspace,account,chat,message_id) DO UPDATE SET value=excluded.value,captured_at=excluded.captured_at,updated_at=excluded.updated_at`);
@@ -153,12 +176,12 @@ export function createStore(db, workspace = "default") {
           WHERE p.workspace=c.workspace AND p.account=c.account AND p.record_key='contact:' || c.chat AND p.deleted=0
           AND COALESCE(json_extract(t.value,'$.customerKey'),'wa:' || json_extract(t.value,'$.customerJid'),'wa:' || c.chat)='wa:' || c.chat
           AND instr(lower(json_extract(t.value,'$.name')),lower(@query))>0) OR
-        EXISTS(SELECT 1 FROM chat_messages m WHERE m.workspace=c.workspace AND m.account=c.account AND m.chat=c.chat AND ${MESSAGE_SEARCH}))`;
+        EXISTS(SELECT 1 FROM chat_messages m WHERE m.workspace=c.workspace AND m.account=c.account AND m.chat=c.chat AND ${messageSearch(query)}))`;
       const params={workspace,account,query,phoneQuery};
       const rows = db.prepare(`SELECT c.chat AS chatId,c.name,c.updated_at AS updatedAt,
         (SELECT COUNT(*) FROM chat_messages m WHERE m.workspace=c.workspace AND m.account=c.account AND m.chat=c.chat) AS messageCount,
         (SELECT m.value FROM chat_messages m
-          WHERE m.workspace=c.workspace AND m.account=c.account AND m.chat=c.chat AND (@query='' OR ${MESSAGE_SEARCH}) ORDER BY m.rowid DESC LIMIT 1) AS previewValue
+          WHERE m.workspace=c.workspace AND m.account=c.account AND m.chat=c.chat AND (@query='' OR ${messageSearch(query)}) ORDER BY m.rowid DESC LIMIT 1) AS previewValue
         FROM chat_conversations c WHERE ${where} AND c.chat>@after ORDER BY c.chat LIMIT 101`).all({...params,after});
       const total=db.prepare(`SELECT COUNT(*) AS n FROM chat_conversations c WHERE ${where}`).get(params).n;
       return {chats:rows.slice(0,100).map(({previewValue,...row})=>({...row,preview:messagePreview(previewValue,query)})),total,hasMore:rows.length>100,cursor:rows.slice(0,100).at(-1)?.chatId || after};
@@ -167,8 +190,8 @@ export function createStore(db, workspace = "default") {
       const account=canonicalJid(accountId), chat=canonicalJid(chatId);
       if (!Number.isSafeInteger(after) || after<0) fail("消息游标无效");
       const {query,direction,latest}=searchOptions(options), params={workspace,account,chat,query,direction};
-      const where=`m.workspace=@workspace AND m.account=@account AND m.chat=@chat AND (@query='' OR ${MESSAGE_SEARCH})
-        AND (@direction='all' OR json_extract(m.value,'$.direction')=@direction)`;
+      const where=`m.workspace=@workspace AND m.account=@account AND m.chat=@chat AND (@query='' OR ${messageSearch(query)})
+        ${direction==='all'?'':"AND json_extract(m.value,'$.direction')=@direction"}`;
       const rows=latest
         ? db.prepare(`SELECT m.rowid,m.value FROM chat_messages m WHERE ${where} AND m.rowid<@after ORDER BY m.rowid DESC LIMIT 101`).all({...params,after:after || Number.MAX_SAFE_INTEGER})
         : db.prepare(`SELECT m.rowid,m.value FROM chat_messages m WHERE ${where} AND m.rowid>@after ORDER BY m.rowid LIMIT 101`).all({...params,after});

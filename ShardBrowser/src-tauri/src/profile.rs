@@ -578,6 +578,28 @@ pub fn rename_folder(old: &str, new: &str) -> Result<usize> {
 pub fn delete_folder(name: &str, delete_profiles: bool) -> Result<usize> {
     let _guard = file_lock();
     let dir = store::profiles_dir()?;
+    delete_folder_at(&dir, name, delete_profiles, |guard| crate::trash::move_to_trash_reserved(guard).map(|_| ()))
+}
+
+fn delete_folder_at(
+    dir: &Path, name: &str, delete_profiles: bool,
+    archive: impl Fn(&crate::process::ProfileGuard<'_>) -> Result<()>,
+) -> Result<usize> {
+    if delete_profiles {
+        let profiles: Vec<StoredProfile> = fs::read_dir(&dir)?
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().and_then(|s| s.to_str()) == Some("json"))
+            .filter_map(|entry| fs::read(entry.path()).ok().and_then(|body| serde_json::from_slice::<StoredProfile>(&body).ok()))
+            .filter(|stored| stored.meta.folder == name)
+            .collect();
+        // Reserve every target before moving any data. An active or pending
+        // browser blocks the whole folder operation before the first archive.
+        let guards = profiles.iter().map(|stored| crate::process::Tracker::shared().reserve(&stored.meta.id)).collect::<Result<Vec<_>>>()?;
+        for guard in &guards {
+            archive(guard)?;
+        }
+        return Ok(guards.len());
+    }
     let mut n = 0;
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
@@ -592,22 +614,38 @@ pub fn delete_folder(name: &str, delete_profiles: bool) -> Result<usize> {
             continue;
         };
         if stored.meta.folder == name {
-            if delete_profiles {
-                // Through the trash, like every other delete — a folder wiped
-                // by mistake is exactly the case the week is there for.
-                if crate::trash::move_to_trash(&stored.meta.id).is_err() {
-                    let _ = delete(&stored.meta.id);
-                }
-            } else {
-                stored.meta.folder = String::new();
-                if let Ok(out) = serde_json::to_string_pretty(&stored) {
-                    let _ = write_atomic(&entry.path(), out.as_bytes());
-                }
-            }
+            stored.meta.folder = String::new();
+            let out = serde_json::to_string_pretty(&stored)?;
+            write_atomic(&entry.path(), out.as_bytes())?;
             n += 1;
         }
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod deletion_flow_tests {
+    use super::*;
+
+    #[test]
+    fn archive_failure_and_pending_launch_preserve_folder_profiles() {
+        let dir = std::env::temp_dir().join(format!("niuniu-delete-flow-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let stored = StoredProfile { meta: StoredMeta { id: id.clone(), folder: "test-folder".into(), ..Default::default() }, ..Default::default() };
+        let path = dir.join(format!("{id}.json"));
+        let original = serde_json::to_vec(&stored).unwrap();
+        fs::write(&path, &original).unwrap();
+        let error = delete_folder_at(&dir, "test-folder", true, |_| Err(anyhow::anyhow!("archive disk full"))).unwrap_err();
+        assert!(error.to_string().contains("archive disk full"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let guard = crate::process::Tracker::shared().reserve(&id).unwrap();
+        let error = delete_folder_at(&dir, "test-folder", true, |_| panic!("No archive may start while a target is busy")).unwrap_err();
+        assert!(error.to_string().contains("busy"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        drop(guard);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// Per-profile user-data-dir; created on first call.

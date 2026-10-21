@@ -2,6 +2,12 @@
 
 ShardX is a workspace for the desktop browser launcher, web assistant, AI assistant service, and local license deployment tools.
 
+## Branch And Packaging Guide
+
+- [Branch roles and retained history](BRANCHES.md): `main` contains the product source; the Windows cache branch is retained for packaging infrastructure.
+- [Packaging instructions](ShardBrowser/docs/PACKAGING.md): use `npm run package:win` from pushed `main`; do not build each feature branch with a separate Windows cache.
+- Local delivery files: `artifacts/archive/current/packages/desktop/` (ignored by Git).
+
 ## Workspace layout
 
 - `ShardBrowser/` - Tauri desktop application and bundled browser assistant.

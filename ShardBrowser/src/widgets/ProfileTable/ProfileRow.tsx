@@ -18,6 +18,7 @@ export function ProfileRow({ profile, proxy, onMenu }: {
   const t = useT();
   const p = profile;
   const isRunning = useProfile((s) => !!s.running[p.id]);
+  const usesUpstream = useProfile((s) => !!s.upstreamRoutes[p.id]);
   const runningSince = useProfile((s) => s.running[p.id]);
   const isSel = useProfile((s) => s.selected.has(p.id));
   const isExpanded = useProfile((s) => s.expanded === p.id);
@@ -168,7 +169,8 @@ export function ProfileRow({ profile, proxy, onMenu }: {
                 <span className="mono small text-text-sub-600">{proxy.host}:{proxy.port}</span>
               </span>
             </div>
-          ) : <span className="text-paragraph-xs text-text-soft-400">{t("profileRow.noProxy")}</span>}
+          ) : <span className="text-paragraph-xs text-text-soft-400">{usesUpstream ? t("profileRow.upstreamProxy") : t("profileRow.noProxy")}</span>}
+          {proxy && usesUpstream && <span className="text-paragraph-xs text-text-soft-400">{t("profileRow.upstreamChain")}</span>}
         </div>
         <div
           className="min-w-0 cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap text-paragraph-xs text-text-sub-600 transition-colors hover:text-primary-base"

@@ -1,7 +1,7 @@
 "use strict";
-if (typeof importScripts === "function") importScripts("sync-client.js", "sync-background.js", "edge-tts-vendor.js", "edge-tts.js");
+if (typeof importScripts === "function") importScripts("deployment-settings.js", "sync-client.js", "sync-background.js", "edge-tts-vendor.js", "edge-tts.js", "connection-status.js");
 
-const BACKGROUND_VERSION = "1.7.19";
+const BACKGROUND_VERSION = "1.7.42";
 const TRANSLATION_CACHE_KEY = "shardx.webAssistant.translationCache.v2";
 const TRANSLATION_SERVICE_CONFIG_KEY = "shardx.webAssistant.translationServiceConfig.v1";
 const TRANSLATION_SERVICE_CONFIG_VERSION = 2;
@@ -18,15 +18,20 @@ const translationInflight = new Map();
 let cacheWriteQueue = Promise.resolve();
 const DEFAULT_GOOGLE_TRANSLATION_SERVICE = "google-free";
 const TRANSLATION_PROVIDERS = ["google", "gemini", "groq", "zhipu"];
+const DOCKER_TRANSLATION_CONFIG_TTL_MS = 5_000;
+const dockerTranslationVersionCache = new Map();
+const dockerTranslationVersionRequests = new Map();
+const DEFAULT_DOCKER_AI_URL = globalThis.NIUNIU_DEPLOYMENT?.aiUrl || "http://10.0.0.22:8999";
+const DEFAULT_DOCKER_AI_TOKEN = globalThis.NIUNIU_DEPLOYMENT?.token ?? "944dac6d-e9b5-40c0-bb21-2b3bb9975b28";
 const DEFAULT_GEMINI_TRANSLATION_MODEL = "gemini-3.1-flash-lite";
-const DEFAULT_GROQ_TRANSLATION_MODEL = "llama-3.3-70b-versatile";
+const DEFAULT_GROQ_TRANSLATION_MODEL = "openai/gpt-oss-20b";
 const DEFAULT_TRANSLATION_SERVICE_CONFIG = {
   configVersion: TRANSLATION_SERVICE_CONFIG_VERSION,
-  requestMode: "local",
-  dockerUrl: "",
-  dockerToken: "",
+  requestMode: globalThis.NIUNIU_DEPLOYMENT?.translationMode || "local",
+  dockerUrl: globalThis.NIUNIU_DEPLOYMENT?.translationUrl || DEFAULT_DOCKER_AI_URL,
+  dockerToken: DEFAULT_DOCKER_AI_TOKEN,
   provider: "google",
-  fallbackOrder: ["gemini", "groq", "zhipu"],
+  fallbackOrder: ["zhipu", "groq", "gemini"],
   googleApiKey: "",
   geminiApiKey: "",
   geminiModel: DEFAULT_GEMINI_TRANSLATION_MODEL,
@@ -37,6 +42,22 @@ const DEFAULT_TRANSLATION_SERVICE_CONFIG = {
 };
 let translationServiceConfig = { ...DEFAULT_TRANSLATION_SERVICE_CONFIG };
 let translationServiceConfigLoaded = false;
+
+async function resolveDockerTranslationVersion(key, loadConfig) {
+  const cached=dockerTranslationVersionCache.get(key);
+  if(cached && cached.expiresAt>Date.now())return cached.version;
+  let request=dockerTranslationVersionRequests.get(key);
+  if(!request){
+    request=Promise.resolve().then(loadConfig).then(config=>{
+      const version=String(config?.version || "unknown");
+      dockerTranslationVersionCache.set(key,{version,expiresAt:Date.now()+DOCKER_TRANSLATION_CONFIG_TTL_MS});
+      while(dockerTranslationVersionCache.size>100)dockerTranslationVersionCache.delete(dockerTranslationVersionCache.keys().next().value);
+      return version;
+    }).finally(()=>dockerTranslationVersionRequests.delete(key));
+    dockerTranslationVersionRequests.set(key,request);
+  }
+  return request;
+}
 const AI_FORMATS = new Set(["gemini", "openai-responses", "openai-chat"]);
 const AI_CACHE_BACKOFF_MS = 60_000;
 const DEFAULT_AI_MODEL = "gemini-3.1-flash-lite";
@@ -49,8 +70,6 @@ const DEFAULT_GOOGLE_CLOUD_TTS_VOICE = "es-MX-Neural2-B";
 const DEFAULT_GEMINI_TTS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta";
 const DEFAULT_GOOGLE_CLOUD_TTS_ENDPOINT = "https://texttospeech.googleapis.com/v1";
 const TTS_CONFIG_KEY = "shardx.webAssistant.ttsConfig.v2";
-const DEFAULT_DOCKER_AI_URL = "https://browser.88honpay.com";
-const DEFAULT_DOCKER_AI_TOKEN = "944dac6d-e9b5-40c0-bb21-2b3bb9975b28";
 const TTS_PROVIDERS = ["edge", "gemini", "google-cloud"];
 const TTS_REQUEST_MODES = ["local", "docker"];
 const DEFAULT_TTS_CONFIG = {
@@ -94,7 +113,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return false;
   }
   if (["shardx-sync-connect","shardx-sync-status","shardx-sync-run","shardx-sync-stage","shardx-sync-bootstrap","shardx-backup-stage","shardx-backup-flush","shardx-backup-list","shardx-backup-read","shardx-backup-status"].includes(message.type)) {
-    syncPermission(message).then(handleSyncMessage).then(result=>sendResponse({ok:true,...result})).catch(error=>sendResponse({ok:false,error:error.message}));
+    syncPermission(message).then(async prepared=>{const previous=message.type==="shardx-sync-connect"?await syncConnection():null;const result=await handleSyncMessage(prepared);if(previous && typeof noteManualConnectionChange==="function")await noteManualConnectionChange("sync",previous);return result;}).then(result=>sendResponse({ok:true,...result})).catch(error=>sendResponse({ok:false,error:error.message}));
+    return true;
+  }
+  if (message.type === "shardx-connection-status") {
+    connectionSnapshot(message).then(result => sendResponse({ok:true,...result})).catch(error => sendResponse({ok:false,error:error.message}));
     return true;
   }
   if (message.type === "shardx-health") {
@@ -132,9 +155,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message.type === "shardx-set-ai-config") {
-    chrome.storage.local.set({ aiConfig: message.config }, () => {
-      sendResponse({ ok: !chrome.runtime.lastError, error: chrome.runtime.lastError?.message });
-    });
+    aiDockerPermission(message.config).then(async () => {
+        const previous=normalizeAiConfig(await readStorage("aiConfig") || {});
+        await setAiConfig(message.config);
+        if(typeof noteManualConnectionChange==="function")await noteManualConnectionChange("ai",{url:previous.aiDockerUrl,token:previous.aiDockerToken,enabled:previous.requestMode==="docker"});
+      }).then(() => sendResponse({ok:true}))
+      .catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
   if (message.type === "shardx-get-translation-service-config") {
@@ -144,8 +170,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message.type === "shardx-set-translation-service-config") {
-    translationDockerPermission(message.config).then(() => setTranslationServiceConfig(message.config))
-      .then((config) => sendResponse({ ok: true, config: publicTranslationServiceConfig(config) }))
+    translationDockerPermission(message.config).then(async () => {
+        const previous=await getTranslationServiceConfig();
+        const config=await setTranslationServiceConfig(message.config);
+        if(typeof noteManualConnectionChange==="function")await noteManualConnectionChange("translation",{url:previous.dockerUrl,token:previous.dockerToken,enabled:previous.requestMode==="docker"});
+        return config;
+      }).then(config=>sendResponse({ok:true,config:publicTranslationServiceConfig(config)}))
       .catch((error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
@@ -164,7 +194,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message.type === "shardx-translate") {
     translateRouted(message)
-      .then((result) => sendResponse({ ok: true, result, provider: translationServiceConfig.provider }))
+      .then((result) => sendResponse({ ok: true, result, provider: translationServiceConfig.provider, requestId: message.requestId, server: message.translationTiming }))
       .catch((error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
@@ -191,11 +221,13 @@ function normalizeTranslationServiceConfig(value) {
   const provider = legacyGeminiWithoutKey
     ? "google"
     : TRANSLATION_PROVIDERS.includes(source.provider) ? source.provider : "google";
+  const requestedDockerUrl=String(source.dockerUrl || "").trim().replace(/\/+$/, "");
+  const dockerUrl = !requestedDockerUrl || /^http:\/\/(localhost|127\.0\.0\.1):8999$/.test(requestedDockerUrl) ? DEFAULT_TRANSLATION_SERVICE_CONFIG.dockerUrl : requestedDockerUrl;
   return {
     configVersion: TRANSLATION_SERVICE_CONFIG_VERSION,
-    requestMode: source.requestMode === "docker" ? "docker" : "local",
-    dockerUrl: String(source.dockerUrl || "").trim().replace(/\/+$/, ""),
-    dockerToken: String(source.dockerToken || "").trim(),
+    requestMode: ["local", "docker"].includes(source.requestMode) ? source.requestMode : DEFAULT_TRANSLATION_SERVICE_CONFIG.requestMode,
+    dockerUrl,
+    dockerToken: String(source.dockerToken || (dockerUrl === DEFAULT_TRANSLATION_SERVICE_CONFIG.dockerUrl ? DEFAULT_TRANSLATION_SERVICE_CONFIG.dockerToken : "") || "").trim(),
     provider,
     fallbackOrder: normalizeTranslationFallbackOrder(source.fallbackOrder, provider),
     googleApiKey: String(source.googleApiKey || "").trim(),
@@ -209,19 +241,39 @@ function normalizeTranslationServiceConfig(value) {
 }
 
 function translationDockerPermission(value) {
-  if (value?.requestMode !== "docker" || !value.dockerUrl) return Promise.resolve();
+  return dockerServicePermission(value?.requestMode, value?.dockerUrl, "Docker 翻译");
+}
+
+function aiDockerPermission(value) {
+  return dockerServicePermission(value?.requestMode, value?.aiDockerUrl, "Docker AI");
+}
+
+function isLocalDockerHost(hostname) {
+  const host = String(hostname || "").toLowerCase();
+  if (["localhost", "127.0.0.1", "[::1]", "::1"].includes(host) || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  const parts = host.split(".").map(Number);
+  if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  const [first, second] = parts;
+  return first === 10 || (first === 172 && second >= 16 && second <= 31)
+    || (first === 192 && second === 168) || (first === 169 && second === 254);
+}
+
+function dockerServicePermission(requestMode, value, label) {
+  if (requestMode !== "docker" || !value) return Promise.resolve();
   let url;
-  try { url = new URL(value.dockerUrl); } catch (_) { return Promise.reject(new Error("Docker 翻译服务地址无效。")); }
+  try { url = new URL(value); } catch (_) { return Promise.reject(new Error(`${label}服务地址无效。`)); }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash
       || (url.pathname !== "/" && url.pathname !== "")) {
-    return Promise.reject(new Error("Docker 翻译服务地址必须是 http(s) 源地址，不含路径或账号。"));
+    return Promise.reject(new Error(`${label}服务地址必须是 http(s) 源地址，不含路径或账号。`));
   }
-  if (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
-    return Promise.reject(new Error("远程 Docker 服务请使用 HTTPS，本地测试可用 HTTP。"));
+  if (url.protocol === "http:" && !isLocalDockerHost(url.hostname)) {
+    return Promise.reject(new Error("远程 Docker 服务请使用 HTTPS；HTTP 仅支持本机或私有局域网地址。"));
   }
+  const declaredHosts = chrome.runtime.getManifest?.().host_permissions || [];
+  if (declaredHosts.includes(`${url.protocol}//${url.hostname}/*`) || declaredHosts.includes(url.origin + "/*")) return Promise.resolve();
   if (typeof chrome.permissions?.request !== "function") return Promise.reject(new Error("扩展未启用 Docker 服务地址访问权限申请。"));
   return chrome.permissions.request({ origins: [url.origin + "/*"] }).then(granted => {
-    if (!granted) throw new Error("未授予 Docker 翻译服务地址访问权限。");
+    if (!granted) throw new Error(`未授予${label}服务地址访问权限。`);
   });
 }
 
@@ -257,7 +309,8 @@ function normalizeTranslationFallbackOrder(value, provider = "google") {
 async function getTranslationServiceConfig() {
   if (translationServiceConfigLoaded) return translationServiceConfig;
   const stored = await readStorage(TRANSLATION_SERVICE_CONFIG_KEY);
-  const legacyMode = !stored || !Object.prototype.hasOwnProperty.call(stored, "requestMode");
+  const hasStoredConfig = Boolean(stored && Object.keys(stored).length);
+  const legacyMode = hasStoredConfig && !Object.prototype.hasOwnProperty.call(stored, "requestMode");
   const connection = legacyMode && typeof syncConnection === "function" ? await syncConnection() : null;
   translationServiceConfig = normalizeTranslationServiceConfig({ ...stored,
     ...(legacyMode ? { requestMode: connection?.enabled && connection.url && connection.token ? "docker" : "local" } : {}) });
@@ -267,7 +320,11 @@ async function getTranslationServiceConfig() {
 
 async function setTranslationServiceConfig(value) {
   const current = await getTranslationServiceConfig();
-  const next = normalizeTranslationServiceConfig({ ...current, ...(value || {}) });
+  const source = value && typeof value === "object" ? value : {};
+  const nextUrl = String(Object.prototype.hasOwnProperty.call(source, "dockerUrl") ? source.dockerUrl || "" : current.dockerUrl).trim().replace(/\/+$/, "");
+  const keepToken = nextUrl === trimUrl(current.dockerUrl);
+  const dockerToken = String(source.dockerToken || "").trim() || (keepToken ? current.dockerToken : "");
+  const next = normalizeTranslationServiceConfig({ ...current, ...source, dockerUrl: nextUrl, dockerToken });
   translationServiceConfig = next;
   translationServiceConfigLoaded = true;
   await writeStorage(TRANSLATION_SERVICE_CONFIG_KEY, next);
@@ -303,7 +360,9 @@ function readStorage(key) {
   if (!storage?.get) return Promise.resolve({});
   return new Promise((resolve) => {
     try {
-      storage.get(key, (result) => resolve(result?.[key] && typeof result[key] === "object" ? result[key] : {}));
+      // Settings use objects; route fingerprints and the stable client ID use
+      // strings. Preserve stored scalar values instead of turning them into {}.
+      storage.get(key, (result) => resolve(result?.[key] ?? {}));
     } catch (_) {
       resolve({});
     }
@@ -371,30 +430,49 @@ async function translate(text, source, target, cache = {}) {
 async function translateRouted(message) {
   const service = await getTranslationServiceConfig();
   if (service.requestMode !== "docker") return translate(message.text,message.source,message.target,message.cache);
-  const connection = typeof syncConnection === "function" ? await syncConnection() : { enabled: false };
-  let remoteVersion = "local-docker";
+  const independent = Boolean(service.dockerUrl || service.dockerToken);
+  const connection = !independent && typeof syncConnection === "function" ? await syncConnection() : { enabled: false };
+  let endpoint = "";
+  let remoteVersion = "";
   let remoteRequest;
-  if (connection.enabled && connection.url && connection.token) {
-    const config = await syncFetch(connection,"/v1/config",{accountId:syncAccount(message.accountId)});
-    remoteVersion = config.version;
-    remoteRequest = () => syncTranslate(message);
-  } else {
-    if (!service.dockerUrl || !service.dockerToken) throw new Error("Docker 翻译模式需要填写服务地址和访问令牌。");
+  if (independent) {
+    if (!service.dockerUrl || !service.dockerToken) throw new Error("普通翻译 Docker 连接需要分别填写服务地址和访问令牌。");
     validateHttpUrl(service.dockerUrl, "Docker 翻译服务地址");
-    remoteRequest = async () => {
-      const data = await requestJson(`${service.dockerUrl}/v1/translate`, {
+    endpoint = service.dockerUrl;
+    const sharedConnection = typeof syncConnection === "function" ? await syncConnection() : { enabled: false };
+    let sameService = false;
+    try { sameService = Boolean(sharedConnection.enabled && sharedConnection.url && new URL(sharedConnection.url).origin === new URL(endpoint).origin); }
+    catch (_) { /* an unrelated invalid sync address must not block the independent translation connection */ }
+    remoteVersion = sameService && message.configVersion
+      ? String(message.configVersion)
+      : await resolveDockerTranslationVersion(`independent|${endpoint}|${message.accountId || ""}`, () => requestJson(`${endpoint}/v1/config`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${service.dockerToken}` },
-        body: JSON.stringify({ accountId: message.accountId || "", text: message.text, source: message.source, target: message.target }),
+        body: JSON.stringify({ accountId: message.accountId || "" }),
+        credentials: "omit",
+      }, "Docker 翻译配置"));
+    remoteRequest = async () => {
+      const data = await requestJson(`${endpoint}/v1/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${service.dockerToken}` },
+        body: JSON.stringify({ accountId: message.accountId || "", requestId: message.requestId, text: message.text, source: message.source, target: message.target }),
         credentials: "omit",
       }, "Docker 翻译");
       if (!data?.text) throw new Error("Docker 翻译未返回有效译文。");
+      message.translationTiming = { requestId: data.requestId, timing: data.timing };
       return data.text;
     };
+  } else if (connection.enabled && connection.url && connection.token) {
+    endpoint = connection.url;
+    remoteVersion = String(message.configVersion || "");
+    remoteRequest = () => syncTranslate(message,connection);
+  } else {
+    throw new Error("Docker 翻译模式需要单独配置连接，或启用客户管理中的 Docker 同步连接。");
   }
   const normalizedText = String(message.text || "").replace(/\s+/g, " ").trim().toLocaleLowerCase();
-  const key = ["docker",connection.url || service.dockerUrl,remoteVersion,message.source,message.target,normalizedText].join("|");
-  if (message.cache?.enabled !== false) {
+  const key = ["docker", endpoint, remoteVersion || message.accountId || "", message.source, message.target, normalizedText].join("|");
+  const cacheEnabled=message.cache?.enabled!==false && Boolean(remoteVersion);
+  if (cacheEnabled) {
     const cached = await readTranslationCache(key,Math.max(1,Number(message.cache?.ttlDays)||15)*86400000);
     if (cached) return cached;
   }
@@ -404,7 +482,7 @@ async function translateRouted(message) {
     translationInflight.set(key,request);
   }
   const result = await request;
-  if (message.cache?.enabled !== false) await writeTranslationCache(key,result);
+  if (cacheEnabled) await writeTranslationCache(key,result);
   return result;
 }
 
@@ -644,18 +722,24 @@ async function requestJson(url, options, providerLabel) {
 
 function migrateAiDockerDefaults(value) {
   const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-  const address = String(source.remoteCacheUrl || "").trim();
-  const token = String(source.remoteCacheToken || "").trim();
-  const defaultAddress = !address || address.replace(/\/+$/, "") === DEFAULT_DOCKER_AI_URL;
-  const legacyPlaceholder = /^http:\/\/(127\.0\.0\.1|localhost):8787\/?$/.test(address) && !token;
+  const hasAiAddress = Object.prototype.hasOwnProperty.call(source, "aiDockerUrl");
+  const hasAiToken = Object.prototype.hasOwnProperty.call(source, "aiDockerToken");
+  const legacyAddress = String(source.remoteCacheUrl || "").trim();
+  const address = String(hasAiAddress ? source.aiDockerUrl || "" : legacyAddress).trim();
+  const legacyToken = String(source.remoteCacheToken || "").trim();
+  const token = String(hasAiToken ? source.aiDockerToken || ""
+    : hasAiAddress ? (trimUrl(legacyAddress) === trimUrl(address) ? legacyToken : "")
+      : legacyToken).trim();
+  const defaultAddress = !address || [DEFAULT_DOCKER_AI_URL,"http://127.0.0.1:8999"].includes(address.replace(/\/+$/, ""));
+  const legacyPlaceholder = /^http:\/\/(127\.0\.0\.1|localhost):(?:8787|8999)\/?$/.test(address) && !token;
   const unconfigured = (!address || legacyPlaceholder) && !token && !String(source.apiKey || "").trim();
-  const firstMigration = source.dockerDefaultsVersion !== 1;
+  const firstMigration = source.dockerDefaultsVersion !== 2;
   return {
     ...source,
-    dockerDefaultsVersion: 1,
+    dockerDefaultsVersion: 2,
     requestMode: firstMigration && unconfigured ? "docker" : source.requestMode === "direct" ? "direct" : "docker",
-    remoteCacheUrl: defaultAddress || (firstMigration && legacyPlaceholder) ? DEFAULT_DOCKER_AI_URL : address,
-    remoteCacheToken: token || (defaultAddress || (firstMigration && legacyPlaceholder) ? DEFAULT_DOCKER_AI_TOKEN : ""),
+    aiDockerUrl: defaultAddress || (firstMigration && legacyPlaceholder) ? DEFAULT_DOCKER_AI_URL : address,
+    aiDockerToken: token || (defaultAddress || (firstMigration && legacyPlaceholder) ? DEFAULT_DOCKER_AI_TOKEN : ""),
   };
 }
 
@@ -663,7 +747,8 @@ function normalizeAiConfig(value) {
   const source = migrateAiDockerDefaults(value);
   const apiFormat = AI_FORMATS.has(source.apiFormat) ? source.apiFormat : "gemini";
   const baseUrl = String(source.baseUrl || source.endpoint || "").trim();
-  const remoteCacheUrl = source.remoteCacheUrl;
+  const aiDockerUrl = String(source.aiDockerUrl || "").trim().replace(/\/+$/, "");
+  const aiDockerToken = String(source.aiDockerToken || "").trim();
   const model = String(source.model || DEFAULT_AI_MODEL).trim();
   const voiceModel = String(source.voiceModel || source.model || DEFAULT_AI_MODEL).trim();
   const fallbackModel = String(source.fallbackModel ?? DEFAULT_AI_FALLBACK_MODEL).trim();
@@ -671,9 +756,12 @@ function normalizeAiConfig(value) {
   return {
     accountId: String(source.accountId || ""),
     runtimeConfigVersion: String(source.runtimeConfigVersion || ""),
+    personalPreferences: source.personalPreferences && typeof source.personalPreferences === "object" ? source.personalPreferences : {},
     requestMode: source.requestMode === "direct" ? "direct" : "docker",
     apiFormat,
     provider: String(source.provider || apiFormat),
+    aiDockerUrl,
+    aiDockerToken,
     baseUrl,
     voiceApiUrl: String(source.voiceApiUrl || baseUrl).trim(),
     apiKey: String(source.apiKey || "").trim(),
@@ -711,9 +799,7 @@ function normalizeAiConfig(value) {
     cacheEnabled: source.cacheEnabled !== false,
     cacheTtlDays: Math.max(1, Math.min(365, Number(source.cacheTtlDays) || 15)),
     remoteCacheEnabled: source.remoteCacheEnabled !== false,
-    remoteCacheUrl,
     remoteCacheNamespace: String(source.remoteCacheNamespace || "default").trim() || "default",
-    remoteCacheToken: source.remoteCacheToken,
     voiceEnabled: Boolean(source.voiceEnabled),
     voiceSelector: String(source.voiceSelector || "").trim(),
     showMessageButtons: source.showMessageButtons !== false,
@@ -728,11 +814,23 @@ function normalizeContextMessageCount(value) {
   return Number.isFinite(count)?Math.max(0,Math.min(100,Math.trunc(count))):"all";
 }
 
+async function setAiConfig(value) {
+  const current = normalizeAiConfig(await readStorage("aiConfig"));
+  const source = value && typeof value === "object" ? value : {};
+  const nextUrl = trimUrl(String(Object.prototype.hasOwnProperty.call(source, "aiDockerUrl")
+    ? source.aiDockerUrl || "" : current.aiDockerUrl).trim());
+  const keepToken = nextUrl === trimUrl(current.aiDockerUrl);
+  const aiDockerToken = String(source.aiDockerToken || "").trim() || (keepToken ? current.aiDockerToken : "");
+  const next = normalizeAiConfig({ ...current, ...source, aiDockerUrl: nextUrl, aiDockerToken });
+  await writeStorage("aiConfig", next);
+  return next;
+}
+
 function validateAiConfig(config, operation = "generate") {
   if (config.requestMode === "docker") {
-    if (!config.remoteCacheUrl) throw new Error("Docker 模式需要填写 Docker AI 地址。");
-    if (!config.remoteCacheToken) throw new Error("Docker 模式需要填写访问令牌。");
-    validateHttpUrl(config.remoteCacheUrl, "Docker AI 地址");
+    if (!config.aiDockerUrl) throw new Error("Docker AI 模式需要填写独立的 Docker 服务地址。");
+    if (!config.aiDockerToken) throw new Error("Docker AI 模式需要填写独立的访问令牌。");
+    validateHttpUrl(config.aiDockerUrl, "Docker AI 地址");
     return;
   }
   if (operation === "audio") {
@@ -781,10 +879,10 @@ function trimUrl(value) { return String(value || "").replace(/\/+$/, ""); }
 
 async function dockerAi(config, route, payload) {
   validateAiConfig(config, route.includes("models") ? "models" : route.includes("audio") ? "audio" : "generate");
-  return aiJson(`${trimUrl(config.remoteCacheUrl)}${route}`, {
+  return aiJson(`${trimUrl(config.aiDockerUrl)}${route}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.remoteCacheToken}` },
-    body: JSON.stringify({...payload,accountId:config.accountId}),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.aiDockerToken}` },
+    body: JSON.stringify({...payload,accountId:config.accountId,personalPreferences:config.personalPreferences || {}}),
   }, "Docker AI");
 }
 
@@ -1148,7 +1246,7 @@ async function requestAiDirect(config, prompt, input) {
 
 function stableAiKey(config, operation, prompt, input, audio) {
   const audioKey = audio ? `${audio.mimeType || ""}:${String(audio.base64 || "").slice(0, 160)}` : "";
-  return [config.accountId, config.runtimeConfigVersion, operation, config.requestMode, config.apiFormat, config.baseUrl, config.remoteCacheUrl, config.model, config.voiceModel, config.sourceLanguage, config.targetLanguage, config.thinkingMode, config.maxOutputTokens, config.temperature, prompt, input, audioKey].join("|");
+  return [config.accountId, config.runtimeConfigVersion, operation, config.requestMode, config.apiFormat, config.baseUrl, config.aiDockerUrl, config.model, config.voiceModel, config.sourceLanguage, config.targetLanguage, config.thinkingMode, config.maxOutputTokens, config.temperature, prompt, input, audioKey].join("|");
 }
 
 async function getAiLocalCache(key, ttlDays) {
@@ -1182,13 +1280,13 @@ function resetLocalAiCacheOnce() {
 }
 
 async function remoteCache(config, route, payload) {
-  if (!config.cacheEnabled || !config.remoteCacheEnabled) return null;
-  if (!config.remoteCacheUrl || !config.remoteCacheToken) return null;
+  if (!config.remoteCacheEnabled) return null;
+  if (!config.aiDockerUrl || !config.aiDockerToken) return null;
   if (Date.now() < aiCacheBackoffUntil) return null;
   try {
-    return await aiJson(`${trimUrl(config.remoteCacheUrl)}${route}`, {
+    return await aiJson(`${trimUrl(config.aiDockerUrl)}${route}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.remoteCacheToken}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.aiDockerToken}` },
       body: JSON.stringify({ namespace: config.remoteCacheNamespace, ...payload }),
     }, "共享缓存");
   } catch (error) {
@@ -1227,7 +1325,9 @@ async function requestAiAudioDirect(config, prompt, audio) {
 
 async function runAiOperation(rawConfig, operation, prompt, input, audio, task = "", taskContext = {}) {
   await resetLocalAiCacheOnce();
-  const config = normalizeAiConfig(typeof syncAiConfig === "function" ? await syncAiConfig(rawConfig) : rawConfig);
+  const effectiveConfig = rawConfig?.requestMode === "docker" || typeof syncAiConfig !== "function"
+    ? rawConfig : await syncAiConfig(rawConfig);
+  const config = normalizeAiConfig(effectiveConfig);
   const field={reply:"replyPrompt",translation:"translationPrompt",understanding:"understandingPrompt",composer:"composerPrompt",voice:"voicePrompt"}[task];
   const contextPrompt=prompt;
   const taskPrompt=field ? config[field] : "";
@@ -1274,7 +1374,9 @@ async function runAiOperation(rawConfig, operation, prompt, input, audio, task =
 }
 
 async function listAiModels(rawConfig) {
-  const config = normalizeAiConfig(typeof syncAiConfig === "function" ? await syncAiConfig(rawConfig) : rawConfig);
+  const effectiveConfig = rawConfig?.requestMode === "docker" || typeof syncAiConfig !== "function"
+    ? rawConfig : await syncAiConfig(rawConfig);
+  const config = normalizeAiConfig(effectiveConfig);
   const modelList = (value) => extractAiModelIds(value);
   if (config.requestMode === "docker") {
     const read = async (kind) => {
@@ -1339,7 +1441,9 @@ function aiModelsUrl(config) {
 
 async function handleAiControlMessage(message) {
   const raw = message.config || {};
-  const config = normalizeAiConfig(typeof syncAiConfig === "function" ? await syncAiConfig(raw) : raw);
+  const effectiveConfig = raw.requestMode === "docker" || typeof syncAiConfig !== "function"
+    ? raw : await syncAiConfig(raw);
+  const config = normalizeAiConfig(effectiveConfig);
   if (message.type === "shardx-ai-models") return listAiModels(config);
   if (message.type === "shardx-ai-cache-clear") {
     await writeStorage(AI_CACHE_KEY, {});

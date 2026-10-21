@@ -1,4 +1,4 @@
-name: Windows Test Build
+name: Windows Build
 
 on:
   push:
@@ -62,10 +62,17 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
+      - name: Repair incomplete cached Cargo sources
+        run: |
+          node scripts/repair-cargo-registry.mjs
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          node --test scripts/tests/repair-cargo-registry.test.mjs
+
       - name: Build Windows x64 executable
         run: npx tauri build --target x86_64-pc-windows-msvc --no-bundle
 
       - name: Stage portable executable
+        id: package
         shell: pwsh
         run: |
           $releaseDir = "src-tauri/target/x86_64-pc-windows-msvc/release"
@@ -74,13 +81,16 @@ jobs:
             throw "Could not find the built niuniu executable in $releaseDir"
           }
           New-Item -ItemType Directory -Force -Path staging | Out-Null
-          $output = "staging/niuniu-test-win-x64.exe"
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $packageName = "niuniu-$version-windows-x64"
+          "name=$packageName" >> $env:GITHUB_OUTPUT
+          $output = "staging/$packageName.exe"
           Copy-Item $binary $output
           $hash = (Get-FileHash $output -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksum = [System.IO.Path]::GetFullPath("staging/SHA256SUMS.txt")
           [System.IO.File]::WriteAllText(
             $checksum,
-            "$hash  niuniu-test-win-x64.exe`n",
+            "$hash  $packageName.exe`n",
             [System.Text.Encoding]::ASCII
           )
           Write-Host "SHA-256: $hash"
@@ -89,12 +99,12 @@ jobs:
         shell: pwsh
         run: '& $env:SCCACHE_PATH --show-stats'
 
-      - name: Upload test executable
+      - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
-          name: niuniu-test-win-x64
+          name: ${{ steps.package.outputs.name }}
           path: |
-            staging/niuniu-test-win-x64.exe
+            staging/niuniu-*-windows-x64.exe
             staging/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14

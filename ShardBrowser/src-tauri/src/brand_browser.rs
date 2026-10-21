@@ -18,7 +18,7 @@ mod pe;
 #[cfg(not(windows))]
 const BRANDING_VERSION: &str = "niuniu-browser-brand-v4";
 #[cfg(windows)]
-const BRANDING_VERSION: &str = "niuniu-browser-brand-v5-windows";
+const BRANDING_VERSION: &str = "niuniu-browser-brand-v6-windows";
 const BRAND: &[u8] = b"ShardX";
 const REPLACEMENT: &[u8] = b"niuniu";
 const PRODUCT_PNGS: &[(u16, u32)] = &[(336, 128), (14150, 64), (14151, 256), (14152, 22)];
@@ -139,6 +139,13 @@ fn verify_windows_display_resources(root: &Path) -> Result<()> {
     ensure!(
         !bytes.windows(old.len()).any(|window| window == old),
         "Windows browser still has the old profile window title"
+    );
+    let old_plain_title = utf16("ShardX\0", true);
+    ensure!(
+        !bytes
+            .windows(old_plain_title.len())
+            .any(|window| window == old_plain_title),
+        "Windows browser still has the old unqualified window title"
     );
     ensure!(
         bytes.windows(new.len()).any(|window| window == new),
@@ -336,14 +343,17 @@ fn read_u64(bytes: &[u8], at: usize, little: bool) -> Result<u64> {
 }
 
 fn replace_window_title(content: &mut [u8]) -> bool {
-    let old = utf16("ShardX (", true);
-    let new = utf16("niuniu (", true);
-    if content.windows(old.len()).any(|window| window == old) {
-        replace_all(content, &old, &new);
-        true
-    } else {
-        false
+    let mut changed = false;
+    for (old, new) in [
+        (utf16("ShardX (", true), utf16("niuniu (", true)),
+        (utf16("ShardX\0", true), utf16("niuniu\0", true)),
+    ] {
+        if content.windows(old.len()).any(|window| window == old) {
+            replace_all(content, &old, &new);
+            changed = true;
+        }
     }
+    changed
 }
 
 fn replace_welcome(section: &mut [u8]) -> bool {
@@ -906,6 +916,35 @@ mod tests {
         assert!(section.windows(10).any(|window| window == b"PDF viewer"));
         assert!(section.windows(6).any(|window| window == b"prefix"));
         assert!(section.windows(6).any(|window| window == b"suffix"));
+    }
+
+    #[test]
+    fn windows_window_titles_replace_plain_and_profile_names() {
+        let original = utf16("ShardX\0ShardX (Profile 1)\0ShardX Browser\0", true);
+        let mut updated = original;
+
+        assert!(replace_window_title(&mut updated));
+        assert_eq!(
+            updated,
+            utf16("niuniu\0niuniu (Profile 1)\0ShardX Browser\0", true)
+        );
+    }
+
+    #[test]
+    fn windows_display_verification_rejects_plain_shardx_title() {
+        let root = std::env::temp_dir().join(format!(
+            "niuniu-windows-brand-verify-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut chrome = WELCOME_HTML.to_vec();
+        chrome.extend_from_slice(&utf16("niuniu (Profile 1)\0ShardX\0", true));
+        fs::write(root.join("chrome.dll"), chrome).unwrap();
+
+        let error = verify_windows_display_resources(&root).unwrap_err();
+        assert!(error.to_string().contains("unqualified window title"));
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// Run with NIUNIU_BROWSER_FIXTURE pointing at a disposable Chromium app

@@ -12,7 +12,7 @@ export const profileSetTags = (id: string, tags: string[]) => invoke("profile_se
 export const profileBindProxy = (profileId: string, proxyId: string | null) => invoke("profile_bind_proxy", { profileId, proxyId });
 export const profileImport = (payloads: any[]) => invoke<number>("profile_import", { payloads });
 export const profileCreateFromTemplate = (templateId: string) => invoke<ProfileMeta>("profile_create_from_template", { templateId });
-export const processList = () => invoke<{ profile_id: string; pid: number; uptime_ms: number }[]>("process_list");
+export const processList = () => invoke<{ profile_id: string; pid: number; uptime_ms: number; upstream_proxy: boolean }[]>("process_list");
 export const processKill = (profileId: string) => invoke<boolean>("process_kill", { profileId });
 export const launch = (profileId: string) => invoke<number>("launch", { profileId });
 

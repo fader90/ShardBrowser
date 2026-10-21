@@ -75,7 +75,7 @@ async function syncExtension() {
     await readFile(path.join(destination, "manifest.json"), "utf8"),
   );
   console.log(
-    `已同步插件 ${manifest.name ?? "ShardX Web Assistant"} v${manifest.version ?? "unknown"}：${source} -> ${destination}（${sourceEntries.length} 个运行时文件）`,
+    `已同步插件 ${manifest.name ?? "niuniu Web Assistant"} v${manifest.version ?? "unknown"}：${source} -> ${destination}（${sourceEntries.length} 个运行时文件）`,
   );
 }
 

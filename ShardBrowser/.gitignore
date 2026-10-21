@@ -6,3 +6,4 @@ dist/
 ui-kit/dist/
 ui-kit/node_modules/
 /src-tauri/target
+/src-tauri/resources/sing-box/
