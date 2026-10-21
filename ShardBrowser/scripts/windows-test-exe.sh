@@ -78,6 +78,11 @@ fi
 
 echo "构建运行：https://github.com/$repo/actions/runs/$run_id"
 echo "等待 EXE 产物可下载……"
+wait_for_checks="${SHARDX_WAIT_FOR_CHECKS:-1}"
+if [[ "$wait_for_checks" != "0" && "$wait_for_checks" != "1" ]]; then
+  echo "SHARDX_WAIT_FOR_CHECKS 只能是 0 或 1。" >&2
+  exit 1
+fi
 
 artifact_id=""
 while [[ -z "$artifact_id" ]]; do
@@ -94,9 +99,6 @@ while [[ -z "$artifact_id" ]]; do
   fi
   sleep 10
 done
-
-echo "等待授权校验与插件回归测试全部通过……"
-gh run watch "$run_id" --repo "$repo" --exit-status --interval 15
 
 mkdir -p "$output_dir"
 zip_path="$output_dir/$artifact_name.zip"
@@ -161,6 +163,14 @@ unzip -j "$zip_path" "$exe_name" SHA256SUMS.txt BUILD-PROVENANCE.json -d "$stage
   # downloadable after the workflow starts emitting portable LF manifests.
   tr -d '\r' < SHA256SUMS.txt | shasum -a 256 -c -
 )
+
+if [[ "$wait_for_checks" == "1" ]]; then
+  echo "EXE 校验通过；等待 Actions 回归测试和编译缓存保存完成……"
+  gh run watch "$run_id" --repo "$repo" --exit-status --interval 15
+else
+  echo "EXE 校验通过；Actions 后置回归测试仍在后台运行："
+  echo "https://github.com/$repo/actions/runs/$run_id"
+fi
 
 # Publish only after verification, retaining the checksums for the other packages.
 mv -f "$stage_dir/$exe_name" "$output_dir/$exe_name"

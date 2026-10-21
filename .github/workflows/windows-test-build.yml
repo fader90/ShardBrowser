@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: windows-test-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -46,9 +46,8 @@ jobs:
       - name: Set up compiler cache
         uses: mozilla-actions/sccache-action@v0.0.11
 
-      # Include the commit in the key so each successful source change saves an
-      # updated target tree. A new commit restores the most recent compatible
-      # tree instead of being permanently pinned to the first cache entry.
+      # Cache the release target once per dependency lockfile. The cache is
+      # branch-scoped, so repeat packaging builds should use the same branch.
       - name: Cache Cargo registry and rolling Windows build
         id: cargo-cache
         uses: actions/cache/restore@v4
@@ -57,7 +56,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ShardBrowser/src-tauri/target
-          key: win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}-${{ github.sha }}
+          key: win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}
           restore-keys: |
             win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}-
             win-x64-cargo-v2-
@@ -96,14 +95,6 @@ jobs:
         shell: pwsh
         run: '& $env:SCCACHE_PATH --show-stats'
 
-      - name: Verify license service HTTP behavior
-        run: node --test services/license-server/tests/license.test.mjs
-
-      - name: Verify full desktop lifecycle, data and proxy regression
-        env:
-          NIUNIU_TEST_MANIFEST: '1'
-        run: cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release --lib
-
       - name: Record exact build source and embedded resources
         run: node scripts/build-provenance.mjs staging/${{ steps.package.outputs.name }}.exe staging/BUILD-PROVENANCE.json
 
@@ -118,6 +109,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Verify license service HTTP behavior
+        run: node --test services/license-server/tests/license.test.mjs
+
+      - name: Verify full desktop lifecycle, data and proxy regression
+        env:
+          NIUNIU_TEST_MANIFEST: '1'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release --lib
+
       - name: Save compiled dependencies for follow-up verification
         if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -126,7 +125,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ShardBrowser/src-tauri/target
-          key: win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}-${{ github.sha }}
+          key: win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}
 
       - name: Diagnose Windows test runner startup failure
         if: failure()

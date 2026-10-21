@@ -58,8 +58,12 @@ git push origin "$(git branch --show-current)"
 ## 2. Windows x64 便携 EXE
 
 这是最快的重复打包方式。它使用 GitHub Actions 的
-`.github/workflows/windows-test-build.yml`，在 Windows x64 runner 上编译
+`../.github/workflows/windows-test-build.yml`，在 Windows x64 runner 上编译
 便携式 EXE，然后自动下载到本机。
+
+Windows Actions 编译缓存按分支隔离。频繁迭代时请固定在一个长期测试分支上，
+每轮修改提交并推送到同一分支；新建不同分支会重新冷启动缓存。`Cargo.lock` 不变时，
+现在只保存一次约 1.2 GB 编译缓存，后续同分支构建直接复用；依赖锁文件变化时才建立新缓存。
 
 ### 环境要求
 
@@ -86,14 +90,14 @@ npm run package:win
 
 1. 检查远程分支是否包含当前提交。
 2. 查找当前提交已有的成功构建；没有时触发 Windows Actions。
-3. 等待 `niuniu-<package.json版本>-windows-x64` artifact，当前为 `niuniu-2.1.2-windows-x64`。
+3. 等待 `niuniu-<package.json版本>-windows-x64` artifact。
 4. 下载 EXE、`SHA256SUMS.txt` 与 `BUILD-PROVENANCE.json`。
-5. 校验 SHA-256 并输出本机文件路径。
+5. 校验 SHA-256；默认继续等待 Windows 回归测试通过后再发布到本机目录。
 
 默认输出目录是分类归档中的 `artifacts/archive/current/packages/desktop/windows/`：
 
 ```text
-/Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/niuniu-2.1.2-windows-x64.exe
+/Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/niuniu-<版本>-windows-x64.exe
 /Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/SHA256SUMS.txt
 ```
 
@@ -109,7 +113,14 @@ SHARDX_WINDOWS_OUTPUT_DIR=/tmp/shardx-win npm run package:win
 SHARDX_FORCE_BUILD=1 npm run package:win
 ```
 
-不要在构建完成前重复触发多个任务。工作流使用同一并发组，新的运行可能会取消旧运行。
+快速迭代时，可在 SHA-256 校验通过后立即发布 EXE，不等 Actions 后置回归测试和缓存保存：
+
+```bash
+SHARDX_WAIT_FOR_CHECKS=0 npm run package:win
+```
+
+CI 检查仍会继续运行，可从命令输出的 Actions 地址查看结果。默认值为
+`SHARDX_WAIT_FOR_CHECKS=1`，会等所有检查通过。相同分支的并发构建会排队，避免互相取消。
 
 ### Windows EXE 本地验收
 
