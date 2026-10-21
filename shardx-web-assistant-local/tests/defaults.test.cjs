@@ -31,6 +31,9 @@ test('默认开启远程存储选项并预填 Docker 连接；保留用户显式
   assert.deepEqual(plain(await w.context.syncHandle({type:'shardx-sync-run',accountId:'10001@c.us'})),{enabled:false});
   assert.equal(calls,0);
   assert.deepEqual(plain(await w.context.syncAiConfig({requestMode:'direct',model:'test'})),{requestMode:'direct',model:'test'});
+  const localAi={requestMode:'docker',aiDockerUrl:'http://127.0.0.1:8999',aiDockerToken:'SAMPLE-ai-token',model:'SAMPLE-local'};
+  assert.deepEqual(plain(await w.context.syncAiConfig(localAi)),localAi);
+  assert.equal(calls,0,'独立 AI Docker 模式不访问客户同步服务器');
   w.values['shardx.sync.connection.v1']={enabled:false,url:'https://example.test',token:'test-only-token-1234567890'};
   assert.equal((await w.context.syncConnection()).enabled,false);
   assert.deepEqual(plain(await w.context.syncHandle({type:'shardx-sync-run'})),{enabled:false});
@@ -40,11 +43,61 @@ test('本地与共享缓存默认开启，all通过后台归一化，0和显式�
   const {context}=worker('background.js');
   let config=context.normalizeAiConfig({});
   assert.equal(config.contextMessageCount,'all');assert.equal(config.cacheEnabled,true);assert.equal(config.remoteCacheEnabled,true);assert.equal(config.requestMode,'docker');
-  assert.equal(config.remoteCacheUrl,'https://browser.88honpay.com');assert.equal(config.remoteCacheToken,'944dac6d-e9b5-40c0-bb21-2b3bb9975b28');
+    assert.equal(config.aiDockerUrl,'http://10.0.0.22:8999');assert.equal(config.aiDockerToken,'944dac6d-e9b5-40c0-bb21-2b3bb9975b28');
   config=context.normalizeAiConfig({contextMessageCount:'all',cacheEnabled:false,remoteCacheEnabled:false});
   assert.equal(config.contextMessageCount,'all');assert.equal(config.cacheEnabled,false);assert.equal(config.remoteCacheEnabled,false);
   assert.equal(context.normalizeAiConfig({contextMessageCount:0}).contextMessageCount,0);
   assert.equal(context.normalizeAiConfig({contextMessageCount:30}).contextMessageCount,30);
+});
+
+test('AI Docker 请求直达独立地址，不先请求资料同步配置',async()=>{
+  const calls=[];
+  const w=worker('background.js',{},async(url,options)=>{
+    calls.push({url,auth:options.headers.Authorization,body:JSON.parse(options.body)});
+    return {ok:true,status:200,json:async()=>({ok:true,text:'本地 Docker AI 结果'})};
+  });
+  let syncCalls=0;
+  w.context.syncAiConfig=async()=>{syncCalls++;throw Error('AI Docker 模式不应请求资料同步配置');};
+  const result=await w.context.runAiOperation({
+    requestMode:'docker',aiDockerUrl:'http://10.0.0.18:8999',aiDockerToken:'SAMPLE-ai-token',
+    accountId:'10001@c.us',cacheEnabled:false,remoteCacheEnabled:false,model:'SAMPLE-model',
+  },'generate','SAMPLE prompt','SAMPLE input');
+  assert.equal(result,'本地 Docker AI 结果');
+  assert.equal(syncCalls,0);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,'http://10.0.0.18:8999/v1/ai/generate');
+  assert.equal(calls[0].auth,'Bearer SAMPLE-ai-token');
+  assert.equal(calls[0].body.accountId,'10001@c.us');
+});
+
+test('AI 共享缓存与生成请求使用同一套 AI Docker 连接',async()=>{
+  const calls=[];
+  const w=worker('background.js',{},async(url,options)=>{
+    const body=JSON.parse(options.body);calls.push({url,auth:options.headers.Authorization,body});
+    if(url.endsWith('/v1/cache/get'))return {ok:true,status:200,json:async()=>({ok:true,entries:{}})};
+    if(url.endsWith('/v1/ai/generate'))return {ok:true,status:200,json:async()=>({ok:true,text:'本地结果'})};
+    return {ok:true,status:200,json:async()=>({ok:true,stored:1})};
+  });
+  await w.context.runAiOperation({requestMode:'docker',aiDockerUrl:'http://10.0.0.19:8999',aiDockerToken:'SAMPLE-ai-token',accountId:'10001@c.us',cacheEnabled:true,remoteCacheEnabled:true},'generate','SAMPLE prompt','SAMPLE input');
+  assert.deepEqual(calls.map(call=>new URL(call.url).pathname),['/v1/cache/get','/v1/ai/generate','/v1/cache/set']);
+  assert.ok(calls.every(call=>new URL(call.url).origin==='http://10.0.0.19:8999'));
+  assert.ok(calls.every(call=>call.auth==='Bearer SAMPLE-ai-token'));
+});
+
+test('本地缓存关闭时仍可单独使用AI Docker共享缓存',async()=>{
+ const calls=[];const w=worker('background.js',{},async(url,options)=>{calls.push(url);if(url.endsWith('/v1/cache/get'))return {ok:true,json:async()=>({ok:true,entries:{}})};if(url.endsWith('/v1/ai/generate'))return {ok:true,json:async()=>({ok:true,text:'SAMPLE result'})};return {ok:true,json:async()=>({ok:true})};});
+ await w.context.runAiOperation({requestMode:'docker',aiDockerUrl:'http://10.0.0.20:8999',aiDockerToken:'SAMPLE-token',cacheEnabled:false,remoteCacheEnabled:true},'generate','prompt','input');
+ assert.deepEqual(calls.map(url=>new URL(url).pathname),['/v1/cache/get','/v1/ai/generate','/v1/cache/set']);
+ assert.deepEqual(w.values['shardx.webAssistant.aiCache.v1'] || {},{});
+});
+
+test('AI Docker 地址更换后清掉旧令牌，同地址空令牌保留已有令牌',async()=>{
+  const w=worker('background.js');
+  await w.context.setAiConfig({requestMode:'docker',aiDockerUrl:'https://old.example',aiDockerToken:'SAMPLE-old-token'});
+  await w.context.setAiConfig({requestMode:'docker',aiDockerUrl:'https://old.example',aiDockerToken:''});
+  assert.equal((await w.context.readStorage('aiConfig')).aiDockerToken,'SAMPLE-old-token');
+  await w.context.setAiConfig({requestMode:'docker',aiDockerUrl:'https://new.example',aiDockerToken:''});
+  assert.equal((await w.context.readStorage('aiConfig')).aiDockerToken,'');
 });
 
 test('客户同步令牌留空保留同源已存值，不发送到其他服务且状态不返回令牌',async()=>{
@@ -64,14 +117,21 @@ test('客户同步令牌留空保留同源已存值，不发送到其他服务�
   assert.equal((await w.context.syncConnection()).token,'');
 });
 
+test('个人不能关闭已启用的资料/聊天采集连接',async()=>{
+ const connection={enabled:true,url:'https://example.test',token:'SAMPLE-collection-token-1234567890'};
+ const w=worker('sync-background.js',{'shardx.sync.connection.v1':connection});
+ await assert.rejects(w.context.syncHandle({type:'shardx-sync-connect',enabled:false}),/不能关闭/);
+ assert.equal(w.values['shardx.sync.connection.v1'].enabled,true);
+});
+
 test('后台迁移旧空字段与默认本地占位；保留自定义连接和迁移后主动直连',()=>{
   const {context}=worker('background.js');
   for(const address of ['', '   ', 'http://127.0.0.1:8787']) {
     const config=context.migrateAiDockerDefaults({requestMode:'direct',remoteCacheUrl:address,remoteCacheToken:'  '});
     assert.equal(config.requestMode,'docker');
-    assert.equal(config.remoteCacheUrl,'https://browser.88honpay.com');
-    assert.equal(config.remoteCacheToken,context.normalizeAiConfig({}).remoteCacheToken);
-    assert.equal(config.dockerDefaultsVersion,1);
+    assert.equal(config.aiDockerUrl,'http://10.0.0.22:8999');
+    assert.equal(config.aiDockerToken,context.normalizeAiConfig({}).aiDockerToken);
+    assert.equal(config.dockerDefaultsVersion,2);
     assert.deepEqual(plain(context.migrateAiDockerDefaults(config)),plain(config));
   }
   const custom={requestMode:'direct',remoteCacheUrl:'https://custom.example',remoteCacheToken:'SAMPLE-token'};
@@ -79,11 +139,11 @@ test('后台迁移旧空字段与默认本地占位；保留自定义连接和�
   for(const field of Object.keys(custom))assert.equal(migrated[field],custom[field]);
   assert.equal(context.migrateAiDockerDefaults({...migrated,requestMode:'direct'}).requestMode,'direct');
   assert.equal(context.migrateAiDockerDefaults({requestMode:'direct',apiKey:'SAMPLE-existing-key'}).requestMode,'direct');
-  assert.equal(context.migrateAiDockerDefaults({remoteCacheUrl:'https://custom.example'}).remoteCacheToken,'','默认令牌不能发送到自定义域名');
+  assert.equal(context.migrateAiDockerDefaults({remoteCacheUrl:'https://custom.example'}).aiDockerToken,'','默认令牌不能发送到自定义域名');
 });
 
 test('本地迁移标记与访问令牌不进入 Docker 业务配置',()=>{
-  const c=contentFunctions(['publicAiSettings'],{aiConfig:{model:'SAMPLE',remoteCacheUrl:'https://browser.88honpay.com',remoteCacheToken:'SAMPLE-token',dockerDefaultsVersion:1}});
+  const c=contentFunctions(['publicAiSettings'],{aiConfig:{model:'SAMPLE',aiDockerUrl:'https://browser.88honpay.com',aiDockerToken:'SAMPLE-token',dockerDefaultsVersion:2}});
   assert.deepEqual(plain(c.publicAiSettings()),{model:'SAMPLE'});
 });
 
@@ -92,9 +152,9 @@ test('后台读取 AI 配置自动迁移落盘，重启读取不重复覆盖',as
   const load=instance=>new Promise(resolve=>instance.context.chrome.runtime.onMessage.listener({type:'shardx-get-ai-config'},{url:'https://web.whatsapp.com/'},resolve));
   let response=await load(w);
   assert.equal(response.ok,true);assert.equal(response.config.requestMode,'docker');
-  assert.equal(response.config.remoteCacheUrl,'https://browser.88honpay.com');
-  assert.ok(response.config.remoteCacheToken);assert.equal(response.config.model,'SAMPLE-custom-model');
-  assert.equal(w.values.aiConfig.dockerDefaultsVersion,1);
+  assert.equal(response.config.aiDockerUrl,'http://10.0.0.22:8999');
+  assert.ok(response.config.aiDockerToken);assert.equal(response.config.model,'SAMPLE-custom-model');
+  assert.equal(w.values.aiConfig.dockerDefaultsVersion,2);
   w.values.aiConfig.requestMode='direct';
   const restart=worker('background.js',w.values);
   response=await load(restart);
@@ -133,16 +193,10 @@ test('共享AI缓存按账号清理一次，去除并发重复；重启和不同
   const bad=await restarted.context.syncResetSharedAiCacheOnce(connection,'bad-account','state:bad');assert.equal(bad.pending,true);assert.equal(requests.length,2);
 });
 
-test('共享清理失败不标成功；清理完成前跳过共享缓存读取，下次重试成功才开启',async()=>{
-  let fail=true,clears=0;
-  const values={'shardx.sync.connection.v1':{enabled:true,url:'https://example.test',token:'test-only-token-1234567890'}};
-  const w=worker('sync-background.js',values,async(url)=>{
-    if(url.endsWith('/v1/config'))return {ok:true,json:async()=>({ok:true,version:'test',config:{ai:{contextMessageCount:'all',remoteCacheEnabled:true}}})};
-    assert.ok(url.endsWith('/v1/cache/clear'));clears++;if(fail)throw Error('模拟离线');return {ok:true,json:async()=>({ok:true,deleted:2})};
-  });
-  const first=await w.context.syncAiConfig({accountId:'10001@c.us'});assert.equal(first.remoteCacheEnabled,false);assert.equal(Object.keys(values).filter(k=>k.endsWith(':ai-cache-reset.v1')).length,0);
-  fail=false;const second=await w.context.syncAiConfig({accountId:'10001@c.us'});assert.equal(second.remoteCacheEnabled,true);assert.equal(second.contextMessageCount,'all');assert.equal(clears,2);
-  await w.context.syncAiConfig({accountId:'10001@c.us'});assert.equal(clears,2);
+test('扩展直连AI不依赖客户同步网络且保留个人缓存偏好',async()=>{
+  let calls=0;const w=worker('sync-background.js',{'shardx.sync.connection.v1':{enabled:true,url:'https://example.test',token:'test-only-token-1234567890'}},async()=>{calls++;throw Error('不应请求同步服务');});
+  const input={requestMode:'direct',accountId:'10001@c.us',contextMessageCount:20,remoteCacheEnabled:false};
+  assert.deepEqual(plain(await w.context.syncAiConfig(input)),input);assert.equal(calls,0);
 });
 
 function contentFunctions(names,vars={}) {
@@ -150,6 +204,38 @@ function contentFunctions(names,vars={}) {
   for(const name of names){const start=source.indexOf(`  function ${name}(`);assert.ok(start>=0,name);vm.runInContext(source.slice(start,source.indexOf('\n  }',start)+4),context);}
   return context;
 }
+test('Docker settings follow hot config except composer controls and floating clock; old AI snapshots are ignored',()=>{
+  const old={rolePrompt:'stale role',contextMessageCount:0,cacheEnabled:false,targetLanguage:'en'};
+  const vars={personalSettings:()=>({translation:{autoIncoming:true,incomingTarget:'en',cacheEnabled:true,floatingShowTime:true,floatingTimeZone:'America/Cancun',floatingFontSize:24}}),
+    localTranslationServiceConfig:{requestMode:'docker',dockerUrl:'http://127.0.0.1:8999',hasDockerToken:true,provider:'google'},remoteTranslationServiceConfig:{},
+    remoteSync:{enabled:false,ready:false,url:''},translationUsesSyncConnection:()=>false,translationSharesSyncService:()=>false,
+    localTranslationConfig:{autoIncoming:true,incomingTarget:'es',cacheEnabled:true,floatingShowTime:true,floatingTimeZone:'America/Mexico_City',floatingFontSize:20},normalizeTranslationConfig:value=>value,
+    remoteTranslationConfig:null,dockerTranslationConfig:{autoIncoming:false,incomingTarget:'fr',cacheEnabled:false,floatingShowTime:false,floatingTimeZone:'America/Mexico_City',floatingFontSize:18},
+    dockerTranslationServiceConfig:{provider:'zhipu',fallbackOrder:['groq','gemini'],zhipuModel:'GLM-server'},translationConfig:{},translationServiceConfig:{},
+  };
+  const c=contentFunctions(['dockerTranslationPersonalFields','translationPersonalOverrides','aiPersonalOverrides','activateTranslationSource'],vars);
+  c.activateTranslationSource();
+  assert.equal(c.translationConfig.incomingTarget,'fr');assert.equal(c.translationConfig.autoIncoming,false);assert.equal(c.translationConfig.cacheEnabled,false);
+  assert.equal(c.translationConfig.floatingShowTime,true);assert.equal(c.translationConfig.floatingTimeZone,'America/Cancun');assert.equal(c.translationConfig.floatingFontSize,24);
+  assert.equal(c.translationServiceConfig.provider,'zhipu');assert.deepEqual(plain(c.translationServiceConfig.fallbackOrder),['groq','gemini']);
+  assert.deepEqual(plain(c.aiPersonalOverrides({requestMode:'docker'},old)),{});
+  assert.deepEqual(plain(c.aiPersonalOverrides({requestMode:'direct'},old)),old);
+});
+
+test('Docker普通翻译服务商和兜底顺序展示服务器热配置，且不可在插件改写',()=>{
+  const copy={outgoing:'',incoming:'',outgoingSource:'',outgoingTarget:'',incomingSource:'',incomingTarget:'',autoIncoming:'',translateOnSend:'',currentConversation:'',globalSetting:'',conversationSetting:'',inheritSetting:'',cacheEnabled:'',cacheTtlDays:'',incomingAutoHint:'',cacheHint:'',translateVisible:'',translateHint:'',privacyHint:''};
+  const c=contentFunctions(['translationForm'],{
+    translationConfig:{outgoingSource:'zh-CN',outgoingTarget:'es',incomingSource:'auto',incomingTarget:'zh-CN',conversations:{},floatingShowTime:true,floatingTimeZone:'America/Mexico_City',floatingFontSize:20,cacheEnabled:true,cacheTtlDays:15},
+    translationServiceConfig:{requestMode:'docker',dockerUrl:'http://10.0.0.10:8999',hasDockerToken:true,provider:'zhipu',fallbackOrder:['groq','google','gemini'],zhipuModel:'GLM-server'},
+    translationProviderLabels:{google:'Google',gemini:'Gemini',groq:'Groq',zhipu:'智谱'},translationFloatingTimeZones:[['America/Mexico_City','墨西哥城']],
+    DEFAULT_DOCKER_AI_URL:'http://10.0.0.10:8999',
+    copy,settingsSectionStart:()=>'<section>',inputTranslationForm:()=>'',translationEnabled:()=>true,translationScope:()=> 'global',languageLabel:value=>value,
+    languageOptions:()=>'<option></option>',escapeHtml:value=>String(value),normalizeTranslationFallbackOrder:value=>value,translationFallbackOptions:value=>`<option value="${value}" selected>${value}</option>`,
+  });
+  const html=c.translationForm();assert.match(html,/value="zhipu" selected/);assert.match(html,/GLM-server/);assert.match(html,/自动兜底顺序/);
+  assert.match(html,/第 1 兜底[\s\S]*?disabled[\s\S]*?<option value="groq" selected>/);
+  assert.doesNotMatch(html,/data-translation-service-provider/);
+});
 test('全部上下文包含100条之前的历史，不加入当前/未来消息或其他会话',()=>{
   const nodes=Array.from({length:155},(_,i)=>({text:'消息_'+i,outgoing:i%2===0}));
   const vars={aiConfig:{contextMessageCount:'all'},current:nodes,findMessageNodes(){return this.current;},isOutgoingMessage:n=>n.outgoing,messageText:n=>n.text};
@@ -229,17 +315,18 @@ test('旧空 AI 配置加载后页面显示默认 Docker 地址与已填令牌�
     assert.equal(clock.hidden,true);
     shadow.querySelector('[data-tab="ai"]').click();
     assert.equal(shadow.querySelector('[data-ai-field="requestMode"]').value,'docker');
-    assert.equal(shadow.querySelector('[data-ai-field="remoteCacheUrl"]').value,'https://browser.88honpay.com');
-    assert.equal(shadow.querySelector('[data-ai-field="remoteCacheToken"]').value,worker('background.js').context.normalizeAiConfig({}).remoteCacheToken);
+    assert.equal(shadow.querySelector('[data-ai-field="aiDockerUrl"]').value,'http://10.0.0.22:8999');
+    assert.equal(shadow.querySelector('[data-ai-field="aiDockerToken"]').value,'');
+    assert.match(shadow.querySelector('[data-ai-field="aiDockerToken"]').placeholder,/已配置/);
     assert.equal(shadow.querySelector('[data-ai-field="contextMessageCount"]').value,'all');
     assert.equal(shadow.querySelector('[data-ai-field="cacheEnabled"]').checked,true);
     assert.equal(shadow.querySelector('[data-ai-field="remoteCacheEnabled"]').checked,true);
     assert.match(shadow.querySelector('[data-ai-field="replyPrompt"]').value,/【方案 A（直接权威型）】/);
     shadow.querySelector('.save-ai').click();
     await new Promise(r=>setTimeout(r,0));
-    assert.equal(values.aiConfig.dockerDefaultsVersion,1);
+    assert.equal(values.aiConfig.dockerDefaultsVersion,2);
     shadow.querySelector('[data-tab="customer"]').click();shadow.querySelector('[data-tab="ai"]').click();
-    assert.equal(shadow.querySelector('[data-ai-field="remoteCacheUrl"]').value,values.aiConfig.remoteCacheUrl);
-    assert.equal(shadow.querySelector('[data-ai-field="remoteCacheToken"]').value,values.aiConfig.remoteCacheToken);
+    assert.equal(shadow.querySelector('[data-ai-field="aiDockerUrl"]').value,values.aiConfig.aiDockerUrl);
+    assert.equal(shadow.querySelector('[data-ai-field="aiDockerToken"]').value,'');
   }finally{w.ShardXChatExporter?.floatingController?.destroy();await new Promise(r=>setTimeout(r,0));w.close();}
 });

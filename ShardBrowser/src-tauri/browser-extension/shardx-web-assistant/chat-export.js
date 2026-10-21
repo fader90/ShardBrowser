@@ -327,7 +327,7 @@ function toText(data) {
           <p class="hint">备份选择决定后续上传到 Docker 的内容；导出选择决定下载文件的内容。登录账号、客户会话 ID、消息 ID、收发方向和撤回标识用于归属与去重，始终保存。更改选择不批量删除历史备份，未备份的字段无法在导出时补回。</p>
           <label class="label">自动备份间隔（秒，最小 5）<input type="number" min="5" max="3600" data-backup-field="intervalSeconds"></label>
           <label class="label">每批消息数（1–100）<input type="number" min="1" max="100" data-backup-field="batchSize"></label>
-          <p class="hint" data-backup-managed>自动备份已强制开启；Docker 暂时不可用时仅暂停备份，不影响其他功能。</p>
+          <p class="hint" data-backup-managed>备份与采集由 Docker 统一管理，个人设置不改变采集范围。</p>
           <button type="button" class="button secondary" data-backup-action="save">备份当前会话</button>
         </div>
       </details>
@@ -401,6 +401,9 @@ function toText(data) {
     let renderGeneration = 0;
     let sessionConfig={floatingEnabled:true,floatingIncludeSessionInfo:false,...defaultOptions()};
     let backupConfig={...BACKUP_DEFAULTS}, managed={}, settingsVersion=0;
+    let personalSession={};
+    const personalSessionReady=chrome.storage.local.get({"niuniu.personal.session.v1":null,[SETTINGS_KEY]:null}).then(values=>{personalSession=values["niuniu.personal.session.v1"] || values[SETTINGS_KEY]?.session || {};sessionConfig={...sessionConfig,...personalSession,fields:{...sessionConfig.fields,...personalSession.fields}};paintSettings();}).catch(()=>{});
+
     let backupMessage="尚未进行聊天备份。", backupBusy=false, lastAuto=0;
     let remoteSnapshot=false, backupCursor=0, loadedChat="", chatCursor="";
     let remoteOwner="";
@@ -410,27 +413,27 @@ function toText(data) {
       if (!root) return;
       for (const input of root.querySelectorAll("[data-backup-field]")) {
         const key=input.dataset.backupField;
-        if (key === "autoBackup") backupConfig.autoBackup = true;
+
         if (input.type==="checkbox") input.checked=backupConfig[key]===true;else input.value=backupConfig[key];
-        input.disabled=key === "autoBackup" || (managed.backup || []).includes(key);
+        input.disabled=true;
         input.title=input.disabled?"此项由 Docker 热配置管理":"";
       }
       for (const [selector,key] of [["[data-export-floating]","floatingEnabled"],["[data-export-floating-info]","floatingIncludeSessionInfo"]]) {
-        const input=root.querySelector(selector);input.checked=!!sessionConfig[key];input.disabled=(managed.session || []).includes(key);
+        const input=root.querySelector(selector);input.checked=!!sessionConfig[key];input.disabled=false;
       }
       root.querySelector("[data-export-direction]").value=sessionConfig.direction;
       root.querySelector("[data-export-revoked]").checked=sessionConfig.includeRevoked;
-      root.querySelectorAll("[data-export-field]").forEach(input=>{input.checked=sessionConfig.fields[input.dataset.exportField]===true;input.disabled=(managed.session || []).includes("fields");});
-      root.querySelector("[data-export-direction]").disabled=(managed.session || []).includes("direction");
-      root.querySelector("[data-export-revoked]").disabled=(managed.session || []).includes("includeRevoked");
+      root.querySelectorAll("[data-export-field]").forEach(input=>{input.checked=sessionConfig.fields[input.dataset.exportField]===true;input.disabled=false;});
+      root.querySelector("[data-export-direction]").disabled=false;
+      root.querySelector("[data-export-revoked]").disabled=false;
       root.querySelector("[data-backup-status]").textContent=backupMessage;
       root.querySelector("[data-backup-owner]").textContent=`所属登录账号：${identityLabel(adapter.remoteAccount?.() || "")}；当前列表按此账号隔离。`;
-      root.querySelector("[data-backup-managed]").textContent=Object.values(managed).some(keys=>keys.length)?"自动备份已强制开启；其他受管设置由 Docker 热配置管理。":"自动备份已强制开启；Docker 暂时不可用时仅暂停备份，不影响其他功能。";
+      root.querySelector("[data-backup-managed]").textContent="备份、采集和上传字段统一由 Docker 管理；个人界面设置不会改变采集范围。";
     }
     function applySettings(value = {}, remoteManaged = {}) {
       settingsVersion++;
-      sessionConfig={floatingEnabled:true,floatingIncludeSessionInfo:false,...defaultOptions(),...value.session,fields:{...defaultOptions().fields,...value.session?.fields}};
-      backupConfig={...BACKUP_DEFAULTS,...value.backup,autoBackup:true};managed=remoteManaged;
+      sessionConfig={floatingEnabled:true,floatingIncludeSessionInfo:false,...defaultOptions(),...value.session,...personalSession,fields:{...defaultOptions().fields,...value.session?.fields,...personalSession.fields}};
+      backupConfig={...BACKUP_DEFAULTS,...value.backup};managed=remoteManaged;
       // Also update the legacy floating widget keys; storage events update its existing UI.
       chrome.storage.local.set({[SETTINGS_KEY]:settings(),floatingEnabled:sessionConfig.floatingEnabled,floatingIncludeSessionInfo:sessionConfig.floatingIncludeSessionInfo}).catch(()=>backupStatus({error:"热配置本地缓存写入失败"}));
       paintSettings();if(snapshot)updatePreview();
@@ -646,9 +649,10 @@ function toText(data) {
         const values = await chrome.storage.local.get({ floatingEnabled: true, floatingIncludeSessionInfo: false,[SETTINGS_KEY]:null });
         if (generation !== renderGeneration || !root) return;
         if (version===settingsVersion && !adapter.remoteReady?.()) {
-          const saved=values[SETTINGS_KEY];sessionConfig={...sessionConfig,...saved?.session,floatingEnabled:values.floatingEnabled!==false,floatingIncludeSessionInfo:values.floatingIncludeSessionInfo===true};backupConfig={...BACKUP_DEFAULTS,...saved?.backup,autoBackup:true};
+          const saved=values[SETTINGS_KEY];sessionConfig={...sessionConfig,...saved?.session,floatingEnabled:values.floatingEnabled!==false,floatingIncludeSessionInfo:values.floatingIncludeSessionInfo===true};backupConfig={...BACKUP_DEFAULTS};
           chrome.storage.local.set({[SETTINGS_KEY]:settings()}).catch(()=>{});
         }
+        await personalSessionReady;sessionConfig={...sessionConfig,...personalSession,fields:{...sessionConfig.fields,...personalSession.fields}};
         paintSettings();
       } catch (_) { setStatus("悬浮工具设置读取失败，请重新打开插件。", "error"); }
     }
@@ -663,18 +667,11 @@ function toText(data) {
       chatCursor="";chatQuery="";messageQuery="";messageDirection="all";
       root.querySelectorAll("[data-backup-action]").forEach(button=>button.addEventListener("click",()=>runBackupAction(button.dataset.backupAction)));
       for(const [selector,action] of [["[data-backup-query]","list"],["[data-backup-message-query]","read"]]) root.querySelector(selector).addEventListener("keydown",event=>{if(event.key==="Enter" && !event.isComposing){event.preventDefault();runBackupAction(action);}});
-      root.querySelectorAll("[data-backup-field]").forEach(input=>input.addEventListener("change",async()=>{
-        const key=input.dataset.backupField;
-        if(input.type!=="checkbox" && !input.checkValidity()) {backupStatus({error:"备份设置超出允许范围"});paintSettings();return;}
-        if (key === "autoBackup") { backupConfig.autoBackup = true; paintSettings(); return; }
-        const previous=backupConfig[key];backupConfig[key]=input.type==="checkbox"?input.checked:Number(input.value);
-        try{await chrome.storage.local.set({[SETTINGS_KEY]:settings()});adapter.settingsChanged?.("backup");backupMessage="备份设置已保存。";paintSettings();}
-        catch(error){backupConfig[key]=previous;backupStatus({error:error.message});paintSettings();}
-      }));
+      root.querySelectorAll("[data-backup-field]").forEach(input=>input.addEventListener("change",paintSettings));
       root.querySelectorAll("[data-export-action]").forEach((button) => button.addEventListener("click", () => runAction(button.dataset.exportAction)));
       root.querySelectorAll("[data-export-field], [data-export-direction], [data-export-revoked]").forEach((input) => input.addEventListener("change", async()=>{
         sessionConfig={...sessionConfig,...readOptions()};updatePreview();
-        try {await chrome.storage.local.set({[SETTINGS_KEY]:settings()});adapter.settingsChanged?.("session");}catch(error){setStatus(error.message,"error");}
+        try {personalSession={...sessionConfig,fields:{...sessionConfig.fields}};await chrome.storage.local.set({[SETTINGS_KEY]:settings(),["niuniu.personal.session.v1"]:personalSession});adapter.settingsChanged?.("session");}catch(error){setStatus(error.message,"error");}
       }));
       for (const [selector, key] of [["[data-export-floating]", "floatingEnabled"], ["[data-export-floating-info]", "floatingIncludeSessionInfo"]]) {
         root.querySelector(selector).addEventListener("change", async (event) => {
@@ -683,7 +680,7 @@ function toText(data) {
           input.disabled = true;
           try {
             await chrome.storage.local.set({ [key]: value });
-            sessionConfig[key]=value;await chrome.storage.local.set({[SETTINGS_KEY]:settings()});adapter.settingsChanged?.("session");
+            sessionConfig[key]=value;personalSession={...sessionConfig,fields:{...sessionConfig.fields}};await chrome.storage.local.set({[SETTINGS_KEY]:settings(),["niuniu.personal.session.v1"]:personalSession});adapter.settingsChanged?.("session");
             setStatus(key === "floatingEnabled" ? `网页悬浮工具已${value ? "开启" : "关闭"}。` : `悬浮工具${value ? "将包含" : "不附带"}会话信息。`);
           } catch (_) { input.checked = !value; setStatus("设置保存失败，请重试。", "error"); }
           finally { input.disabled = false; }

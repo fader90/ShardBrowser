@@ -560,8 +560,9 @@ pub async fn network_check(entry: Option<&ProxyEntry>) -> Result<NetworkCheck> {
             "Invalid proxy host or port"
         );
     }
-    // Use the same upstream route and engine as browser launch. Hold the relay
-    // until all lookups finish; dropping its shutdown sender then stops it.
+    // “Direct” means no profile proxy. Keep the authorization-level upstream
+    // route: with it enabled, direct traffic exits through the front proxy.
+    // A selected profile proxy is appended after that route by ProxyEngine.
     let relay = match crate::licensing::next_upstream_proxy()? {
         Some(route) => Some(crate::proxy_engine::ProxyEngine::start(route, entry.cloned()).await?),
         None => None,
@@ -569,12 +570,16 @@ pub async fn network_check(entry: Option<&ProxyEntry>) -> Result<NetworkCheck> {
     let http_proxy = relay
         .as_ref()
         .map(|relay| format!("http://{}", relay.address));
-    network_check_via(
+    let result = network_check_via(
         entry,
         http_proxy.as_deref(),
         &provider_chain(&preferred_geo_provider()),
     )
-    .await
+    .await;
+    match (result, relay.as_ref().and_then(|relay| relay.diagnostic_hint())) {
+        (Err(error), Some(hint)) => Err(error.context(hint)),
+        (result, _) => result,
+    }
 }
 
 async fn network_check_via(
@@ -869,6 +874,8 @@ mod network_check_tests {
     #[tokio::test]
     #[ignore = "Requires access to a public IP service"]
     async fn live_direct_ip_request() {
+        // No personal proxy: use the license-level upstream when enabled,
+        // otherwise use the host network.
         let result = network_check(None).await.unwrap();
         assert!(result.ip.parse::<std::net::IpAddr>().is_ok());
         println!("Live IP request succeeded: {} ms", result.latency_ms);

@@ -5,7 +5,7 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.7.27";
+  const ASSISTANT_VERSION = "1.7.40";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
@@ -36,13 +36,15 @@
     floatingEnabled: true,
   };
   const DEFAULT_VOICE_SELECTOR = '#main audio, #main video, #main [data-testid="audio"], #main .audio-container audio, #main [aria-label*="播放语音消息"], #main [aria-label*="Play voice message"], #main [aria-label*="语音留言进度滑块"], #main [data-testid*="audio"], #main [data-testid*="ptt"], #main [data-testid*="voice"]';
-  const DEFAULT_DOCKER_AI_URL = "https://browser.88honpay.com";
-  const DEFAULT_DOCKER_AI_TOKEN = "944dac6d-e9b5-40c0-bb21-2b3bb9975b28";
+  const DEFAULT_DOCKER_AI_URL = globalThis.NIUNIU_DEPLOYMENT?.aiUrl || "http://10.0.0.22:8999";
+  const DEFAULT_DOCKER_AI_TOKEN = globalThis.NIUNIU_DEPLOYMENT?.token ?? "944dac6d-e9b5-40c0-bb21-2b3bb9975b28";
   const DEFAULT_AI_CONFIG = {
     configVersion: 4,
     requestMode: "docker",
     apiFormat: "gemini",
     provider: "gemini",
+    aiDockerUrl: DEFAULT_DOCKER_AI_URL,
+    aiDockerToken: DEFAULT_DOCKER_AI_TOKEN,
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     voiceApiUrl: "https://generativelanguage.googleapis.com/v1beta",
     endpoint: "",
@@ -76,9 +78,7 @@
     cacheEnabled: true,
     cacheTtlDays: 15,
     remoteCacheEnabled: true,
-    remoteCacheUrl: DEFAULT_DOCKER_AI_URL,
     remoteCacheNamespace: "default",
-    remoteCacheToken: DEFAULT_DOCKER_AI_TOKEN,
     voiceEnabled: true,
     voiceSelector: DEFAULT_VOICE_SELECTOR,
     showMessageButtons: true,
@@ -273,18 +273,35 @@
   }
 
   function writeJson(key, value) {
-    if (key === STORAGE.translationConfig && remoteSyncInitialized
-        && localTranslationServiceConfig.requestMode === "docker" && remoteSync.enabled) {
-      if (remoteSync.ready) {
-        remoteTranslationConfig = value;
-        queueRemoteChanges("translation");
-      }
-      return;
-    }
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* private mode */ }
     if (key === STORAGE.translationConfig && remoteSyncInitialized) localTranslationConfig = value;
   }
 
+  const remoteSync = { requested: true, enabled: false, ready: false, busy: false, url: globalThis.NIUNIU_DEPLOYMENT?.syncUrl || "https://browser.88honpay.com", configured: false, tokenVerifiedAt: 0, metrics: null, accountId: "", activeId: "", headerName: "", chats: [], records: {}, managed: {}, configVersion: "", status: "远程存储默认已开启，等待配置 Docker 地址和访问令牌", timer: null };
+
+  function personalSettings() {return readJson("niuniu.personal.settings.v3",{});}
+  function savePersonalFields(section, values) {
+    const current=personalSettings();
+    writeJson("niuniu.personal.settings.v3",{...current,[section]:{...current[section],...values}});
+  }
+  function personalCustomerFields(key) {
+    return personalSettings().customer?.[(remoteSync.enabled?remoteSync.accountId:"local")+"|"+key] || {};
+  }
+  function personalAiFields(value) {
+    const allowed=["sourceLanguage","targetLanguage","outgoingTargetLanguage","showMessageButtons","voiceEnabled","autoTranslateIncoming","autoTranslateOutgoing","rolePrompt","prompt","replyPrompt","translationPrompt","understandingPrompt","composerPrompt","voicePrompt","contextMessageCount","samples","cacheEnabled","cacheTtlDays","remoteCacheEnabled","remoteCacheNamespace","thinkingMode","maxOutputTokens","temperature","model","voiceModel","fallbackModel","fallbackVoiceModel"];
+    return Object.fromEntries(allowed.filter(key=>Object.prototype.hasOwnProperty.call(value || {},key)).map(key=>[key,value[key]]));
+  }
+  function dockerTranslationPersonalFields(value) {
+    const allowed=["floatingShowTime","floatingTimeZone","floatingFontSize"];
+    return Object.fromEntries(allowed.filter(key=>Object.prototype.hasOwnProperty.call(value || {},key)).map(key=>[key,value[key]]));
+  }
+  function aiPersonalOverrides(config, value=personalSettings().ai) {
+    return config?.requestMode==="docker"?{}:(value || {});
+  }
+  function translationPersonalOverrides(docker) {
+    const value=personalSettings().translation || {};
+    return docker?dockerTranslationPersonalFields(value):value;
+  }
   function extensionRuntime() {
     try {
       const runtime = globalThis.chrome?.runtime;
@@ -428,12 +445,13 @@
       incomingTarget: migrate ? "zh-CN" : validLanguage(source.incomingTarget, "zh-CN", false),
       outgoingSource: validLanguage(source.outgoingSource, "zh-CN", false),
       outgoingTarget: validLanguage(source.outgoingTarget, "es", false),
-      cacheEnabled: true,
+      cacheEnabled: source.cacheEnabled !== false,
       cacheTtlDays: Math.max(1, Math.min(365, Number(source.cacheTtlDays) || 15)),
       floatingShowTime: source.floatingShowTime !== false,
       floatingTimeZone: String(source.floatingTimeZone || "America/Mexico_City").trim().slice(0, 120) || "America/Mexico_City",
       floatingFontSize: Math.max(10, Math.min(32, Math.round(Number(source.floatingFontSize) || 20))),
       floatingPosition: "chat-header",
+      ...Object.fromEntries(["inputTranslationMode","inputPrimaryLanguage","inputSecondaryLanguage","inputTertiaryLanguage","inputQuaternaryLanguage"].filter(key => Object.prototype.hasOwnProperty.call(source,key)).map(key => [key, key === "inputTranslationMode" ? (["auto","manual","off"].includes(source[key]) ? source[key] : "auto") : key === "inputTertiaryLanguage" && source[key] === "same-as-first" ? "same-as-first" : validLanguage(source[key], key === "inputSecondaryLanguage" ? "es" : "zh-CN", false)])),
       conversations,
     };
   }
@@ -654,6 +672,8 @@
   writeJson(STORAGE.translationConfig, translationConfig);
   let localTranslationConfig = translationConfig;
   let remoteTranslationConfig = null;
+  let dockerTranslationConfig = null;
+  let dockerTranslationServiceConfig = null;
   let translationServiceConfig = {
     requestMode: "local",
     dockerUrl: "",
@@ -667,15 +687,29 @@
   };
   let localTranslationServiceConfig = { ...translationServiceConfig };
   let remoteTranslationServiceConfig = { ...translationServiceConfig };
+  function translationSharesSyncService() {
+    if (localTranslationServiceConfig.requestMode !== "docker" || !remoteSync.enabled || !remoteSync.ready
+        || !localTranslationServiceConfig.dockerUrl || !remoteSync.url) return false;
+    try { return new URL(localTranslationServiceConfig.dockerUrl).origin === new URL(remoteSync.url).origin; }
+    catch { return false; }
+  }
+  function translationUsesSyncConnection() {
+    return localTranslationServiceConfig.requestMode === "docker"
+      && remoteSync.enabled === true
+      && !localTranslationServiceConfig.dockerUrl
+      && !localTranslationServiceConfig.hasDockerToken;
+  }
   function activateTranslationSource() {
     const docker = localTranslationServiceConfig.requestMode === "docker";
+    const useSyncSettings = docker && remoteSync.ready && (translationUsesSyncConnection() || translationSharesSyncService());
+    const serverServiceConfig=useSyncSettings?remoteTranslationServiceConfig:dockerTranslationServiceConfig;
     translationServiceConfig = docker
-      ? { ...remoteTranslationServiceConfig, requestMode: "docker",
+      ? { ...localTranslationServiceConfig,...(serverServiceConfig || {}), requestMode: "docker",
           dockerUrl: localTranslationServiceConfig.dockerUrl,
           hasDockerToken: localTranslationServiceConfig.hasDockerToken }
       : { ...localTranslationServiceConfig };
-    translationConfig = docker && remoteSync.ready && remoteTranslationConfig
-      ? remoteTranslationConfig : localTranslationConfig;
+    const serverConfig=docker?(useSyncSettings?remoteTranslationConfig:dockerTranslationConfig):null;
+    translationConfig = normalizeTranslationConfig({...localTranslationConfig,...(serverConfig || {}),...translationPersonalOverrides(docker)});
   }
   const translationServiceModels = { google: [], gemini: [], groq: [] };
   const translationProviderLabels = { google: "Google", gemini: "Gemini", groq: "Groq", zhipu: "智谱" };
@@ -752,7 +786,6 @@
     });
   });
   let contactStoreHydrated = false;
-  const remoteSync = { requested: true, enabled: false, ready: false, busy: false, url: DEFAULT_DOCKER_AI_URL, configured: false, tokenVerifiedAt: 0, metrics: null, accountId: "", activeId: "", headerName: "", chats: [], records: {}, managed: {}, configVersion: "", status: "远程存储默认已开启，等待配置 Docker 地址和访问令牌", timer: null };
   const legacyContactProfiles = JSON.parse(JSON.stringify(contactProfiles));
   const legacyTagCatalog = JSON.parse(JSON.stringify(tagCatalog));
   migrateCustomerTagOwnership();
@@ -981,6 +1014,12 @@
     .header { display: flex; align-items: center; justify-content: space-between; padding: 15px 16px 12px; border-bottom: 1px solid #e1ece8; background: linear-gradient(180deg, #f4fcf8 0%, #fbfefd 100%); }
     .eyebrow { color: #6c8c80; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: none; }
     .title { margin-top: 2px; color: #12382c; font-size: 17px; font-weight: 700; }
+    .connection-lights { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+    .connection-lamp { display:inline-flex; align-items:center; gap:5px; padding:4px 6px; border:1px solid #d6e5dd; border-radius:7px; font-size:10px; color:#31594b; background:#fff; }
+    .connection-lamp i { width:8px; height:8px; border-radius:50%; background:#9aa8a1; flex:none; }
+    .connection-lamp[data-state="ok"] i { background:#13845b; }
+    .connection-lamp[data-state="error"] i { background:#c33636; }
+    .connection-lamp[data-state="pending"] i { background:#ba7d08; }
     .runtime-version { margin-top: 5px; color: #49675d; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
     .runtime-notice { padding: 10px 14px; background: #fff3e3; color: #713b00; font-size: 12px; line-height: 1.5; }
     .runtime-error { margin: 0 0 8px; overflow-wrap: anywhere; }
@@ -1161,7 +1200,7 @@
   panel.setAttribute("aria-label", copy.assistant);
   panel.innerHTML = `
     <div class="header">
-      <div><div class="eyebrow">niuniu</div><div class="title">${copy.assistant}</div><div class="runtime-version" role="status" aria-live="polite"></div></div>
+      <div><div class="eyebrow">niuniu</div><div class="title">${copy.assistant}</div><div class="runtime-version" role="status" aria-live="polite"></div><div class="connection-lights" aria-label="三套服务连接状态" aria-live="polite"></div><div class="connection-report-status" role="status" hidden style="margin-top:6px;color:#8b6109;font-size:11px"></div></div>
       <button class="icon-button close" type="button" aria-label="${copy.close}">×</button>
     </div>
     <div class="runtime-notice hidden"><p class="runtime-error" role="status" aria-live="polite"></p><button class="button secondary refresh-extension" type="button">刷新 WhatsApp</button></div>
@@ -1319,7 +1358,7 @@
         lastContactAt: Math.max(0, Number(item.lastContactAt) || 0),
         messageCount,
         tagIds: Array.isArray(item.tagIds) ? [...new Set(item.tagIds.map(String))] : [],
-        displayConfig: normalizeContactDisplayConfig(item.displayConfig && typeof item.displayConfig === "object" ? item.displayConfig : fallback),
+        displayConfig: normalizeContactDisplayConfig({...((item.displayConfig && typeof item.displayConfig === "object") ? item.displayConfig : fallback),...personalCustomerFields(key)}),
         updatedAt: Math.max(0, Number(item.updatedAt) || 0),
       }];
     }));
@@ -1327,21 +1366,21 @@
 
   function contactDisplayConfigForProfile(profile) {
     const config = normalizeContactDisplayConfig(profile?.displayConfig || contactDisplayConfig);
-    if (remoteSync.enabled) for (const field of remoteSync.managed?.customer || []) {
-      if (field in config) config[field] = contactDisplayConfig[field];
-    }
+
     return config;
   }
 
   function saveCustomerDisplaySetting(binding, field, checked) {
     if (runtimeState.invalidated || !binding.key || binding.key !== customerConversation().key
       || binding.account !== (remoteSync.enabled ? remoteSync.accountId : "local")
-      || (remoteSync.enabled && (!remoteSync.ready || remoteSync.managed?.customer?.includes(field)))
+      || (remoteSync.enabled && !remoteSync.ready)
       || !Object.hasOwn(DEFAULT_CONTACT_DISPLAY_CONFIG, field)) return false;
     const profile = customerProfile();
     profile.displayConfig = { ...contactDisplayConfigForProfile(profile), [field]: Boolean(checked) };
-    profile.updatedAt = Date.now();
-    persistContactStore();
+    const overrides=personalSettings().customer || {};
+    const preferenceKey=binding.account+"|"+binding.key;
+    savePersonalFields("customer",{[preferenceKey]:{...overrides[preferenceKey],[field]:Boolean(checked)}});
+    if (!remoteSync.enabled) persistContactStore();
     scanContactList();
     customerQuickController?.refresh();
     return true;
@@ -1378,7 +1417,7 @@
   function remoteSyncForm() {
     return `<section class="settings-card" aria-label="远程永久存储">
       <div class="section-title">远程永久存储 · v${ASSISTANT_VERSION}</div>
-      <label class="check-row"><input data-sync-enabled type="checkbox" ${remoteSync.requested ? "checked" : ""} />启用 Docker 资料同步与热配置</label>
+      <label class="check-row"><input data-sync-enabled type="checkbox" ${remoteSync.requested ? "checked" : ""} ${remoteSync.enabled && remoteSync.configured ? 'disabled title="资料同步承载聊天采集，个人不能关闭；备份策略请在服务端设置"' : ""} />启用 Docker 资料同步与热配置</label>
       <label class="label">Docker 服务地址<input data-sync-url type="url" value="${escapeHtml(remoteSync.url)}" placeholder="https://your-server.example" /></label>
       <label class="label">访问令牌<input data-sync-token type="password" autocomplete="off" aria-describedby="niuniu-sync-token-state" placeholder="${remoteSync.configured ? "已配置；留空保持原令牌" : "请输入访问令牌"}" /></label>
       <p class="hint" id="niuniu-sync-token-state" data-sync-token-state>${escapeHtml(syncTokenState())}</p>
@@ -1393,6 +1432,8 @@
   }
 
   function updateSyncStatus() {
+    const collectionToggle=panel.querySelector("[data-sync-enabled]");
+    if(collectionToggle){collectionToggle.disabled=remoteSync.enabled && remoteSync.configured;collectionToggle.title=collectionToggle.disabled?"资料与聊天同步已启用，个人不能关闭采集连接":"";}
     const node = panel.querySelector("[data-sync-status]");
     if (node) node.textContent = remoteSync.status;
     const tokenState = panel.querySelector("[data-sync-token-state]");
@@ -1451,6 +1492,7 @@
         remoteSync.ready = false; remoteSync.records = {}; remoteSync.dirty = {}; remoteSync.configVersion = "";
         remoteTranslationConfig = null;
         activateTranslationSource();
+    refreshConnectionLights();
         if (result.enabled) { contactProfiles = {}; contactTags = {}; await runRemoteSync(); }
         else { remoteSync.status = "远程同步已关闭；刷新页面恢复旧版本地模式"; }
         renderCustomerManagement();
@@ -1478,11 +1520,12 @@
     const value = {...aiConfig};
     // Connection details belong to the local connection form / server secrets,
     // not the Docker business-settings schema.
-    for (const key of ["apiKey","baseUrl","endpoint","voiceApiUrl","remoteCacheToken","remoteCacheUrl","remoteCacheNamespace","requestMode","accountId","runtimeConfigVersion","dockerDefaultsVersion"]) delete value[key];
+    for (const key of ["apiKey","baseUrl","endpoint","voiceApiUrl","aiDockerToken","aiDockerUrl","remoteCacheToken","remoteCacheUrl","remoteCacheNamespace","requestMode","accountId","runtimeConfigVersion","dockerDefaultsVersion","personalPreferences"]) delete value[key];
     return value;
   }
 
   function queueRemoteChanges(section) {
+    if (["ai","translation","session"].includes(section)) return;
     if (!remoteSync.enabled || !remoteSync.ready) return;
     remoteSync.dirty ||= {};
     const values = {};
@@ -1493,7 +1536,10 @@
     } else if (section === "translationService") {
       values["settings:translationService"] = Object.fromEntries(Object.entries(remoteTranslationServiceConfig).filter(([key])=>!/(apiKey|has.*Key|googleService|requestMode|dockerUrl|dockerToken)/i.test(key)));
     } else {
-      for (const [key,profile] of Object.entries(contactProfiles)) if (key.startsWith("wa:") && canonicalSyncJid(key.slice(3))) values["contact:"+key.slice(3)] = profile;
+      for (const [key,profile] of Object.entries(contactProfiles)) if (key.startsWith("wa:") && canonicalSyncJid(key.slice(3))) {
+        const recordKey="contact:"+key.slice(3),{displayConfig,...shared}=profile;
+        values[recordKey]={...shared,...(remoteSync.records[recordKey]?.displayConfig?{displayConfig:remoteSync.records[recordKey].displayConfig}:{})};
+      }
       for (const tag of tagCatalog) values["tag:"+tag.id] = tag;
       values["settings:customer"] = {...contactDisplayConfig, deletedTagIds: [...deletedTagIds]};
       for (const key of Object.keys(remoteSync.records)) if ((key.startsWith("contact:") || key.startsWith("tag:")) && !values[key]) remoteSync.dirty[key] = {key,value:{},deleted:true};
@@ -1540,6 +1586,7 @@
       contactProfiles = {}; contactTags = {};
       remoteTranslationConfig = null;
       activateTranslationSource();
+    refreshConnectionLights();
       aiConfig = {...DEFAULT_AI_CONFIG};
       scanContactList();
     }
@@ -1587,15 +1634,15 @@
       remoteTranslationServiceConfig = {...remoteTranslationServiceConfig,hasGeminiApiKey:Boolean(configured.gemini),hasGroqApiKey:Boolean(configured.groq),hasZhipuApiKey:Boolean(configured.zhipu),hasGoogleApiKey:Boolean(configured.googleTranslate)};
       const localAiConnection = {
         requestMode: aiConfig.requestMode,
+        aiDockerUrl: aiConfig.aiDockerUrl,
+        aiDockerToken: aiConfig.aiDockerToken,
         baseUrl: aiConfig.baseUrl,
         endpoint: aiConfig.endpoint,
         voiceApiUrl: aiConfig.voiceApiUrl,
         apiKey: aiConfig.apiKey,
-        remoteCacheUrl: aiConfig.remoteCacheUrl,
-        remoteCacheToken: aiConfig.remoteCacheToken,
         remoteCacheNamespace: aiConfig.remoteCacheNamespace,
       };
-      aiConfig = normalizeAiConfig({...DEFAULT_AI_CONFIG,...settings.ai,...localAiConnection});
+      aiConfig = normalizeAiConfig({...DEFAULT_AI_CONFIG,...settings.ai,...localAiConnection,...aiPersonalOverrides(localAiConnection)});
       deletedTagIds = normalizeDeletedTagIds(settings.customer?.deletedTagIds);
       tagCatalog = normalizeTagCatalog(Object.entries(records).filter(([key])=>key.startsWith("tag:")).map(([key,value])=>({...value,id:key.slice(4)})), deletedTagIds);
       contactDisplayConfig = normalizeContactDisplayConfig(settings.customer);
@@ -1606,6 +1653,7 @@
     remoteSync.ready = true;
     if(tagsMigrated)queueRemoteChanges();
     activateTranslationSource();
+    refreshConnectionLights();
     scanContactList(); scheduleScan(0);
     if (!panel.classList.contains("hidden") && !["INPUT","TEXTAREA","SELECT"].includes(shadow.activeElement?.tagName)) {
       const active = panel.querySelector(".tab.active")?.dataset.tab;
@@ -2073,6 +2121,7 @@
   }
 
   function saveTranslationSetting(setting, value, scope) {
+    if(localTranslationServiceConfig.requestMode==="docker")return false;
     if (scope === "conversation") {
       const key = currentConversation().key;
       if (!key) return;
@@ -2082,10 +2131,12 @@
       translationConfig = { ...translationConfig, [setting]: value };
       clearTranslationOverride(setting);
     }
+    savePersonalFields("translation",scope === "conversation"?{conversations:translationConfig.conversations}:{[setting]:value,conversations:translationConfig.conversations});
     writeJson(STORAGE.translationConfig, translationConfig);
   }
 
   function clearTranslationOverride(setting) {
+    if(localTranslationServiceConfig.requestMode==="docker")return;
     const key = currentConversation().key;
     const overrides = { ...currentTranslationOverrides() };
     delete overrides[setting];
@@ -2093,6 +2144,7 @@
     if (Object.keys(overrides).length) conversations[key] = overrides;
     else delete conversations[key];
     translationConfig = { ...translationConfig, conversations };
+    savePersonalFields("translation",{conversations});
     writeJson(STORAGE.translationConfig, translationConfig);
   }
 
@@ -2101,7 +2153,9 @@
   }
 
   function saveTranslationConfigField(field, value) {
+    if(localTranslationServiceConfig.requestMode==="docker" && !["floatingShowTime","floatingTimeZone","floatingFontSize","floatingPosition"].includes(field))return;
     translationConfig = normalizeTranslationConfig({ ...translationConfig, [field]: value });
+    savePersonalFields("translation",{[field]:translationConfig[field]});
     writeJson(STORAGE.translationConfig, translationConfig);
     if (field.startsWith("floating")) refreshTranslationFloatingDisplays();
   }
@@ -2576,6 +2630,112 @@
     });
   }
 
+  let connectionStatusBusy = false;
+  let connectionStatusItems = [];
+  let connectionInputDefaults = {};
+  function renderConnectionLights() {
+    const target = panel.querySelector(".connection-lights");
+    if (!target) return;
+    const labels = {translation:"普通翻译",ai:"AI 翻译",sync:"资料 / 聊天"};
+    target.innerHTML = ["translation","ai","sync"].map(key => {
+      const item = connectionStatusItems.find(value => value.key === key);
+      const status = runtimeState.invalidated ? "error" : item?.routingError ? "pending" : item?.status || "pending";
+      const state = status === "ok" ? "ok" : status === "error" ? "error" : ["direct","disabled"].includes(status) ? "disabled" : "pending";
+      const route = item?.mode === "direct" ? "扩展直连" : item?.location === "local" ? "本地" : item ? "远程" : "检测中";
+      const text = item?.routingError ? "后台设置待应用" : {ok:"连接可用",error:"连接失败",direct:"直连接口",disabled:"未启用",unconfigured:"待配置",pending:"正在检测"}[status] || "待检测";
+      return `<span class="connection-lamp" data-state="${state}" title="${escapeHtml(`${labels[key]} · ${route} · ${text} · ${item?.url || ""} ${item?.routingError || ""}`)}"><i aria-hidden="true"></i>${labels[key]} · ${route} · ${text}</span>`;
+    }).join("");
+  }
+  async function refreshConnectionLights() {
+    if (connectionStatusBusy || runtimeState.invalidated) return;
+    connectionStatusBusy = true;
+    renderConnectionLights();
+    try {
+      let accountId = remoteSync.accountId;
+      if (!accountId) {try {accountId = canonicalSyncJid((await callComposeBridge("get-sync-identity")).accountId);} catch {}}
+      const result = await extensionRequest({type:"shardx-connection-status",accountId,backup:chatExporter.settings().backup},20000);
+      if (!result.ok) throw new Error(result.error);
+      if(result.routingChanged){
+        await Promise.all([loadAiConfig(),loadTranslationServiceConfig()]);
+        const connection=await extensionRequest({type:"shardx-sync-status"});
+        if(connection.ok && connection.url!==remoteSync.url){remoteSync.url=connection.url;remoteSync.ready=false;remoteSync.records={};remoteSync.configured=connection.configured;remoteSync.enabled=connection.enabled && connection.configured;remoteSync.configVersion="";remoteSync.managed={};activateTranslationSource();runRemoteSync();}
+      }
+      if(aiConfig.requestMode === "docker" && result.aiDefaults){
+        const previous=JSON.stringify(aiConfig);
+        const modelVersion=String(result.aiModelConfigVersion || "");
+        aiConfig=normalizeAiConfig({...aiConfig,...result.aiDefaults,...(result.aiModelDefaults || {}),...aiPersonalOverrides(aiConfig),runtimeConfigVersion:[result.aiConfigVersion,modelVersion].filter(Boolean).join("|")});
+        if(previous!==JSON.stringify(aiConfig)){
+          const root=panel.querySelector('[data-content="ai"]');
+          if(root && !root.contains(shadow.activeElement))renderAi();
+        }
+      }
+      if(localTranslationServiceConfig.requestMode === "docker" && Object.keys(result.translationServiceDefaults || {}).length){
+        const configured=result.translationServiceConfigured || {};
+        const next={...result.translationServiceDefaults,hasGoogleApiKey:Boolean(configured.googleTranslate),hasGeminiApiKey:Boolean(configured.gemini),hasGroqApiKey:Boolean(configured.groq),hasZhipuApiKey:Boolean(configured.zhipu)};
+        if(JSON.stringify(dockerTranslationServiceConfig)!==JSON.stringify(next)){
+          const previous=JSON.stringify(translationServiceConfig);
+          dockerTranslationServiceConfig=next;
+          activateTranslationSource();
+          if(previous!==JSON.stringify(translationServiceConfig)){
+            const root=panel.querySelector('[data-content="translation"]');
+            if(root && !root.contains(shadow.activeElement))renderTranslation();
+          }
+        }
+      }
+      if(localTranslationServiceConfig.requestMode === "docker" && result.translationDefaults){
+        const previous=JSON.stringify(translationConfig);
+        const defaultsChanged=JSON.stringify(dockerTranslationConfig)!==JSON.stringify(result.translationDefaults);
+        dockerTranslationConfig=result.translationDefaults;
+        if(defaultsChanged){
+          activateTranslationSource();
+          if(previous!==JSON.stringify(translationConfig)){
+            scanComposerInputControls();refreshTranslationFloatingDisplays();
+            const root=panel.querySelector('[data-content="translation"]');
+            if(root && !root.contains(shadow.activeElement))renderTranslation();
+          }
+        }
+      }
+      connectionStatusItems = (result.connections || []).map(item=>({...item,routingError:result.routingErrors?.find(error=>error.key===item.key)?.error || ""}));
+      const reporting=panel.querySelector(".connection-report-status");
+      if(reporting){
+        const failed=(result.reporting || []).filter(item=>item.status!=="ok");
+        reporting.hidden=!failed.length && result.reportingState!=="waiting-account";
+        reporting.textContent=failed.length?"后台状态上报未完成，正在重试。":result.reportingState==="waiting-account"?"等待识别登录账号后上报后台状态。":"";
+        reporting.title=failed.map(item=>`${item.url} · ${{format:"报告格式被拒绝",auth:"上报鉴权失败",http:"服务响应异常",network:"网络超时或响应异常"}[item.error] || "上报失败"}`).join("；");
+      }
+
+      const inputChanged = JSON.stringify(connectionInputDefaults) !== JSON.stringify(result.inputDefaults || {});
+      connectionInputDefaults = result.inputDefaults || {};
+      if(inputChanged){scanComposerInputControls();if(!panel.querySelector('[data-content="translation"]').classList.contains("hidden"))renderTranslation();}
+    } catch {connectionStatusItems = ["translation","ai","sync"].map(key=>({key,status:"error",mode:"docker"}));}
+    finally {connectionStatusBusy = false;renderConnectionLights();}
+  }
+  setTimeout(refreshConnectionLights,1000);
+  setInterval(refreshConnectionLights,10000);
+
+  function inputTranslationSettings() {
+    const keys = ["inputTranslationMode","inputPrimaryLanguage","inputSecondaryLanguage","inputTertiaryLanguage","inputQuaternaryLanguage"];
+    const local = readJson("niuniu.translation.inputPreferences.v1", {});
+    return Object.fromEntries(keys.map(key => [key, local[key] ?? connectionInputDefaults[key] ?? translationConfig[key] ?? aiConfig[key] ?? DEFAULT_AI_CONFIG[key]]));
+  }
+
+  function inputTranslationForm() {
+    const option = (value,label,current) => `<option value="${escapeHtml(value)}" ${value === current ? "selected" : ""}>${escapeHtml(label)}</option>`;
+    const preview = inputTranslationSettings();
+    return `${settingsSectionStart("translation-input","输入框翻译","底部实时翻译 / 个人设置")}
+      <label class="label">底部实时翻译<select data-input-translation-field="inputTranslationMode">
+        ${option("auto","自动显示译西和译中",preview.inputTranslationMode)}${option("manual","仅点击按钮翻译",preview.inputTranslationMode)}${option("off","关闭底部翻译",preview.inputTranslationMode)}
+      </select></label>
+      <div class="translation-language-grid">              <label class="label">第一行原语言<select data-input-translation-field="inputPrimaryLanguage">${languageOptions(preview.inputPrimaryLanguage)}</select></label>
+              <label class="label">第一行目标语言<select data-input-translation-field="inputSecondaryLanguage">${languageOptions(preview.inputSecondaryLanguage)}</select></label>
+              <label class="label">第二行原语言<select data-input-translation-field="inputTertiaryLanguage"><option value="same-as-first" ${preview.inputTertiaryLanguage === "same-as-first" ? "selected" : ""}>跟随第一行目标语言</option>${languageOptions(preview.inputTertiaryLanguage)}</select></label>
+              <label class="label">第二行目标语言<select data-input-translation-field="inputQuaternaryLanguage">${languageOptions(preview.inputQuaternaryLanguage)}</select></label>
+</div>
+      <p class="hint">使用普通翻译连接：第一行正译、第二行回译核对意思。此处为个人偏好，Docker 模式也可修改，刷新或热更新后保留。关闭底部翻译不会关闭发送前翻译；回车或点击发送只等待发送方向正译。</p>
+      <button class="button secondary" type="button" data-input-translation-reset>恢复后台默认</button>
+    </div></details>`;
+  }
+
   function translationForm() {
     const incomingEnabled = translationEnabled("autoIncoming");
     const outgoingEnabled = translationEnabled("translateOnSend");
@@ -2590,27 +2750,46 @@
           <div class="direction-card"><span>${languageLabel(translationConfig.outgoingSource)}</span><span class="direction-arrow">→</span><span>${languageLabel(translationConfig.outgoingTarget)}</span><span class="muted">${copy.outgoing}</span></div>
           <div class="direction-card"><span>${languageLabel(translationConfig.incomingSource)}</span><span class="direction-arrow">→</span><span>${languageLabel(translationConfig.incomingTarget)}</span><span class="muted">${copy.incoming}</span></div>
         </div>
-        <div class="settings-overview">${translationServiceConfig.requestMode === "docker" ? "Docker 远程接口" : "本地扩展直连"} · ${translationServiceConfig.requestMode === "docker" && !remoteSync.ready ? "服务端配置" : escapeHtml(translationProviderLabels[translationServiceConfig.provider] || "Google 翻译")} · 收到自动翻译${incomingEnabled?"已开启":"已关闭"} · 发出前翻译${outgoingEnabled?"已开启":"已关闭"}</div>
+        <div class="settings-overview">${translationServiceConfig.requestMode === "docker" ? "独立 Docker 翻译连接" : "本地扩展直连"} · ${translationServiceConfig.requestMode === "docker" ? "模型由当前 Docker 服务端管理" : escapeHtml(translationProviderLabels[translationServiceConfig.provider] || "Google 翻译")} · 收到自动翻译${incomingEnabled?"已开启":"已关闭"} · 发出前翻译${outgoingEnabled?"已开启":"已关闭"}</div>
         <label class="label">翻译接口来源
           <select data-translation-request-mode>
             <option value="local" ${translationServiceConfig.requestMode !== "docker" ? "selected" : ""}>本地配置 / 扩展直连</option>
-            <option value="docker" ${translationServiceConfig.requestMode === "docker" ? "selected" : ""}>Docker 配置 / 远程接口</option>
+            <option value="docker" ${translationServiceConfig.requestMode === "docker" ? "selected" : ""}>Docker 服务直连</option>
           </select>
         </label>
-        <div class="status" data-status="translation-route" role="status" aria-live="polite">${translationServiceConfig.requestMode === "docker" ? remoteSync.enabled ? remoteSync.ready ? "使用客户管理已连接的 Docker 服务" : "Docker 同步连接中" : translationServiceConfig.hasDockerToken ? "使用独立 Docker 地址与令牌" : "请填写 Docker 地址和访问令牌" : "使用扩展本地保存的翻译服务配置"}</div>
-        ${settingsSectionStart("translation-service","翻译服务与接口",translationServiceConfig.requestMode === "docker" && !remoteSync.ready ? "Docker 服务端配置" : translationProviderLabels[translationServiceConfig.provider])}
+        <div class="status" data-status="translation-route" role="status" aria-live="polite">${translationServiceConfig.requestMode === "docker" ? translationServiceConfig.hasDockerToken ? `独立连接：${escapeHtml(translationServiceConfig.dockerUrl || "Docker 服务")}` : "请填写普通翻译 Docker 地址和令牌" : "使用扩展本地保存的翻译服务配置"}</div>
+        ${settingsSectionStart("translation-service","翻译服务与接口",translationServiceConfig.requestMode === "docker" ? "独立 Docker 连接" : translationProviderLabels[translationServiceConfig.provider])}
           ${translationServiceConfig.requestMode === "docker" ? `
           <div class="translation-language-grid">
             <label class="label">Docker 服务地址
-              <input data-translation-service-field="dockerUrl" type="url" value="${escapeHtml(translationServiceConfig.dockerUrl || remoteSync.url || "")}" placeholder="已在客户管理连接时可留空" />
+              <input data-translation-service-field="dockerUrl" type="url" value="${escapeHtml(translationServiceConfig.dockerUrl || "")}" placeholder="${escapeHtml(DEFAULT_DOCKER_AI_URL)}" />
             </label>
             <label class="label">Docker 访问令牌
-              <input data-translation-service-field="dockerToken" type="password" autocomplete="off" placeholder="${translationServiceConfig.hasDockerToken || remoteSync.enabled ? "已配置，留空保持不变" : "Docker 模式必填"}" />
+              <input data-translation-service-field="dockerToken" type="password" autocomplete="off" placeholder="${translationServiceConfig.hasDockerToken ? "已配置，留空保持不变" : "本连接必填"}" />
             </label>
           </div>
-          <p class="hint">优先使用客户管理已连接的 Docker 服务；未连接时使用上面的地址和令牌。API Key 保留在 Docker 服务端。</p>
+          <p class="hint">普通翻译独立使用上面的 Docker 地址和令牌，不复用客户资料同步连接。模型、API Key 和兜底策略由这个 Docker 服务端管理。</p>
           ` : ""}
-          ${translationServiceConfig.requestMode === "docker" && !remoteSync.ready ? '<p class="hint">当前未读取到 Docker 翻译业务配置；模型与兜底顺序请在 Docker 服务端管理。</p>' : `
+          ${translationServiceConfig.requestMode === "docker" ? `
+          <label class="label">翻译服务
+            <select aria-label="翻译服务" disabled title="由 Docker 热配置管理">
+              <option value="google" ${translationServiceConfig.provider === "google" ? "selected" : ""}>Google 翻译（免费）</option>
+              <option value="gemini" ${translationServiceConfig.provider === "gemini" ? "selected" : ""}>Gemini 翻译</option>
+              <option value="groq" ${translationServiceConfig.provider === "groq" ? "selected" : ""}>Groq 翻译</option>
+              <option value="zhipu" ${translationServiceConfig.provider === "zhipu" ? "selected" : ""}>智谱 GLM</option>
+            </select>
+          </label>
+          ${["gemini", "groq", "zhipu"].includes(translationServiceConfig.provider) ? `<label class="label">${translationProviderLabels[translationServiceConfig.provider]} 模型<input value="${escapeHtml(translationServiceConfig[translationServiceConfig.provider + "Model"] || "未设置")}" disabled /></label>` : ""}
+          <strong class="section-title">自动兜底顺序</strong>
+          <div class="translation-language-grid">
+            ${normalizeTranslationFallbackOrder(translationServiceConfig.fallbackOrder).map((provider, index) => `
+              <label class="label">第 ${index + 1} 兜底
+                <select aria-label="第 ${index + 1} 兜底翻译服务" disabled>${translationFallbackOptions(provider)}</select>
+              </label>
+            `).join("")}
+          </div>
+          <p class="hint">当前服务商、模型和兜底顺序来自 Docker 热配置，可在服务端配置后台修改。</p>
+          ` : `
           <label class="label">翻译服务
             <select data-translation-service-provider aria-label="翻译服务">
               <option value="google" ${translationServiceConfig.provider === "google" ? "selected" : ""}>Google 翻译（免费）</option>
@@ -2619,12 +2798,7 @@
               <option value="zhipu" ${translationServiceConfig.provider === "zhipu" ? "selected" : ""}>智谱 GLM</option>
             </select>
           </label>
-          ${translationServiceConfig.requestMode === "docker" ? `
-            ${["gemini", "groq", "zhipu"].includes(translationServiceConfig.provider) ? `<label class="label">模型
-              <input data-translation-service-field="${translationServiceConfig.provider}Model" value="${escapeHtml(translationServiceConfig[translationServiceConfig.provider + "Model"] || "")}" />
-            </label>` : ""}
-            <p class="hint">模型与兜底顺序可同步到 Docker；若字段由热配置管理，则以服务端设置为准。</p>
-          ` : translationServiceConfig.provider === "google" ? `
+          ${translationServiceConfig.provider === "google" ? `
             <label class="label">Google Cloud API Key（可选）
               <input data-translation-service-field="googleApiKey" type="password" autocomplete="new-password" placeholder="${translationServiceConfig.hasGoogleApiKey ? "已配置，留空保持不变" : "留空使用免费接口"}" />
             </label>
@@ -2671,6 +2845,7 @@
           </div>
           <div class="status" data-status="translation-service" role="status" aria-live="polite"></div>
         </div></details>
+        ${inputTranslationForm()}
         ${settingsSectionStart("translation-languages","收发语言与自动翻译","全局 / 当前会话")}
           <div class="translation-language-grid">
             <label class="label">${copy.outgoingSource}<select data-language-setting="outgoingSource" aria-label="${copy.outgoingSource}">${languageOptions(translationConfig.outgoingSource)}</select></label>
@@ -2704,7 +2879,7 @@
         ${settingsSectionStart("translation-cache","译文缓存","已固定")}
           <label class="setting-row">
             <span>${copy.cacheEnabled}</span>
-            <input type="checkbox" data-translation-config="cacheEnabled" checked disabled aria-label="${copy.cacheEnabled}" />
+            <input type="checkbox" data-translation-config="cacheEnabled" ${translationConfig.cacheEnabled ? "checked" : ""} aria-label="${copy.cacheEnabled}" />
           </label>
           <label class="label">${copy.cacheTtlDays}<input data-translation-config="cacheTtlDays" type="number" min="1" max="365" value="${translationConfig.cacheTtlDays}" aria-label="${copy.cacheTtlDays}" /></label>
           <p class="hint">${copy.incomingAutoHint}</p>
@@ -2747,14 +2922,20 @@
     };
     return `
       <div class="stack">
-        <div class="settings-overview">${aiConfig.requestMode==="docker"?"Docker AI":"外部 API 直连"} · ${escapeHtml(aiConfig.model || "未选择模型")}<br>收到 → ${escapeHtml(languageLabel(aiConfig.targetLanguage))} · 发出释义 → ${escapeHtml(languageLabel(aiConfig.outgoingTargetLanguage))}</div>
+        <div class="settings-overview">${aiConfig.requestMode==="docker"?"独立 Docker AI 连接":"外部 API 直连"} · ${escapeHtml(aiConfig.model || "未选择模型")}<br>收到 → ${escapeHtml(languageLabel(aiConfig.targetLanguage))} · 发出释义 → ${escapeHtml(languageLabel(aiConfig.outgoingTargetLanguage))}</div>
         <div class="settings-stack">
           ${settingsSectionStart("ai-connection","服务连接",aiConfig.requestMode==="docker"?"Docker":"外部 API")}
-            <label class="label">请求方式<select data-ai-field="requestMode">${option("docker", "Docker AI / 共享缓存", aiConfig.requestMode)}${option("direct", "外部 API 直连", aiConfig.requestMode)}</select></label>
-            <label class="label">API 协议<select data-ai-field="apiFormat">${option("gemini", "Google Gemini", aiConfig.apiFormat)}${option("openai-chat", "OpenAI Chat Completions", aiConfig.apiFormat)}${option("openai-responses", "OpenAI Responses", aiConfig.apiFormat)}</select></label>
-            <label class="label">API 地址<input data-ai-field="baseUrl" type="url" value="${escapeHtml(aiConfig.baseUrl)}" placeholder="https://generativelanguage.googleapis.com/v1beta" /></label>
-            <label class="label">语音 API 地址<input data-ai-field="voiceApiUrl" type="url" value="${escapeHtml(aiConfig.voiceApiUrl)}" placeholder="留空则跟随 API 地址" /></label>
-            <label class="label">API 密钥<input data-ai-field="apiKey" type="password" autocomplete="off" value="${escapeHtml(aiConfig.apiKey)}" placeholder="直连模式必填" /></label>
+            <label class="label">请求方式<select data-ai-field="requestMode">${option("docker", "Docker AI 服务直连", aiConfig.requestMode)}${option("direct", "外部 API 直连", aiConfig.requestMode)}</select></label>
+            ${aiConfig.requestMode === "docker" ? `
+              <label class="label">AI Docker 服务地址<input data-ai-field="aiDockerUrl" type="url" value="${escapeHtml(aiConfig.aiDockerUrl || "")}" placeholder="${escapeHtml(DEFAULT_DOCKER_AI_URL)}" /></label>
+              <label class="label">AI Docker 访问令牌<input data-ai-field="aiDockerToken" type="password" autocomplete="off" value="" placeholder="${aiConfig.aiDockerToken ? "已配置；同地址留空保持不变" : "本连接必填"}" /></label>
+              <p class="hint">AI 有自己的 Docker 地址和令牌，不复用客户资料同步或普通翻译连接。Docker AI 与可选共享缓存使用这组连接。</p>
+            ` : `
+              <label class="label">API 协议<select data-ai-field="apiFormat">${option("gemini", "Google Gemini", aiConfig.apiFormat)}${option("openai-chat", "OpenAI Chat Completions", aiConfig.apiFormat)}${option("openai-responses", "OpenAI Responses", aiConfig.apiFormat)}</select></label>
+              <label class="label">API 地址<input data-ai-field="baseUrl" type="url" value="${escapeHtml(aiConfig.baseUrl)}" placeholder="https://generativelanguage.googleapis.com/v1beta" /></label>
+              <label class="label">语音 API 地址<input data-ai-field="voiceApiUrl" type="url" value="${escapeHtml(aiConfig.voiceApiUrl)}" placeholder="留空则跟随 API 地址" /></label>
+              <label class="label">API 密钥<input data-ai-field="apiKey" type="password" autocomplete="off" value="${escapeHtml(aiConfig.apiKey)}" placeholder="直连模式必填" /></label>
+            `}
           </div></details>
           ${settingsSectionStart("ai-models","模型",aiConfig.model)}
             <label class="label">文本模型<select data-ai-field="model">${modelOptions(aiConfig.model)}</select></label>
@@ -2773,14 +2954,10 @@
             <label class="label">源语言<select data-ai-field="sourceLanguage">${languageOptions(aiConfig.sourceLanguage, true)}</select></label>
             <label class="label">目标语言<select data-ai-field="targetLanguage">${languageOptions(aiConfig.targetLanguage)}</select></label>
             <label class="label">发出消息目标语言<select data-ai-field="outgoingTargetLanguage">${languageOptions(aiConfig.outgoingTargetLanguage)}</select></label>
-            <label class="label">输入框翻译模式<select data-ai-field="inputTranslationMode">${option("off", "关闭底部翻译", aiConfig.inputTranslationMode)}${option("auto", "自动显示译西和译中", aiConfig.inputTranslationMode)}${option("manual", "仅点击按钮翻译", aiConfig.inputTranslationMode)}</select></label>
+
           </div></details>
           ${settingsSectionStart("ai-messages","输入框和消息","语言 / 自动翻译 / 选择器")}
             <div class="ai-settings-grid">
-              <label class="label">第一行原语言<select data-ai-field="inputPrimaryLanguage">${languageOptions(aiConfig.inputPrimaryLanguage)}</select></label>
-              <label class="label">第一行目标语言<select data-ai-field="inputSecondaryLanguage">${languageOptions(aiConfig.inputSecondaryLanguage)}</select></label>
-              <label class="label">第二行原语言<select data-ai-field="inputTertiaryLanguage"><option value="same-as-first" ${aiConfig.inputTertiaryLanguage === "same-as-first" ? "selected" : ""}>跟随第一行目标语言</option>${languageOptions(aiConfig.inputTertiaryLanguage)}</select></label>
-              <label class="label">第二行目标语言<select data-ai-field="inputQuaternaryLanguage">${languageOptions(aiConfig.inputQuaternaryLanguage)}</select></label>
               <label class="label">消息 selector<input data-ai-field="outgoingSelector" value="${escapeHtml(aiConfig.outgoingSelector)}" /></label>
               <label class="label">输入框 selector<input data-ai-field="inputSelector" value="${escapeHtml(aiConfig.inputSelector)}" /></label>
               <label class="label">语音 selector<input data-ai-field="voiceSelector" value="${escapeHtml(aiConfig.voiceSelector)}" /></label>
@@ -2802,12 +2979,10 @@
             <p class="hint">角色和任务提示词、参考样本仅影响 AI，不改变 Google 免费翻译。收到消息目标语言与发出消息目标语言在上方独立设置。</p>
           </div></details>
           ${settingsSectionStart("ai-cache","本地 / Docker 共享缓存",aiConfig.cacheEnabled?"本地缓存已启用":"本地缓存已关闭")}
-            <p class="hint">本地与 Docker 共享缓存默认开启；升级后各清理一次 AI 请求缓存。共享部分按已连接登录账号清理，离线时待连接成功重试；不删除客户资料、聊天备份或已保存译文。</p>
+            <p class="hint">共享缓存连接跟随上面的 AI Docker 地址与令牌；关闭共享缓存后，AI 请求仍走该独立 Docker 连接。</p>
             <div class="ai-settings-grid">
               <label class="label">本地缓存有效期（天）<input data-ai-field="cacheTtlDays" type="number" min="1" max="365" value="${Number(aiConfig.cacheTtlDays) || 15}" /></label>
-              <label class="label">Docker AI / 共享缓存地址<input data-ai-field="remoteCacheUrl" type="url" value="${escapeHtml(aiConfig.remoteCacheUrl)}" placeholder="${DEFAULT_DOCKER_AI_URL}" /></label>
               <label class="label">缓存命名空间<input data-ai-field="remoteCacheNamespace" value="${escapeHtml(aiConfig.remoteCacheNamespace)}" /></label>
-              <label class="label">Docker 访问令牌<input data-ai-field="remoteCacheToken" type="password" autocomplete="off" value="${escapeHtml(aiConfig.remoteCacheToken)}" /></label>
             </div>
             <div class="ai-settings-actions"><label class="check-row"><input type="checkbox" data-ai-field="cacheEnabled" ${aiConfig.cacheEnabled ? "checked" : ""} />启用本地缓存</label><label class="check-row"><input type="checkbox" data-ai-field="remoteCacheEnabled" ${aiConfig.remoteCacheEnabled ? "checked" : ""} />启用 Docker 共享缓存</label><button class="button danger clear-ai-cache" type="button">清理缓存</button></div>
           </div></details>
@@ -3015,7 +3190,7 @@
       panel.querySelector('[data-status="profile"]').textContent = copy.saved;
     });
     panel.querySelectorAll("[data-contact-display-field]").forEach((field) => {
-      const managed = remoteSync.enabled && remoteSync.managed?.customer?.includes(field.dataset.contactDisplayField);
+      const managed = false;
       field.disabled = !boundCustomer || runtimeState.invalidated || (remoteSync.enabled && !remoteSync.ready) || managed;
       if (managed) field.title="由 Docker 热配置管理";
       field.addEventListener("change", () => {
@@ -3029,24 +3204,26 @@
 
   function renderTranslation() {
     rememberSettingsSections(panel.querySelector('[data-content="translation"]'));
-    panel.querySelector('[data-content="translation"]').innerHTML = translationForm();
-    bindSettingsSections(panel.querySelector('[data-content="translation"]'));
-    if (translationServiceConfig.requestMode === "docker" && remoteSync.enabled && !remoteSync.ready) {
-      panel.querySelectorAll("[data-language-setting],[data-translation-config],[data-setting],[data-setting-scope],[data-translation-service-provider],[data-translation-fallback-index]").forEach(field => {
-        field.disabled = true;
-        field.title = "等待 Docker 同步完成";
+    const root=panel.querySelector('[data-content="translation"]');
+    root.innerHTML = translationForm();
+    bindSettingsSections(root);
+    if(localTranslationServiceConfig.requestMode==="docker"){
+      root.querySelectorAll("[data-language-setting],[data-setting],[data-setting-scope]").forEach(field=>{field.disabled=true;field.title="由 Docker 热配置管理；请在服务端配置后台修改";});
+      root.querySelectorAll("[data-translation-config]").forEach(field=>{
+        if(["floatingShowTime","floatingTimeZone","floatingFontSize","floatingPosition"].includes(field.dataset.translationConfig))return;
+        field.disabled=true;field.title="由 Docker 热配置管理；请在服务端配置后台修改";
       });
     }
-    if(translationServiceConfig.requestMode === "docker" && remoteSync.enabled) {
-      panel.querySelectorAll("[data-language-setting],[data-translation-config],[data-setting],[data-setting-scope]").forEach(field=>{
-        const key=field.dataset.languageSetting || field.dataset.translationConfig || field.dataset.setting || field.dataset.settingScope;
-        if((remoteSync.managed.translation || []).includes(key)) {field.disabled=true;field.title="由 Docker 热配置管理";}
-      });
-      panel.querySelectorAll("[data-translation-service-field],[data-translation-service-provider],[data-translation-fallback-index]").forEach(field=>{
-        const key=field.dataset.translationServiceField || (field.hasAttribute("data-translation-service-provider")?"provider":"fallbackOrder");
-        if((remoteSync.managed.translationService || []).includes(key)) {field.disabled=true;field.title="由 Docker 热配置管理";}
-      });
-    }
+    panel.querySelectorAll("[data-input-translation-field]").forEach(field => field.addEventListener("change", () => {
+      const key = field.dataset.inputTranslationField;
+      const next = {...readJson("niuniu.translation.inputPreferences.v1", {}),[key]:field.value};
+      writeJson("niuniu.translation.inputPreferences.v1",next);
+      scanComposerInputControls();
+    }));
+    panel.querySelector("[data-input-translation-reset]")?.addEventListener("click", () => {
+      writeJson("niuniu.translation.inputPreferences.v1",{});
+      scanComposerInputControls();renderTranslation();
+    });
     panel.querySelectorAll("[data-language-setting]").forEach((select) => {
       select.addEventListener("change", () => {
         saveTranslationConfigField(select.dataset.languageSetting, select.value);
@@ -3061,6 +3238,7 @@
         if (!response?.ok) throw new Error(response?.error || "切换翻译接口失败。");
         localTranslationServiceConfig = { ...localTranslationServiceConfig, ...response.config };
         activateTranslationSource();
+    refreshConnectionLights();
         renderTranslation();
       } catch (error) {
         event.currentTarget.disabled = false;
@@ -3155,6 +3333,7 @@
       if (!response?.ok) throw new Error(response?.error || "读取翻译服务配置失败。");
       localTranslationServiceConfig = { ...localTranslationServiceConfig, ...response.config };
       activateTranslationSource();
+    refreshConnectionLights();
       if (!panel.querySelector('[data-content="translation"].hidden')) renderTranslation();
     } catch (_) {
       // Leave service setup unavailable until the extension backend is connected.
@@ -3175,23 +3354,12 @@
         config: docker ? route : { provider: translationServiceConfig.provider, ...fields, ...route } });
       if (!response?.ok) throw new Error(response?.error || "保存翻译服务配置失败。");
       localTranslationServiceConfig = { ...localTranslationServiceConfig, ...response.config };
-      if (docker) {
-        if (remoteSync.ready) {
-          remoteTranslationServiceConfig = { ...remoteTranslationServiceConfig, provider: translationServiceConfig.provider,
-            fallbackOrder: fields.fallbackOrder,
-            ...Object.fromEntries(Object.entries(fields).filter(([key]) => key.endsWith("Model"))) };
-          queueRemoteChanges("translationService");
-        }
-        activateTranslationSource();
-        renderTranslation();
-        panel.querySelector('[data-status="translation-service"]').textContent = remoteSync.ready
-          ? "Docker 翻译配置已提交同步；服务端热配置字段仍优先生效。"
-          : "Docker 连接信息已保存；模型和兜底顺序由服务端配置。";
-        return;
-      }
       activateTranslationSource();
+    refreshConnectionLights();
       renderTranslation();
-      panel.querySelector('[data-status="translation-service"]').textContent = "服务配置已保存在扩展本地。";
+      panel.querySelector('[data-status="translation-service"]').textContent = docker
+        ? "普通翻译 Docker 连接已单独保存在扩展本地。"
+        : "服务配置已保存在扩展本地。";
     } catch (error) {
       status.textContent = error.message || "保存翻译服务配置失败。";
     } finally {
@@ -3243,6 +3411,7 @@
       if (!saved?.ok) throw new Error(saved?.error || "保存翻译服务配置失败。");
       localTranslationServiceConfig = { ...localTranslationServiceConfig, ...saved.config };
       activateTranslationSource();
+    refreshConnectionLights();
       const response = await extensionRequest({ type: "shardx-test-translation-service", accountId: remoteSync.accountId, source: "en", target: "zh-CN" });
       if (!response?.ok) throw new Error(response?.error || "翻译服务测试失败。");
       status.textContent = `连接成功：Hello, this is a translation test. → ${response.result}`;
@@ -3315,45 +3484,57 @@
   }
 
   function persistAiConfig() {
-    queueRemoteChanges("ai");
+    if(aiConfig.requestMode!=="docker")savePersonalFields("ai",personalAiFields(aiConfig));
     const { apiKey, ...safeConfig } = aiConfig;
+    delete safeConfig.personalPreferences;
     return extensionRequest({ type: "shardx-set-ai-config", config: { ...safeConfig, apiKey } });
   }
 
   function migrateAiDockerDefaults(value) {
     const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-    const address = String(source.remoteCacheUrl || "").trim();
-    const token = String(source.remoteCacheToken || "").trim();
-    const defaultAddress = !address || address.replace(/\/+$/, "") === DEFAULT_DOCKER_AI_URL;
-    const legacyPlaceholder = /^http:\/\/(127\.0\.0\.1|localhost):8787\/?$/.test(address) && !token;
+    const hasAiAddress = Object.prototype.hasOwnProperty.call(source, "aiDockerUrl");
+    const hasAiToken = Object.prototype.hasOwnProperty.call(source, "aiDockerToken");
+    const legacyAddress = String(source.remoteCacheUrl || "").trim();
+    const address = String(hasAiAddress ? source.aiDockerUrl || "" : legacyAddress).trim();
+    const legacyToken = String(source.remoteCacheToken || "").trim();
+    const token = String(hasAiToken ? source.aiDockerToken || ""
+      : hasAiAddress ? (legacyAddress.replace(/\/+$/, "") === address.replace(/\/+$/, "") ? legacyToken : "")
+        : legacyToken).trim();
+    const defaultAddress = !address || [DEFAULT_DOCKER_AI_URL,"http://127.0.0.1:8999"].includes(address.replace(/\/+$/, ""));
+    const legacyPlaceholder = /^http:\/\/(127\.0\.0\.1|localhost):(?:8787|8999)\/?$/.test(address) && !token;
     const unconfigured = (!address || legacyPlaceholder) && !token && !String(source.apiKey || "").trim();
-    const firstMigration = source.dockerDefaultsVersion !== 1;
+    const firstMigration = source.dockerDefaultsVersion !== 2;
     return {
       ...source,
-      dockerDefaultsVersion: 1,
+      dockerDefaultsVersion: 2,
       requestMode: firstMigration && unconfigured ? "docker" : source.requestMode === "direct" ? "direct" : "docker",
-      remoteCacheUrl: defaultAddress || (firstMigration && legacyPlaceholder) ? DEFAULT_DOCKER_AI_URL : address,
-      remoteCacheToken: token || (defaultAddress || (firstMigration && legacyPlaceholder) ? DEFAULT_DOCKER_AI_TOKEN : ""),
+      aiDockerUrl: defaultAddress || (firstMigration && legacyPlaceholder) ? DEFAULT_DOCKER_AI_URL : address,
+      aiDockerToken: token || (defaultAddress || (firstMigration && legacyPlaceholder) ? DEFAULT_DOCKER_AI_TOKEN : ""),
     };
   }
 
   function normalizeAiConfig(value) {
     const source = migrateAiDockerDefaults(value);
+    const { remoteCacheUrl: _legacyRemoteCacheUrl, remoteCacheToken: _legacyRemoteCacheToken, ...currentSource } = source;
     const apiFormat = ["gemini", "openai-chat", "openai-responses"].includes(source.apiFormat) ? source.apiFormat : DEFAULT_AI_CONFIG.apiFormat;
     const baseUrl = String(source.baseUrl || source.endpoint || DEFAULT_AI_CONFIG.baseUrl).trim();
     const requestMode = source.requestMode === "direct" ? "direct" : "docker";
+    const aiDockerUrl = String(source.aiDockerUrl || DEFAULT_AI_CONFIG.aiDockerUrl || "").trim().replace(/\/+$/, "");
+    const aiDockerToken = String(source.aiDockerToken || "").trim();
     const model = String(source.model || DEFAULT_AI_CONFIG.model).trim();
     const voiceModel = String(source.voiceModel || source.model || DEFAULT_AI_CONFIG.voiceModel).trim();
     const fallbackModel = String(source.fallbackModel ?? DEFAULT_AI_CONFIG.fallbackModel).trim();
     const fallbackVoiceModel = String(source.fallbackVoiceModel ?? DEFAULT_AI_CONFIG.fallbackVoiceModel).trim();
     return {
       ...DEFAULT_AI_CONFIG,
-      ...source,
+      ...currentSource,
       configVersion: 4,
       accountId: remoteSync.accountId,
       requestMode,
       apiFormat,
       provider: String(source.provider || apiFormat),
+      aiDockerUrl,
+      aiDockerToken,
       baseUrl,
       endpoint: String(source.endpoint || baseUrl),
       voiceApiUrl: String(source.voiceApiUrl || baseUrl),
@@ -3383,8 +3564,6 @@
         : validLanguage(source.inputTertiaryLanguage, "same-as-first", false),
       inputQuaternaryLanguage: validLanguage(source.inputQuaternaryLanguage, "zh-CN", false),
       apiKey: String(source.apiKey || "").trim(),
-      remoteCacheUrl: source.remoteCacheUrl,
-      remoteCacheToken: source.remoteCacheToken,
       inputSelector: String(source.inputSelector || DEFAULT_AI_CONFIG.inputSelector),
       outgoingSelector: String(source.outgoingSelector || DEFAULT_AI_CONFIG.outgoingSelector),
       voiceSelector: String(source.voiceSelector || DEFAULT_AI_CONFIG.voiceSelector),
@@ -3408,11 +3587,8 @@
       const response = await extensionRequest({ type: "shardx-get-ai-config" });
       if (response?.ok) {
         const local = migrateAiDockerDefaults(response.config);
-        if (!remoteSync.ready) aiConfig = normalizeAiConfig(local);
-        else {
-          const connection = Object.fromEntries(["requestMode", "apiFormat", "baseUrl", "endpoint", "voiceApiUrl", "apiKey", "remoteCacheUrl", "remoteCacheToken", "remoteCacheNamespace", "dockerDefaultsVersion"].filter(key => key in local).map(key => [key, local[key]]));
-          aiConfig = normalizeAiConfig({ ...aiConfig, ...connection });
-        }
+        const connection = Object.fromEntries(["requestMode","apiFormat","baseUrl","endpoint","voiceApiUrl","apiKey","aiDockerUrl","aiDockerToken","remoteCacheNamespace","dockerDefaultsVersion"].filter(key=>key in local).map(key=>[key,local[key]]));
+        aiConfig = normalizeAiConfig({...(!remoteSync.ready?local:aiConfig),...connection,...aiPersonalOverrides(local)});
         aiConfig.samples = Array.isArray(aiConfig.samples) ? aiConfig.samples.slice(0, 30) : [];
         if (!panel.querySelector('[data-content="ai"].hidden')) renderAi();
       }
@@ -3440,15 +3616,14 @@
     rememberSettingsSections(root);
     root.innerHTML = aiForm();
     bindSettingsSections(root);
-    if (remoteSync.enabled) {
-      const key = root.querySelector('[data-ai-field="apiKey"]');
-      if (key && aiConfig.requestMode === "docker") {key.value="";key.disabled=true;key.placeholder="由 Docker 服务端配置";}
+    root.querySelectorAll('[data-ai-field="inputSelector"],[data-ai-field="outgoingSelector"],[data-ai-field="voiceSelector"]').forEach(field=>{field.disabled=true;field.title="采集选择器由 Docker 热配置管理，避免影响聊天数据采集";});
+    if(aiConfig.requestMode === "docker"){
       root.querySelectorAll("[data-ai-field]").forEach(field=>{
-        if ((remoteSync.managed.ai || []).includes(field.dataset.aiField)
-          || (aiConfig.requestMode === "docker" && ["baseUrl","endpoint","voiceApiUrl","remoteCacheUrl","remoteCacheToken","remoteCacheNamespace"].includes(field.dataset.aiField))) {
-          field.disabled=true;field.title="由 Docker 热配置或客户管理中的连接设置管理";
-        }
+        if(["requestMode","aiDockerUrl","aiDockerToken"].includes(field.dataset.aiField))return;
+        field.disabled=true;field.title="由 Docker 热配置管理；请在服务端配置后台修改";
       });
+      const refreshModels=root.querySelector(".refresh-ai-models");
+      if(refreshModels){refreshModels.disabled=true;refreshModels.title="Docker 模型列表由服务端配置管理";}
     }
     const readFormConfig = () => {
       const value = { ...aiConfig };
@@ -3458,10 +3633,20 @@
         else if (name==="samples") value[name]=field.value.split("\n").map(item=>item.trim()).filter(Boolean).slice(0,30);
         else if (name==="contextMessageCount") value[name]=normalizeContextMessageCount(field.value);
         else if (["maxOutputTokens", "temperature", "cacheTtlDays"].includes(name)) value[name] = Number(field.value);
+        else if (name === "aiDockerToken" && !field.value.trim()) {
+          const address = String(value.aiDockerUrl || "").replace(/\/+$/, "");
+          const savedAddress = String(aiConfig.aiDockerUrl || "").replace(/\/+$/, "");
+          value[name] = address === savedAddress ? aiConfig.aiDockerToken : "";
+        }
         else value[name] = field.value.trim();
       });
       return normalizeAiConfig(value);
     };
+    root.querySelector('[data-ai-field="requestMode"]')?.addEventListener("change",event=>{
+      const requestMode=event.currentTarget.value==="direct"?"direct":"docker";
+      aiConfig=normalizeAiConfig({...aiConfig,...(requestMode==="direct"?personalSettings().ai:{}),requestMode});
+      renderAi();
+    });
     root.querySelector(".save-ai")?.addEventListener("click", () => {
       aiConfig = readFormConfig();
       persistAiConfig().then((response) => {
@@ -4427,7 +4612,7 @@
     if (!currentText) return;
     const identity=aiMessageIdentity(node),main=document.querySelector("#main");
     if(!aiMessageIsCurrent(node,identity,main))return false;
-    if (remoteSync.enabled && (!remoteSync.ready || !remoteSync.accountId)) return false;
+    if (aiConfig.requestMode !== "docker" && remoteSync.enabled && (!remoteSync.ready || !remoteSync.accountId)) return false;
     if (restoreAiMessageResult(node)) return true;
     if (node.dataset.shardxAiTranslating === identity) return;
     node.dataset.shardxAiTranslating = identity;
@@ -4471,7 +4656,7 @@
   const autoAiState=new WeakMap();
   function scanAutoAi(messages) {
     if(autoAiRunning || (!aiConfig.autoTranslateIncoming && !aiConfig.autoTranslateOutgoing)) return;
-    if (remoteSync.enabled && (!remoteSync.ready || !remoteSync.accountId)) return;
+    if (aiConfig.requestMode !== "docker" && remoteSync.enabled && (!remoteSync.ready || !remoteSync.accountId)) return;
     const key=JSON.stringify([aiConfig.sourceLanguage,aiConfig.targetLanguage,aiConfig.outgoingTargetLanguage,aiConfig.model,aiConfig.rolePrompt,aiConfig.translationPrompt,aiConfig.samples,aiConfig.contextMessageCount,aiConfig.outgoingSelector]);
     const node=messages.find(item=>{
       if(!(isOutgoingMessage(item)?aiConfig.autoTranslateOutgoing:aiConfig.autoTranslateIncoming))return false;
@@ -4596,7 +4781,7 @@
   }
 
   function legacyTranslationCacheKey(source, target, text) {
-    if (translationServiceConfig.requestMode === "docker") return ["docker",remoteSync.enabled ? remoteSync.url : translationServiceConfig.dockerUrl,remoteSync.accountId,remoteSync.configVersion,source,target,String(text).trim()].join("|");
+    if (translationServiceConfig.requestMode === "docker") return ["docker",translationServiceConfig.dockerUrl || remoteSync.url,remoteSync.accountId,(translationUsesSyncConnection() || translationSharesSyncService()) ? remoteSync.configVersion : "",source,target,String(text).trim()].join("|");
     const cacheId = (provider) => provider === "groq"
       ? `groq:${translationServiceConfig.groqModel || "openai/gpt-oss-20b"}`
       : provider === "zhipu"
@@ -4622,8 +4807,8 @@
       if (provider === "groq") return `groq:${service.groqModel || "openai/gpt-oss-20b"}`;
       return `zhipu:${service.zhipuModel || "GLM-4-Flash"}`;
     }).join(">");
-    const dockerUrl = service.requestMode === "docker" ? (remoteSync.url || service.dockerUrl || "") : "";
-    const configVersion = service.requestMode === "docker" ? String(remoteSync.configVersion || "") : "";
+    const dockerUrl = service.requestMode === "docker" ? (service.dockerUrl || (translationUsesSyncConnection() ? remoteSync.url : "")) : "";
+    const configVersion = service.requestMode === "docker" && (translationUsesSyncConnection() || translationSharesSyncService()) ? String(remoteSync.configVersion || "") : "";
     return ["v6", service.requestMode || "local", dockerUrl, configVersion, providerIds, source, target, value].join("|");
   }
 
@@ -4878,7 +5063,7 @@
         type: "shardx-translate",
         accountId: remoteSync.accountId,
         requestId,
-        configVersion: translationServiceConfig.requestMode === "docker" ? remoteSync.configVersion : "",
+        configVersion: (translationUsesSyncConnection() || translationSharesSyncService()) ? remoteSync.configVersion : "",
         text: String(text),
         source,
         target,
@@ -5074,13 +5259,13 @@
   }
 
   function inputTranslationSource() {
-    return aiConfig.inputPrimaryLanguage || "zh-CN";
+    return inputTranslationSettings().inputPrimaryLanguage || "zh-CN";
   }
 
   function inputTranslationReverseSource() {
-    return aiConfig.inputTertiaryLanguage === "same-as-first"
-      ? aiConfig.inputSecondaryLanguage
-      : (aiConfig.inputTertiaryLanguage || aiConfig.inputSecondaryLanguage);
+    return inputTranslationSettings().inputTertiaryLanguage === "same-as-first"
+      ? inputTranslationSettings().inputSecondaryLanguage
+      : (inputTranslationSettings().inputTertiaryLanguage || inputTranslationSettings().inputSecondaryLanguage);
   }
 
   function markComposerPasteInput(state) {
@@ -5153,19 +5338,19 @@
     const status = document.createElement("span");
     status.className = "shardx-composer-translation-status";
     header.append(title, status);
-    const first = createComposerInputLine(`第一行 · ${languageLabel(aiConfig.inputSecondaryLanguage)}`, "first");
-    const second = createComposerInputLine(`第二行 · ${languageLabel(aiConfig.inputQuaternaryLanguage)}`, "second");
+    const first = createComposerInputLine(`第一行 · ${languageLabel(inputTranslationSettings().inputSecondaryLanguage)}`, "first");
+    const second = createComposerInputLine(`第二行 · ${languageLabel(inputTranslationSettings().inputQuaternaryLanguage)}`, "second");
     const tools = document.createElement("div");
     tools.className = "shardx-composer-tools";
     const firstButton = document.createElement("button");
     firstButton.type = "button";
     firstButton.className = "shardx-composer-translate";
-    firstButton.textContent = `译成${languageLabel(aiConfig.inputSecondaryLanguage)}`;
+    firstButton.textContent = `译成${languageLabel(inputTranslationSettings().inputSecondaryLanguage)}`;
     firstButton.title = "将输入框原文翻译成第一行目标语言";
     const secondButton = document.createElement("button");
     secondButton.type = "button";
     secondButton.className = "shardx-composer-translate";
-    secondButton.textContent = `回译成${languageLabel(aiConfig.inputQuaternaryLanguage)}`;
+    secondButton.textContent = `回译成${languageLabel(inputTranslationSettings().inputQuaternaryLanguage)}`;
     secondButton.title = "将第一行译文翻译回第二行目标语言";
     tools.append(firstButton, secondButton);
     panel.append(header, first.line, second.line, tools);
@@ -5216,15 +5401,15 @@
     if (state.sourceText !== original) clearComposerTranslation(state);
     state.sourceText = original;
     const source = inputTranslationSource();
-    const firstTarget = aiConfig.inputSecondaryLanguage;
+    const firstTarget = inputTranslationSettings().inputSecondaryLanguage;
     const secondSource = inputTranslationReverseSource();
-    const secondTarget = aiConfig.inputQuaternaryLanguage;
+    const secondTarget = inputTranslationSettings().inputQuaternaryLanguage;
     const conversationKey = currentConversation().key;
     const previewKey = stableTranslationCacheKey(source, firstTarget, original);
     const stillCurrent = () => composer.isConnected && findComposer() === composer
       && currentConversation().key === conversationKey && composerText(composer) === original
-      && inputTranslationSource() === source && aiConfig.inputSecondaryLanguage === firstTarget
-      && inputTranslationReverseSource() === secondSource && aiConfig.inputQuaternaryLanguage === secondTarget
+      && inputTranslationSource() === source && inputTranslationSettings().inputSecondaryLanguage === firstTarget
+      && inputTranslationReverseSource() === secondSource && inputTranslationSettings().inputQuaternaryLanguage === secondTarget
       && stableTranslationCacheKey(source, firstTarget, original) === previewKey
       && !sendingComposers.has(composer);
     try {
@@ -5260,14 +5445,14 @@
   function scanComposerInputControls() {
     const composer = findComposer();
     if (!composer) return;
-    const mode = aiConfig.inputTranslationMode;
+    const mode = inputTranslationSettings().inputTranslationMode;
     const enabled = mode !== "off";
     const existing = composerInputStates.get(composer);
     if (!enabled) {
       removeComposerInputControls(composer, existing);
       return;
     }
-    const signature = `${mode}|${aiConfig.inputPrimaryLanguage}|${aiConfig.inputSecondaryLanguage}|${aiConfig.inputTertiaryLanguage}|${aiConfig.inputQuaternaryLanguage}`;
+    const signature = `${mode}|${inputTranslationSettings().inputPrimaryLanguage}|${inputTranslationSettings().inputSecondaryLanguage}|${inputTranslationSettings().inputTertiaryLanguage}|${inputTranslationSettings().inputQuaternaryLanguage}`;
     if (existing?.signature === signature) {
       if (!existing.panel?.isConnected) composer.parentElement?.appendChild(existing.panel);
       const original = composerText(composer);
@@ -5285,7 +5470,7 @@
     const markKeyboardInput = () => {
       state.inputSource = "keyboard";
       state.pasteUntil = 0;
-      state.tools.hidden = true;
+      state.tools.hidden = mode !== "manual";
     };
     state.keydownListener = (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -5320,7 +5505,7 @@
         return;
       }
       const pasted = composerInputWasPasted(state, event);
-      state.tools.hidden = !pasted;
+      state.tools.hidden = mode !== "manual" && !pasted;
       if (!pasted) {
         state.inputSource = "keyboard";
         state.pasteUntil = 0;
@@ -5334,7 +5519,7 @@
     composer.addEventListener("input", state.listener, true);
     if (composerText(composer)) {
       setComposerTranslationLayout(composer, state, true);
-      state.tools.hidden = true;
+      state.tools.hidden = mode !== "manual";
     } else {
       setComposerTranslationLayout(composer, state, false);
     }
@@ -5442,7 +5627,7 @@
           autoTranslationQueued.delete(node);
           continue;
         }
-        if (translationServiceConfig.requestMode === "docker" && remoteSync.enabled
+        if (translationUsesSyncConnection()
           && (!remoteSync.ready || !conversation.key)) {
           autoTranslationRetries.set(node, { attempts: 0, nextAt: Date.now() + 1200 });
           autoTranslationQueue.unshift({ node, conversationKey });

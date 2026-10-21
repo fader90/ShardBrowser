@@ -405,7 +405,11 @@ pub async fn launch_profile_synced(
     }
 
     if let Some(proxy_server) = browser_proxy.as_deref() {
-        cmd.arg(format!("--proxy-server={proxy_server}"));
+        // Keep the local Docker service reachable when profile or upstream
+        // proxies are enabled. Private-LAN IPs otherwise use this proxy too.
+        for arg in browser_proxy_args(proxy_server) {
+            cmd.arg(arg);
+        }
 
         // QUIC: enable only when proxy UDP relay verified; rely on Alt-Svc upgrade path.
         if proxy_udp_ok {
@@ -588,6 +592,15 @@ pub async fn launch_profile_synced(
 /// How long a launch waits for the browser to publish its debugging port. Six
 /// seconds was not enough for a cold start on Windows with a large profile.
 const CDP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+// Keep the entire local Docker subnet direct, regardless of the public proxy chain.
+const LOCAL_BROWSER_PROXY_BYPASS_LIST: &str = "10.0.0.0/24;localhost;127.0.0.1;[::1]";
+
+fn browser_proxy_args(proxy_server: &str) -> [String; 2] {
+    [
+        format!("--proxy-server={proxy_server}"),
+        format!("--proxy-bypass-list={LOCAL_BROWSER_PROXY_BYPASS_LIST}"),
+    ]
+}
 
 fn resolve_bound_proxy(
     meta: &profile::StoredMeta,
@@ -861,6 +874,13 @@ fn resolve_geo_timezone(timezone: &str, country_code: &str, routed_through_proxy
 #[cfg(test)]
 mod timezone_tests {
     use super::*;
+
+    #[test]
+    fn browser_proxy_keeps_local_docker_subnet_direct() {
+        let args = browser_proxy_args("http://127.0.0.1:12345");
+        assert_eq!(args[0], "--proxy-server=http://127.0.0.1:12345");
+        assert_eq!(args[1], "--proxy-bypass-list=10.0.0.0/24;localhost;127.0.0.1;[::1]");
+    }
 
     #[test]
     fn a_missing_or_unreadable_bound_proxy_never_becomes_direct() {

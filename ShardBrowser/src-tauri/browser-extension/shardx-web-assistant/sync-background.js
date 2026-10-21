@@ -1,6 +1,6 @@
 /* Loaded only by background.js; no API keys or connection tokens leave the worker. */
 const SYNC_CONNECTION_KEY = "shardx.sync.connection.v1";
-const DEFAULT_SYNC_CONNECTION = { enabled: true, url: "https://browser.88honpay.com", token: "944dac6d-e9b5-40c0-bb21-2b3bb9975b28" };
+const DEFAULT_SYNC_CONNECTION = { enabled: true, url: globalThis.NIUNIU_DEPLOYMENT?.syncUrl || "https://browser.88honpay.com", token: globalThis.NIUNIU_DEPLOYMENT?.token ?? "944dac6d-e9b5-40c0-bb21-2b3bb9975b28" };
 let syncWork = Promise.resolve();
 const syncStorageGet = (key) => new Promise((resolve, reject) => chrome.storage.local.get(key, r => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve(r[key])));
 const syncStorageSet = (key, value) => new Promise((resolve, reject) => chrome.storage.local.set({[key]:value}, () => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()));
@@ -15,6 +15,12 @@ async function syncConnection() {
   const url = String(value.url || DEFAULT_SYNC_CONNECTION.url).trim().replace(/\/+$/, "");
   const token = String(value.token || "").trim() || (url === DEFAULT_SYNC_CONNECTION.url ? DEFAULT_SYNC_CONNECTION.token : "");
   return {...value,enabled:value.enabled!==false,url,token};
+}
+function syncLocalDockerHost(hostname) {
+  if(typeof isLocalDockerHost === "function")return isLocalDockerHost(hostname);
+  if(["localhost","127.0.0.1","[::1]"].includes(hostname) || hostname.endsWith(".local"))return true;
+  const parts=hostname.split(".").map(Number);
+  return parts.length===4 && parts.every(value=>Number.isInteger(value) && value>=0 && value<=255) && (parts[0]===10 || parts[0]===192 && parts[1]===168 || parts[0]===172 && parts[1]>=16 && parts[1]<=31);
 }
 function syncConfigured(connection) {return Boolean(connection.url && connection.token?.length>=24);}
 const sharedCacheResets=new Map();
@@ -41,6 +47,8 @@ function syncPermission(message) {
   try {
     const url = new URL(message.url);
     if (!["http:","https:"].includes(url.protocol)) throw new Error("服务地址无效");
+    const declaredHosts = chrome.runtime.getManifest?.().host_permissions || [];
+    if (declaredHosts.includes(`${url.protocol}//${url.hostname}/*`) || declaredHosts.includes(url.origin+"/*")) return Promise.resolve({...message,permissionGranted:true});
     // Must run before awaiting storage/network, while the user's click gesture is live.
     return chrome.permissions.request({origins:[url.origin+"/*"]}).then(granted=>{
       if (!granted) throw new Error("未授予服务地址访问权限。");
@@ -60,21 +68,18 @@ async function syncFetch(connection, route, body) {
   return data;
 }
 function effectiveBackupPolicy(effective, state) {
-  const policy={...effective?.config?.backup};
-  const pending=state?.pending?.["settings:backup"];
-  if(pending && !pending.deleted)Object.assign(policy,pending.value);
-  // Apply a just-saved account choice before the scheduled settings sync finishes.
-  // Explicit server-managed fields retain their precedence.
-  for(const key of effective?.managed?.backup || [])policy[key]=effective.config.backup[key];
-  return policy;
+  // Only confirmed server backup policy controls capture/upload fields.
+  return {...effective?.config?.backup};
 }
+
 async function syncHandle(message) {
   let connection = await syncConnection();
   if (message.type === "shardx-sync-connect") {
+    if (!message.enabled && connection.enabled && syncConfigured(connection)) throw new Error("资料同步承载聊天采集，个人不能关闭；请在服务端管理备份策略。");
     if (!message.enabled) { await syncStorageSet(SYNC_CONNECTION_KEY,{...connection,enabled:false}); return {enabled:false}; }
     const url = new URL(String(message.url || ""));
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) throw new Error("服务地址必须是 http(s) 源地址，不含路径或账号。");
-    if (url.protocol === "http:" && !["localhost","127.0.0.1","[::1]"].includes(url.hostname)) throw new Error("远程服务器请使用 HTTPS，本地测试可用 HTTP。");
+    if (url.protocol === "http:" && !syncLocalDockerHost(url.hostname)) throw new Error("远程服务器请使用 HTTPS，本地测试可用 HTTP。");
     const token = String(message.token || "").trim() || (url.origin === connection.url ? connection.token : "");
     if (token.length < 24) throw new Error("访问令牌至少24个字符。");
     if (!message.permissionGranted) throw new Error("请从保存连接按钮授予服务地址访问权限。");
@@ -143,26 +148,7 @@ async function syncTranslate(message, currentConnection) {
 }
 
 async function syncAiConfig(value) {
-  const connection = await syncConnection();
-  if (!connection.enabled || !syncConfigured(connection)) return value;
-  const accountId = syncAccount(value.accountId);
-  const effective = await syncFetch(connection,"/v1/config",{accountId});
-  const digest=await syncDigest(connection.url+"|"+connection.token);
-  const cacheReset=await syncResetSharedAiCacheOnce(connection,accountId,"shardx.sync.state.v1:"+digest+":"+accountId);
-  const requestMode = value.requestMode === "direct" ? "direct" : "docker";
-  return {
-    ...value,
-    ...effective.config.ai,
-    accountId,
-    runtimeConfigVersion: effective.version,
-    requestMode,
-    remoteCacheEnabled:cacheReset.pending?false:(effective.config.ai?.remoteCacheEnabled ?? value.remoteCacheEnabled)!==false,
-    apiKey: requestMode === "direct" ? String(value.apiKey || "") : "",
-    baseUrl: requestMode === "direct" ? String(value.baseUrl || "") : "",
-    endpoint: requestMode === "direct" ? String(value.endpoint || value.baseUrl || "") : "",
-    voiceApiUrl: requestMode === "direct" ? String(value.voiceApiUrl || value.baseUrl || "") : "",
-    remoteCacheUrl: connection.url,
-    remoteCacheToken: connection.token,
-    remoteCacheNamespace: "account-"+accountId.replace(/[^a-z0-9]/gi,"-"),
-  };
+  // Each AI route owns its connection and preferences. Customer synchronization
+  // must never redirect or override direct/local AI requests.
+  return value;
 }

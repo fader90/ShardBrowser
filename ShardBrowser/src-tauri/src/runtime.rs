@@ -744,6 +744,9 @@ pub async fn runtime_status() -> Result<RuntimeStatus, String> {
 
 #[tauri::command]
 pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatus, String> {
+    let _operation = crate::process::Tracker::shared()
+        .reserve_exclusive()
+        .map_err(|e| e.to_string())?;
     let spec = host_spec().ok_or("Host platform has no published niuniu archive")?;
     let base = runtime_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&base).map_err(|e| e.to_string())?;
@@ -772,25 +775,30 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
         || !branding_current
         || engine_outdated(&local, &manifest, &spec.browser.key);
     let browser_etag = if need_browser {
-        // Wipe the old engine tree first. The archive extracts *over* the
-        // existing dir but never deletes files the new version dropped — most
-        // critically the previous `<version>.manifest`, which lingers beside the
-        // new one and poisons version detection into an endless re-download (and
-        // stale DLLs/.so could be loaded). Applies to win + linux + mac alike.
-        let _ = fs::remove_dir_all(base.join(engine_root_dir()));
-        let _ = fs::remove_dir_all(base.join(legacy_engine_root_dir()));
-        crate::brand_browser::invalidate().map_err(|e| e.to_string())?;
-        download_and_extract(&window, &spec.browser, &base)
+        // Download into an isolated directory: a failed download or extraction
+        // must never remove the engine that was working before the update.
+        let staging = EngineStaging::new(&base).map_err(|e| e.to_string())?;
+        let etag = download_and_extract(&window, &spec.browser, &staging.0)
             .await
-            .map_err(|e| e.to_string())?
-    } else {
-        local.browser_etag.clone().unwrap_or_default()
-    };
-
-    tauri::async_runtime::spawn_blocking(crate::brand_browser::ensure_current)
+            .map_err(|e| format!("{e:#}"))?;
+        let install_base = base.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            install_staged_engine(&install_base, &staging.0, || {
+                crate::brand_browser::invalidate()?;
+                crate::brand_browser::ensure_current()
+            })
+        })
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("{e:#}"))?;
+        etag
+    } else {
+        tauri::async_runtime::spawn_blocking(crate::brand_browser::ensure_current)
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:#}"))?;
+        local.browser_etag.clone().unwrap_or_default()
+    };
 
     // The CDM is no longer fetched here. The engine's own component updater
     // downloads it into the profile's user-data-dir, which is the only place
@@ -852,8 +860,8 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
         fingerprints_etag: fp_etag,
         applied_chromium_version: Some(target_ver.clone()),
         applied_signature: Some(sig),
-        // Authoritative: we just successfully extracted exactly target_ver (the
-        // old tree was wiped first). Recording the known value beats re-reading
+        // Authoritative: we just successfully extracted exactly target_ver into
+        // a fresh tree. Recording the known value beats re-reading
         // it off disk, which is what let a leftover `<old>.manifest` keep the
         // version "stuck" and re-download every launch.
         installed_chromium_version: Some(target_ver),
@@ -868,6 +876,183 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
 
     let _ = window.emit("runtime:done", ());
     runtime_status().await
+}
+
+struct EngineStaging(PathBuf);
+
+impl EngineStaging {
+    fn new(base: &Path) -> Result<Self> {
+        let path = base.join(format!(".engine-stage-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for EngineStaging {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Only engine trees and their branding marker participate in the swap.
+/// The previous engine stays recoverable until branding/validation succeeds.
+fn install_staged_engine(
+    base: &Path,
+    staging: &Path,
+    finalize: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let source = staging.join(legacy_engine_root_dir());
+    anyhow::ensure!(
+        source.is_dir(),
+        "downloaded archive has no browser engine directory"
+    );
+    let backup = base.join(format!(".engine-backup-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&backup)?;
+    let mut moved = Vec::new();
+    let mut installed = false;
+    let result = (|| {
+        for name in [
+            engine_root_dir(),
+            legacy_engine_root_dir(),
+            ".niuniu-browser-branding",
+        ] {
+            let target = base.join(name);
+            if target.exists() {
+                let saved = backup.join(name);
+                fs::rename(&target, &saved)
+                    .with_context(|| format!("back up engine {}", target.display()))?;
+                moved.push((target, saved));
+            }
+        }
+        fs::rename(&source, base.join(legacy_engine_root_dir()))?;
+        installed = true;
+        finalize()
+    })();
+    if let Err(error) = result {
+        let rollback = (|| -> Result<()> {
+            if installed {
+                for name in [engine_root_dir(), legacy_engine_root_dir()] {
+                    let target = base.join(name);
+                    if target.exists() {
+                        fs::remove_dir_all(&target)?;
+                    }
+                }
+                let marker = base.join(".niuniu-browser-branding");
+                if marker.exists() {
+                    fs::remove_file(marker)?;
+                }
+            }
+            for (target, saved) in moved.iter().rev() {
+                fs::rename(saved, target)?;
+            }
+            Ok(())
+        })();
+        if let Err(restore_error) = rollback {
+            return Err(error.context(format!(
+                "engine rollback failed ({restore_error}); previous engine retained at {}",
+                backup.display()
+            )));
+        }
+        let _ = fs::remove_dir_all(&backup);
+        return Err(error.context("engine update failed; previous engine restored"));
+    }
+    let _ = fs::remove_dir_all(&backup);
+    Ok(())
+}
+
+#[cfg(test)]
+mod engine_update_tests {
+    use super::*;
+
+    fn fixture() -> EngineStaging {
+        let base =
+            std::env::temp_dir().join(format!("niuniu-engine-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        EngineStaging(base)
+    }
+
+    #[test]
+    fn failed_update_preserves_old_engine_and_branding_stamp() {
+        let root = fixture();
+        let base = &root.0;
+        fs::create_dir(base.join(engine_root_dir())).unwrap();
+        fs::write(base.join(engine_root_dir()).join("old-engine"), b"working").unwrap();
+        fs::write(base.join(".niuniu-browser-branding"), b"old stamp").unwrap();
+        fs::write(base.join("manifest.json"), b"old manifest").unwrap();
+        let staging = EngineStaging::new(base).unwrap();
+        let missing = install_staged_engine(base, &staging.0, || Ok(())).unwrap_err();
+        assert!(missing.to_string().contains("no browser engine directory"));
+        assert!(base.join(engine_root_dir()).join("old-engine").exists());
+
+        fs::create_dir(staging.0.join(legacy_engine_root_dir())).unwrap();
+        fs::write(
+            staging.0.join(legacy_engine_root_dir()).join("new-engine"),
+            b"new",
+        )
+        .unwrap();
+        let error = install_staged_engine(base, &staging.0, || {
+            fs::rename(
+                base.join(legacy_engine_root_dir()),
+                base.join(engine_root_dir()),
+            )?;
+            fs::write(base.join(".niuniu-browser-branding"), b"new stamp")?;
+            anyhow::bail!("simulated branding failure")
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("previous engine restored"));
+        assert_eq!(
+            fs::read(base.join(engine_root_dir()).join("old-engine")).unwrap(),
+            b"working"
+        );
+        assert!(!base.join(engine_root_dir()).join("new-engine").exists());
+        assert_eq!(
+            fs::read(base.join(".niuniu-browser-branding")).unwrap(),
+            b"old stamp"
+        );
+        assert_eq!(
+            fs::read(base.join("manifest.json")).unwrap(),
+            b"old manifest"
+        );
+    }
+
+    #[test]
+    fn successful_update_replaces_engine_without_stale_files_or_touching_other_data() {
+        let root = fixture();
+        let base = &root.0;
+        fs::create_dir(base.join(engine_root_dir())).unwrap();
+        fs::write(base.join(engine_root_dir()).join("stale.dll"), b"old").unwrap();
+        fs::create_dir(base.join("browser-extension")).unwrap();
+        fs::write(base.join("browser-extension/keep.js"), b"extension").unwrap();
+        let staging = EngineStaging::new(base).unwrap();
+        fs::create_dir(staging.0.join(legacy_engine_root_dir())).unwrap();
+        fs::write(
+            staging.0.join(legacy_engine_root_dir()).join("new-engine"),
+            b"new",
+        )
+        .unwrap();
+        install_staged_engine(base, &staging.0, || {
+            fs::rename(
+                base.join(legacy_engine_root_dir()),
+                base.join(engine_root_dir()),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            fs::read(base.join(engine_root_dir()).join("new-engine")).unwrap(),
+            b"new"
+        );
+        assert!(!base.join(engine_root_dir()).join("stale.dll").exists());
+        assert_eq!(
+            fs::read(base.join("browser-extension/keep.js")).unwrap(),
+            b"extension"
+        );
+        assert!(!fs::read_dir(base).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".engine-backup-")));
+    }
 }
 
 /// Download + seed fingerprint library. Bundled templates are always
@@ -927,7 +1112,10 @@ async fn install_fingerprints(
 /// Stream archive → temp file → extract; emits `runtime:progress` events.
 async fn download_and_extract(window: &Window, spec: &ArchiveSpec, base: &Path) -> Result<String> {
     let url = format!("{PUB_BASE}/{}", spec.key);
-    let mut resp = reqwest::Client::new()
+    let mut resp = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(30 * 60))
+        .build()?
         .get(&url)
         .send()
         .await?
@@ -1005,7 +1193,7 @@ async fn download_and_extract(window: &Window, spec: &ArchiveSpec, base: &Path) 
             // zipped on Windows have backslashes; extraction still
             // completes correctly), 2+ = real fatal errors per unzip(1).
             let code = out.status.code().unwrap_or(-1);
-            if code > 1 {
+            if !(0..=1).contains(&code) {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 anyhow::bail!(
                     "unzip failed for {} (exit {}): {}",
@@ -1034,9 +1222,7 @@ async fn download_and_extract(window: &Window, spec: &ArchiveSpec, base: &Path) 
     // chrome_sandbox, etc., and they all need the exec bit).
     #[cfg(unix)]
     {
-        if let Ok(root) = runtime_dir() {
-            fix_unix_exec_bits(&root);
-        }
+        fix_unix_exec_bits(base);
     }
 
     Ok(etag)

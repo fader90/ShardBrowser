@@ -10,8 +10,10 @@ function fixture() {
   const composer={isConnected:true,text:'你好'};
   const state={buttons:[],sourceText:'',firstText:'',firstValue:{},secondValue:{},status:{}};
   const context=vm.createContext({
+    readJson:()=>({}),DEFAULT_AI_CONFIG:{},connectionInputDefaults:{},
     performance,console:{info(){}},clearTimeout,
     remoteSync:{accountId:'10001@c.us',configVersion:'v1'},
+    translationUsesSyncConnection:()=>true,translationSharesSyncService:()=>false,
     translationServiceConfig:{requestMode:'docker'},
     translationConfig:{cacheEnabled:true,cacheTtlDays:15,outgoingSource:'zh-CN',outgoingTarget:'es'},
     aiConfig:{inputSecondaryLanguage:'es',inputQuaternaryLanguage:'zh-CN'},
@@ -31,7 +33,7 @@ function fixture() {
     copy:{pendingOutgoing:'翻译中',translateFailed:'失败',serviceUnavailable:'失败'},
     extensionRequest:message=>new Promise(resolve=>pending.push({message,resolve:text=>resolve({ok:true,result:text})})),
   });
-  for(const name of ['fetchTranslation','clearComposerTranslation','requestComposerTranslation','translateComposerInput','translateOutgoingAndSend']) {
+  for(const name of ['inputTranslationSettings','fetchTranslation','clearComposerTranslation','requestComposerTranslation','translateComposerInput','translateOutgoingAndSend']) {
     const start=source.search(new RegExp(`  (?:async )?function ${name}\\(`));
     const end=source.indexOf('\n  }',start)+4;
     assert.ok(start>=0 && end>start,name);

@@ -4,6 +4,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{atomic::{AtomicU8, Ordering}, Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -12,6 +13,59 @@ use url::Url;
 pub struct ProxyEngine {
     pub address: std::net::SocketAddr,
     shutdown: Option<oneshot::Sender<()>>,
+    diagnostics: Arc<EngineDiagnostics>,
+}
+
+#[derive(Default)]
+struct EngineDiagnostics {
+    issues: AtomicU8,
+}
+
+impl EngineDiagnostics {
+    // Keep only fixed categories. Engine logs may contain node addresses or
+    // credentials, so never retain or return their raw text.
+    fn observe(&self, message: &str) {
+        let message = message.to_ascii_lowercase();
+        let mut issues = 0;
+        if ["authentication failed", "authentication error", "auth failed", "invalid password", "status code: 403", "status code: 407"].iter().any(|value| message.contains(value)) {
+            issues |= 1;
+        }
+        if ["x509:", "failed to verify certificate", "tls: handshake", "certificate verify"].iter().any(|value| message.contains(value)) {
+            issues |= 2;
+        }
+        if ["no recent network activity", "handshake timeout", "handshake did not complete"].iter().any(|value| message.contains(value)) {
+            issues |= 4;
+        }
+        if ["no such host", "name resolution", "missing default domain resolver", "lookup failed"].iter().any(|value| message.contains(value)) {
+            issues |= 8;
+        }
+        if message.contains("connection refused") {
+            issues |= 16;
+        }
+        if ["network is unreachable", "no route to host", "network unreachable"].iter().any(|value| message.contains(value)) {
+            issues |= 32;
+        }
+        if message.contains("udp") && ["not supported", "unsupported", "command not supported"].iter().any(|value| message.contains(value)) {
+            issues |= 64;
+        }
+        if message.contains("outbound/hysteria2[") && message.contains("context deadline exceeded") {
+            issues |= 128;
+        }
+        self.issues.fetch_or(issues, Ordering::Relaxed);
+    }
+
+    fn hint(&self) -> Option<&'static str> {
+        let issues = self.issues.load(Ordering::Relaxed);
+        if issues & 1 != 0 { Some("代理认证失败，请核对 Hysteria2 认证字符串或后续代理用户名和密码") }
+        else if issues & 2 != 0 { Some("代理 TLS 证书校验或握手失败，请核对 SNI、证书与系统时间") }
+        else if issues & 64 != 0 { Some("前一跳不支持 UDP 转发，Hysteria2 的 QUIC 连接无法建立") }
+        else if issues & 4 != 0 { Some("Hysteria2 UDP/QUIC 握手超时，请检查节点 UDP 端口、网络 UDP 可达性及混淆配置") }
+        else if issues & 128 != 0 { Some("Hysteria2 连接超时，请检查节点 UDP 端口、UDP/QUIC 通路及 SNI、混淆配置") }
+        else if issues & 8 != 0 { Some("代理节点或目标域名解析失败") }
+        else if issues & 16 != 0 { Some("代理链连接被拒绝，请检查节点地址、端口及服务状态") }
+        else if issues & 32 != 0 { Some("代理链网络不可达，请检查前置节点和后续节点间的路由") }
+        else { None }
+    }
 }
 struct PrivateConfigDirectory(PathBuf);
 impl Drop for PrivateConfigDirectory {
@@ -113,7 +167,13 @@ pub(crate) fn outbound(proxy: &str, tag: &str, detour: Option<&str>) -> Result<V
         "hysteria2" => {
             value["type"] = json!("hysteria2");
             let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-            let auth = decode(url.username());
+            // Hysteria userpass authentication is one combined password.
+            // Accept both user:pass and the percent-encoded combined form.
+            let mut auth = decode(url.username());
+            if let Some(password) = url.password() {
+                auth.push(':');
+                auth.push_str(&decode(password));
+            }
             ensure!(
                 !auth.is_empty(),
                 "Hysteria 2 认证为空 / Hysteria 2 authentication is missing"
@@ -162,7 +222,7 @@ pub(crate) fn engine_config(
         "primary"
     };
     Ok(json!({
-        "log": { "disabled": true },
+        "log": { "level": "error", "timestamp": false },
         "inbounds": [{ "type": "mixed", "tag": "local", "listen": "127.0.0.1", "listen_port": port }],
         "outbounds": outbounds,
         "route": { "final": final_tag }
@@ -217,13 +277,27 @@ impl ProxyEngine {
             .arg(&config_path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         let mut child = command
             .spawn()
             .context("启动代理引擎失败 / Proxy engine could not start")?;
+        let diagnostics = Arc::new(EngineDiagnostics::default());
+        let stderr = child.stderr.take().context("Proxy engine error stream is missing")?;
+        let observer = diagnostics.clone();
+        let error_reader = tokio::spawn(async move {
+            let mut stderr = stderr;
+            let mut chunk = [0u8; 4096];
+            let mut tail = Vec::new();
+            while let Ok(size) = stderr.read(&mut chunk).await {
+                if size == 0 { break; }
+                tail.extend_from_slice(&chunk[..size]);
+                if tail.len() > 8192 { tail.drain(..tail.len() - 8192); }
+                observer.observe(&String::from_utf8_lossy(&tail));
+            }
+        });
         let mut ready = false;
         for _ in 0..100 {
             if child.try_wait()?.is_some() {
@@ -247,18 +321,28 @@ impl ProxyEngine {
         }
         if !ready {
             let _ = child.kill().await;
+            let _ = error_reader.await;
+            if let Some(hint) = diagnostics.hint() {
+                bail!("代理引擎未就绪：{hint}");
+            }
             bail!("代理引擎未就绪 / Proxy engine is not ready");
         }
         let (shutdown, mut stop) = oneshot::channel();
         tokio::spawn(async move {
             tokio::select! { _ = &mut stop => { let _ = child.kill().await; }, _ = child.wait() => {} }
             let _ = child.wait().await;
+            let _ = error_reader.await;
             drop(directory);
         });
         Ok(Self {
             address,
             shutdown: Some(shutdown),
+            diagnostics,
         })
+    }
+
+    pub fn diagnostic_hint(&self) -> Option<&'static str> {
+        self.diagnostics.hint()
     }
 
     pub fn into_shutdown(mut self) -> oneshot::Sender<()> {
@@ -516,6 +600,14 @@ mod tests {
     async fn tls_proxy_fixture(
         protocol: &str,
     ) -> (String, tokio::process::Child, PrivateConfigDirectory) {
+        tls_proxy_fixture_with_password(protocol, "fixture-auth").await
+    }
+
+    #[cfg(unix)]
+    async fn tls_proxy_fixture_with_password(
+        protocol: &str,
+        password: &str,
+    ) -> (String, tokio::process::Child, PrivateConfigDirectory) {
         let directory = PrivateConfigDirectory(
             std::env::temp_dir().join(format!("niuniu-tls-fixture-{}", uuid::Uuid::new_v4())),
         );
@@ -542,7 +634,7 @@ mod tests {
         };
         let inbound = if protocol == "hysteria2" {
             json!({ "type": "hysteria2", "listen": "127.0.0.1", "listen_port": port,
-                "users": [{ "password": "fixture-auth" }],
+                "users": [{ "password": password }],
                 "tls": { "enabled": true, "certificate_path": cert, "key_path": key } })
         } else {
             json!({ "type": "http", "listen": "127.0.0.1", "listen_port": port,
@@ -584,7 +676,8 @@ mod tests {
             "TLS fixture server must start"
         );
         let url = if protocol == "hysteria2" {
-            format!("hysteria2://fixture-auth@127.0.0.1:{port}?sni=localhost&insecure=1")
+            let auth = url::form_urlencoded::byte_serialize(password.as_bytes()).collect::<String>();
+            format!("hysteria2://{auth}@127.0.0.1:{port}?sni=localhost&insecure=1")
         } else {
             format!("https://fixture-user:fixture-auth@127.0.0.1:{port}?sni=localhost&insecure=1")
         };
@@ -641,6 +734,73 @@ mod tests {
         fixture.await.unwrap();
         let _ = server.kill().await;
         let _ = server.wait().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn actual_hysteria2_userpass_authentication_keeps_both_parts() {
+        let (hy, mut server, _directory) =
+            tls_proxy_fixture_with_password("hysteria2", "fixture-user:p+ass:word").await;
+        // Keep the userpass separator unescaped, as in official share links.
+        let mut parsed = Url::parse(&hy).unwrap();
+        parsed.set_username("fixture-user").unwrap();
+        parsed.set_password(Some("p%2Bass%3Aword")).unwrap();
+        let (destination, origin) = origin().await;
+        request(ProxyRoute { primary: parsed.to_string(), pre_proxy: None }, None, destination).await;
+        origin.await.unwrap();
+        let _ = server.kill().await;
+        let _ = server.wait().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn actual_hysteria2_auth_and_certificate_errors_are_diagnosed() {
+        let (hy, mut server, _directory) = tls_proxy_fixture("hysteria2").await;
+        for (node, expected) in [
+            (hy.replace("fixture-auth@", "wrong-auth@"), "认证失败"),
+            (hy.replace("insecure=1", "insecure=0"), "证书"),
+        ] {
+            let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let relay = ProxyEngine::start(ProxyRoute { primary: node, pre_proxy: None }, None).await.unwrap();
+            let client = reqwest::Client::builder()
+                .proxy(reqwest::Proxy::all(format!("http://{}", relay.address)).unwrap())
+                .timeout(Duration::from_secs(5)).build().unwrap();
+            let response = client.get(format!("http://{}/health", origin.local_addr().unwrap())).send().await;
+            assert!(!response.is_ok_and(|response| response.status().is_success()));
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if relay.diagnostic_hint().is_some_and(|hint| hint.contains(expected)) { break; }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.expect("The error must expose its engine cause, without raw credentials");
+            assert!(tokio::time::timeout(Duration::from_millis(50), origin.accept()).await.is_err());
+            let _ = relay.into_shutdown().send(());
+        }
+        let _ = server.kill().await;
+        let _ = server.wait().await;
+    }
+
+    #[test]
+    fn hysteria2_userpass_and_encoded_auth_are_equivalent() {
+        for url in [
+            "hysteria2://user:p%2Bass%3Aword@hy.example:443",
+            "hysteria2://user%3Ap%2Bass%3Aword@hy.example:443",
+        ] {
+            assert_eq!(outbound(url, "primary", None).unwrap()["password"], "user:p+ass:word");
+        }
+    }
+
+    #[test]
+    fn diagnostics_classify_quic_errors_without_retaining_secrets() {
+        let diagnostics = EngineDiagnostics::default();
+        diagnostics.observe("outbound/hysteria2[primary]: password=private-secret timeout: no recent network activity");
+        assert!(diagnostics.hint().unwrap().contains("UDP/QUIC"));
+        assert!(!diagnostics.hint().unwrap().contains("private-secret"));
+        diagnostics.observe("authentication failed, status code: 403");
+        assert!(diagnostics.hint().unwrap().contains("认证失败"));
+        let deadline = EngineDiagnostics::default();
+        deadline.observe("open connection using outbound/hysteria2[primary]: context deadline exceeded");
+        assert!(deadline.hint().unwrap().contains("Hysteria2 连接超时"));
     }
     #[test]
     fn encodes_https_and_hysteria_routes_without_losing_authentication() {

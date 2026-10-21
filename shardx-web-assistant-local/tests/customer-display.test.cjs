@@ -14,7 +14,9 @@ function functionSource(name) {
 }
 function fixture() {
   const defaults = Object.fromEntries(['showTags', 'showNote', 'showStage', 'showIntent', 'showSource', 'showStats', 'showImportant', 'floatingEnabled'].map(key => [key, true]));
+  const personal={customer:{}};
   const context = vm.createContext({
+    personal,personalSettings:()=>JSON.parse(JSON.stringify(personal)),savePersonalFields(){ },
     DEFAULT_CONTACT_DISPLAY_CONFIG: defaults,
     TAG_COLORS: ['#1677ff'], CONTACT_STAGES: ['新客户'], CONTACT_INTENTS: ['未评估'],
     copy: { note: '联系人备注', stage: '阶段', intent: '意向', source: '来源', important: '重点' },
@@ -28,7 +30,7 @@ function fixture() {
     function customerConversation() { return { key: selectedKey }; }
     function customerProfile() { return contactProfiles[selectedKey]; }
     function persistContactStore() { writes.push(JSON.parse(JSON.stringify({ profiles: contactProfiles, tags: tagCatalog }))); }
-    ${['cleanConversationTitle', 'normalizeContactKeyPart', 'normalizeContactDisplayConfig', 'normalizeContactProfiles', 'contactDisplayConfigForProfile', 'saveCustomerDisplaySetting', 'normalizeDeletedTagIds', 'normalizeTagCatalog', 'customerTagId', 'customerTagCatalog', 'migrateCustomerTagOwnership', 'moveTagCatalog', 'escapeHtml', 'contactTitleForProfile', 'contactMetaMarkup', 'profileForKey'].map(functionSource).join('\n')}
+    ${['cleanConversationTitle', 'normalizeContactKeyPart', 'normalizeContactDisplayConfig', 'personalCustomerFields', 'normalizeContactProfiles', 'contactDisplayConfigForProfile', 'saveCustomerDisplaySetting', 'normalizeDeletedTagIds', 'normalizeTagCatalog', 'customerTagId', 'customerTagCatalog', 'migrateCustomerTagOwnership', 'moveTagCatalog', 'escapeHtml', 'contactTitleForProfile', 'contactMetaMarkup', 'profileForKey'].map(functionSource).join('\n')}
     contactProfiles = normalizeContactProfiles({a:{note:'客户甲'},b:{note:'客户乙'}}, contactDisplayConfig);
   `, context);
   return context;
@@ -70,15 +72,17 @@ test('客户独立开关经保存及重新归一化后恢复', () => {
   assert.notEqual(reloaded.a.displayConfig, reloaded.b.displayConfig);
 });
 
-test('旧资料继承原全局值，客户独立配置优先，受管字段遵循服务端', () => {
+test('旧资料继承Docker默认值，个人客户显示开关仍可覆盖', () => {
   const c = fixture();
-  const migrated = c.normalizeContactProfiles({a:{}, b:{displayConfig:{showTags:true}}}, {showTags:false});
+  const migrated = c.normalizeContactProfiles({a:{}, b:{}}, {showTags:false});
   assert.equal(migrated.a.displayConfig.showTags, false);
-  assert.equal(migrated.b.displayConfig.showTags, true);
+  assert.equal(migrated.b.displayConfig.showTags, false);
   c.remoteSync.enabled = true; c.remoteSync.managed.customer = ['showTags'];
   c.contactDisplayConfig.showTags = false;
-  assert.equal(c.contactDisplayConfigForProfile(c.contactProfiles.b).showTags, false);
-  assert.equal(c.saveCustomerDisplaySetting({key:'a',account:'account'}, 'showTags', true), false);
+  c.personal.customer['account|b']={showTags:true};
+  assert.equal(c.personalCustomerFields('b').showTags, true);
+  assert.equal(c.contactDisplayConfigForProfile(c.contactProfiles.b).showTags, true);
+  assert.equal(c.saveCustomerDisplaySetting({key:'a',account:'account'}, 'showTags', true), true);
 });
 
 test('远程客户资料未关联登录账号或会话 JID 时不进行隐式名称绑定',()=>{
