@@ -5,6 +5,7 @@ const path=require('node:path');
 const {JSDOM}=require('jsdom');
 const html=fs.readFileSync(path.join(__dirname,'../admin/index.html'),'utf8');
 const source=fs.readFileSync(path.join(__dirname,'../admin/admin.js'),'utf8');
+const stylesheet=fs.readFileSync(path.join(__dirname,'../admin/admin.css'),'utf8');
 const defaults=JSON.parse(fs.readFileSync(path.join(__dirname,'../runtime-defaults.json'),'utf8'));
 const token='test-only-admin-ui-token-1234567890';
 const a='10001@c.us',b='10002@c.us',chat='20001@c.us';
@@ -23,6 +24,7 @@ function boot(override) {
     const body=JSON.parse(options.body),route=url.split('/').at(-1);calls.push({route,body,auth:options.headers.Authorization});
     let data=override?await override(route,body):undefined;
     if(data===undefined){
+      if(route==='connections')data={reports:[]};
       if(route==='overview')data={workspace:'default',accountCount:2,conversationCount:2,messageCount:104,lastBackupAt:Date.now()};
       if(route==='runtime-config')data={pathConfigured:true,stale:false,config:{ai:{contextMessageCount:'all'},backup:{enabled:true,autoBackup:true,intervalSeconds:5}}};
       if(route==='secrets')data={pathConfigured:true,stale:false,configured:{},overridden:{}};
@@ -201,6 +203,31 @@ test('系统配置页读取业务热配置并保存校验后的 JSON，不触碰
   }finally{f.dom.window.close();}
 });
 
+test('聊天记录支持全屏查看并可通过按钮或 Esc 退出',async()=>{
+  const f=boot();try{
+    await f.login();
+    f.$('open-messages').click();
+    await wait(()=>f.$('messages-fullscreen-toggle').isConnected && f.$('read-count').textContent.includes('100 / 102'));
+    const toggle=f.$('messages-fullscreen-toggle');
+    const messageCount=f.$('messages').querySelectorAll('.message').length;
+    assert.equal(messageCount,100);
+    assert.equal(f.w.document.body.classList.contains('message-fullscreen'),false);
+    toggle.click();
+    assert.equal(f.w.document.body.classList.contains('message-fullscreen'),true);
+    assert.equal(f.$('messages').querySelectorAll('.message').length,messageCount,'全屏缩放只调整视图，不移除聊天数据');
+    assert.match(stylesheet,/body\.message-fullscreen #console>\.sidebar\{display:none\}/,'全屏时隐藏侧栏，避免挤占聊天内容区高度');
+    assert.equal(toggle.getAttribute('aria-pressed'),'true');
+    assert.match(toggle.textContent,/退出全屏/);
+    f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    assert.equal(f.w.document.body.classList.contains('message-fullscreen'),false);
+    assert.equal(toggle.getAttribute('aria-pressed'),'false');
+    toggle.click();
+    assert.equal(f.w.document.body.classList.contains('message-fullscreen'),true);
+    toggle.click();
+    assert.equal(f.w.document.body.classList.contains('message-fullscreen'),false);
+  }finally{f.dom.window.close();}
+});
+
 test('系统配置支持显式表单开关输入和配置文件双模式，均保存到同一热配置接口',async()=>{
   const f=boot();try{
     await f.login();f.$('config-nav').click();await wait(()=>f.$('runtime-config-status').textContent.includes('已读取当前业务热配置'));
@@ -292,7 +319,7 @@ test('空覆盖展示完整缺省值，一键补齐只填写缺失字段且保�
   try{
     await f.login();f.$('config-nav').click();await wait(()=>f.$('runtime-config-json').value.includes('0.7'));
     const get=key=>f.w.document.querySelector('[data-config-field="'+key+'"]');
-    for(const key of ['ai.sourceLanguage','ai.thinkingMode','ai.inputPrimaryLanguage','ai.inputTertiaryLanguage','ai.ttsProvider','ai.ttsFormat','ai.ttsVoice','ai.ttsSpeakingRate','ai.rolePrompt','ai.replyPrompt','translation.incomingSource'])assert.ok(get(key).value,key);
+    for(const key of ['ai.sourceLanguage','ai.thinkingMode','translation.inputPrimaryLanguage','translation.inputTertiaryLanguage','ai.ttsProvider','ai.ttsFormat','ai.ttsVoice','ai.ttsSpeakingRate','ai.rolePrompt','ai.replyPrompt','translation.incomingSource'])assert.ok(get(key).value,key);
     assert.equal(get('ai.temperature').value,'0.7');
     assert.equal(get('ai.ttsSampleRate').value,'24000');
     assert.deepEqual(JSON.parse(f.$('runtime-config-json').value),{ai:{temperature:0.7}});
@@ -341,14 +368,15 @@ test('SOCKS5 开关反映环境配置，可热关闭、重新设置并恢复启�
     assert.equal(secretPanel.hidden,false);assert.match(secretPanel.textContent,/SOCKS5 代理开关/);
     assert.equal(toggle.checked,true);assert.match(f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent,/来自启动环境/);
     toggle.checked=false;toggle.dispatchEvent(new f.w.Event('change',{bubbles:true}));
-    f.$('secret-config-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('SOCKS5 代理开关已更新'));
+    await wait(()=>!enabled && f.$('runtime-config-status').textContent.includes('SOCKS5 代理已关闭'));
     let save=f.calls.filter(call=>call.route==='secrets'&&call.body.config).at(-1);
     assert.equal(save.body.config.SOCKS5_PROXY,'');assert.equal(toggle.checked,false);assert.equal(enabled,false);assert.equal(overridden,true);
     assert.match(f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent,/已关闭/);
     toggle.checked=true;toggle.dispatchEvent(new f.w.Event('change',{bubbles:true}));
     f.$('secret-config-save').click();await tick();
     assert.equal(f.calls.filter(call=>call.route==='secrets'&&call.body.config).length,1,'未填写代理地址不得保存启用状态');
-    address.value='socks5://new-proxy.test:1080';f.$('secret-config-save').click();await wait(()=>f.$('runtime-config-status').textContent.includes('SOCKS5 代理开关已更新'));
+    assert.equal(toggle.checked,false,'没有代理地址时立即恢复关闭状态');
+    address.value='socks5://new-proxy.test:1080';toggle.checked=true;toggle.dispatchEvent(new f.w.Event('change',{bubbles:true}));await wait(()=>enabled && f.$('runtime-config-status').textContent.includes('SOCKS5 代理已启用'));
     save=f.calls.filter(call=>call.route==='secrets'&&call.body.config).at(-1);assert.equal(save.body.config.SOCKS5_PROXY,'socks5://new-proxy.test:1080');assert.equal(toggle.checked,true);
     const restore=f.w.document.querySelector('[data-clear-secret="SOCKS5_PROXY"]');assert.equal(restore.textContent,'恢复启动环境设置');restore.click();await wait(()=>!overridden && toggle.checked && f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent.includes('来自启动环境'));
     assert.equal(enabled,true);assert.match(f.w.document.querySelector('[data-secret-status="SOCKS5_PROXY"]').textContent,/来自启动环境/);
@@ -364,3 +392,16 @@ test('退出与401失效清理令牌和已显示的账号、客户、消息内�
     assert.equal(f.w.sessionStorage.length,0);
   }finally{f.dom.window.close();}
 });
+
+ test('系统配置展示三套连接与数据去向，离线报告不显示绿色可用',async()=>{
+  const f=boot(async(route)=>route==='connections'?{reports:[{accountId:a,clientId:'sample-device',extensionVersion:'1.7.32',lastSeen:Date.now(),stale:false,connections:[{key:'translation',mode:'docker',url:'http://10.0.0.10:8999',location:'local',status:'ok',latencyMs:8},{key:'ai',mode:'docker',url:'http://10.0.0.10:8999',location:'local',status:'error',latencyMs:null},{key:'sync',mode:'docker',url:'https://remote.example',location:'remote',status:'ok',latencyMs:80}],backup:{enabled:true,autoBackup:true}}]}:undefined);
+  try{await f.login();f.$('config-nav').click();await wait(()=>f.$('connections-list').textContent.includes('remote.example'));
+   assert.match(f.$('connections-list').textContent,/普通翻译 · 本地 Docker · 可用/);
+   assert.match(f.$('connections-list').textContent,/资料 \/ 聊天同步 · 远程服务/);
+   assert.doesNotMatch(f.$('connections-list').textContent,/10001@c.us|sample-device|最近上报|插件 1/);
+   assert.equal(f.w.document.querySelector('[data-secret-field="TRANSLATION_DOCKER_URL"]').value,'http://10.0.0.10:8999');
+   assert.equal(f.w.document.querySelectorAll('.connection-route i[data-status=ok]').length,2);
+   assert.equal(f.w.document.querySelectorAll('[data-config-field="ai.inputTranslationMode"]').length,0);
+   assert.equal(f.w.document.querySelector('[data-config-field="translation.inputTranslationMode"]').options.length,3);
+  }finally{f.dom.window.close();}
+ });

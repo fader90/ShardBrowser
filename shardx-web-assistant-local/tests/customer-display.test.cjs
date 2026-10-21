@@ -145,3 +145,32 @@ test('已同步客户的联系统计变化立即入队，未变更不重复写�
   c.remoteSync.ready=false;c.updateCurrentContactStats([{}],true);assert.equal(c.writes.length,1);
   c.remoteSync.ready=true;c.remoteSync.records={};c.updateCurrentContactStats([{}],true);assert.equal(c.writes.length,1);
 });
+
+test('刷新时等待资料来源确定，远程初始化期间不闪现旧本地客户资料；连接失败仍解除启动等待',async()=>{
+  const start=source.indexOf('  async function initializeRemoteSync(');
+  const initialize=source.slice(start,source.indexOf('\n  }',start)+4);
+  for(const remote of [false,true]){
+    let resolveStatus,resolveSnapshot,syncStarted;
+    const status=new Promise(resolve=>{resolveStatus=resolve;});
+    const snapshot=new Promise(resolve=>{resolveSnapshot=resolve;});
+    const started=new Promise(resolve=>{syncStarted=resolve;});
+    const c=vm.createContext({contactStoreModeReady:false,remoteSync:{enabled:false},contactProfiles:{legacy:{note:'SAMPLE legacy'}},contactTags:{},
+      extensionRequest:()=>status,runRemoteSync:()=>{syncStarted();return snapshot;},rowsRead:0,
+      contactListRows:()=>{c.rowsRead++;return [];},updateContactListLayout(){},renderConversationHeaderTitle(){},
+      panel:{querySelector:()=>({classList:{contains:()=>true}})},updateSyncStatus(){},setInterval(){},window:{addEventListener(){}}});
+    vm.runInContext(functionSource('scanContactList')+'\n'+initialize,c);
+    c.scanContactList();assert.equal(c.rowsRead,0);
+    const pending=c.initializeRemoteSync();
+    resolveStatus({ok:true,enabled:remote,configured:remote});
+    if(remote){
+      await started;
+      assert.equal(Object.keys(c.contactProfiles).length,0,'legacy profiles must not be rendered as remote account data');
+      c.scanContactList();assert.equal(c.rowsRead,0);
+      resolveSnapshot();
+    }
+    await pending;
+    assert.equal(c.contactStoreModeReady,true);assert.equal(c.rowsRead,1);
+  }
+  const c=vm.createContext({contactStoreModeReady:false,remoteSync:{},extensionRequest:async()=>{throw Error('SAMPLE offline');},scanContactList(){c.scanned=true;},setInterval(){},window:{addEventListener(){}}});
+  vm.runInContext(initialize,c);await c.initializeRemoteSync();assert.equal(c.contactStoreModeReady,true);assert.equal(c.scanned,true);
+});

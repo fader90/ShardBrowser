@@ -34,6 +34,94 @@ const waitFor=async(page,selector,text)=>page.waitForFunction(({selector,text})=
 
 const adminRequest = (base, path, body) => fetch(base + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
 
+async function routeFixture(t) {
+  const f = await fixture(t);
+  const config = { enabled: true, rotation_enabled: false, selected_proxy_id: 'chain-main', pre_proxy_id: 'chain-pre', geo_provider: 'ipwho.is', proxies: [
+    { id: 'chain-main', label: '日本 · 东京', endpoint: 'socks5://main.example:1080' },
+    { id: 'chain-pre', label: 'Hysteria2 · 入口', endpoint: 'hysteria2://pre.example:443?insecure=1', password: 'test-only-secret' },
+    { id: 'chain-other', label: '香港 · 备用', endpoint: 'https://other.example:443' },
+  ] };
+  assert.equal((await adminRequest(f.base, '/v1/admin/network-config', config)).status, 200);
+  await f.start(); await f.page.locator('#network-nav').click(); await f.page.locator('#network-config-edit').click();
+  await f.page.locator('#network-config-dialog').waitFor({ state: 'visible' });
+  return f;
+}
+
+test('route flow shows ordered pre and main, measured lights, node and end-to-end latency, and responsive layout', async t => {
+  const { page } = await routeFixture(t);
+  const preview = page.locator('#route-chain-preview');
+  assert.deepEqual(await preview.locator('.route-flow strong').allTextContents(), ['客户端', 'Hysteria2 · 入口', '日本 · 东京', '目标网站']);
+  assert.equal(await preview.locator('.route-flow-arrow').count(), 3);
+  assert.equal(await preview.locator('.route-chain-result .node-state').getAttribute('data-state'), 'idle');
+  let chainBody;
+  await page.route('**/v1/admin/network-routes/test', async route => {
+    chainBody = route.request().postDataJSON(); await new Promise(resolve => setTimeout(resolve, 250));
+    await route.fulfill({ json: { status: 'available', latency_ms: 128, exit_ip: '203.0.113.19', checked_at: new Date().toISOString() } });
+  });
+  await preview.locator('#route-chain-test').click();
+  await preview.locator('.route-chain-result .node-state[data-state="checking"]').waitFor();
+  await waitFor(page, '#route-chain-preview .route-chain-result', '128 ms');
+  assert.deepEqual(chainBody, { selected_proxy_id: 'chain-main', pre_proxy_id: 'chain-pre' });
+  assert.equal(await preview.locator('.route-chain-result .node-state').getAttribute('data-state'), 'available');
+  assert.equal(await preview.locator('.route-node-health .node-state[data-state="available"]').count(), 0);
+  await page.route('**/v1/admin/network-config/test', route => route.fulfill({ json: { status: 'available', latency_ms: 42, exit_ip: '203.0.113.18', checked_at: new Date().toISOString() } }));
+  await preview.locator('[data-role="pre"]').getByRole('button', { name: '验证节点' }).click();
+  await waitFor(page, '#route-chain-preview [data-role="pre"]', '42 ms');
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  if (process.env.NIUNIU_ROUTE_SCREENSHOT) await page.locator('#network-config-dialog').screenshot({ path: process.env.NIUNIU_ROUTE_SCREENSHOT });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => { const el = document.querySelector('.route-flow'); return el.scrollWidth <= el.clientWidth; }), true);
+  if (process.env.NIUNIU_ROUTE_SCREENSHOT) await page.locator('#network-config-dialog').screenshot({ path: process.env.NIUNIU_ROUTE_SCREENSHOT + '.mobile.png' });
+  await page.locator('#network-pre-proxy').selectOption('');
+  await waitFor(page, '#route-chain-preview', '请先选择具体节点');
+  assert.equal(await preview.locator('#route-chain-test').isDisabled(), true);
+  assert.equal(await preview.locator('.route-chain-result .node-state').getAttribute('data-state'), 'idle');
+  await page.locator('#network-config-save').click(); await waitFor(page, '#network-config-error', '请先选择具体节点');
+});
+
+test('rotation tests each candidate once and clears stale results when the route changes', async t => {
+  const { page } = await routeFixture(t), preview = page.locator('#route-chain-preview');
+  await page.locator('#network-rotation-enabled').check();
+  assert.equal(await preview.locator('.route-chain-entry').count(), 2, 'pre node excluded from rotation');
+  const seen = [];
+  await page.route('**/v1/admin/network-routes/test', async route => {
+    seen.push(route.request().postDataJSON());
+    await route.fulfill({ json: { status: seen.length === 1 ? 'available' : 'timeout', latency_ms: seen.length === 1 ? 90 : null, exit_ip: seen.length === 1 ? '203.0.113.19' : null, error: seen.length === 1 ? null : '验证超时' } });
+  });
+  await preview.locator('#route-chain-test').click();
+  await waitFor(page, '#route-chain-preview', '验证超时');
+  assert.equal(seen.length, 2); assert.ok(seen.every(body => body.pre_proxy_id === 'chain-pre' && body.selected_proxy_id !== 'chain-pre'));
+  assert.equal(await preview.locator('.route-chain-result .node-state[data-state="available"]').count(), 1);
+  assert.equal(await preview.locator('.route-chain-result .node-state[data-state="timeout"]').count(), 1);
+  await page.locator('#network-pre-proxy-enabled').uncheck();
+  assert.equal(await preview.locator('.route-chain-entry').count(), 3);
+  assert.equal(await preview.locator('.route-chain-result .node-state[data-state="idle"]').count(), 3);
+  assert.equal(await preview.locator('[data-role="pre"]').count(), 0);
+});
+
+test('changing and closing a route cancels pending probes and ignores late responses', async t => {
+  const { page } = await routeFixture(t), preview = page.locator('#route-chain-preview');
+  let requests = 0;
+  await page.route('**/v1/admin/network-routes/test', async route => {
+    requests++; await new Promise(resolve => setTimeout(resolve, 450));
+    await route.fulfill({ json: { status: 'available', latency_ms: 777, exit_ip: '203.0.113.19' } }).catch(() => {});
+  });
+  await preview.locator('#route-chain-test').click();
+  await preview.locator('.route-chain-result .node-state[data-state="checking"]').waitFor();
+  await page.locator('#network-selected-proxy').selectOption('chain-other');
+  await page.waitForTimeout(550);
+  assert.equal(await preview.locator('.route-chain-result .node-state').getAttribute('data-state'), 'idle');
+  assert.doesNotMatch(await preview.innerText(), /777/);
+  await preview.locator('#route-chain-test').click();
+  await preview.getByRole('button', { name: '取消验证' }).click();
+  await preview.locator('.route-chain-result .node-state[data-state="cancelled"]').waitFor();
+  await preview.locator('#route-chain-test').click();
+  await page.locator('[data-close="network-config-dialog"]').first().click();
+  await page.waitForTimeout(550);
+  assert.equal(await preview.locator('.route-chain-entry').count(), 0);
+  assert.ok(requests >= 2);
+});
+
 test('thousand-node library filters, paginates and keeps the authorization homepage compact', async t => {
   const f = await fixture(t), { page, base } = f;
   const proxies = Array.from({ length: 1000 }, (_, i) => ({ id: 'ui-node-' + i, label: `${i % 2 ? '日本' : '香港'}-${String(i).padStart(4,'0')}`, endpoint: `socks5://proxy${i}.example:1080`, password: 'private-test-pass' }));

@@ -1,6 +1,20 @@
 # niuniu AI 助手 Docker 服务
 
-当前发布：Docker **1.6.28**、独立插件 **1.7.27**、桌面程序 **2.1.1**。`GET /health` 返回 `service: "niuniu-gateway"` 和 `version: "1.6.28"`；桌面安装包内置插件版本以桌面包说明为准。
+当前统一版 **1.6.35**。只保留一份服务ZIP，本地和远程通过`.env`设置监听地址、端口与三套连接。详细中文示例见`.env.example`及`DEPLOYMENT.md`。插件1.7.35默认：普通翻译/AI=http://10.0.0.10:8999，客户资料/聊天=https://browser.88honpay.com。
+
+当前发布：Docker **1.6.31**、远程插件 **1.7.27**、本地 Docker 插件 **1.7.28**、桌面程序 **2.1.1**。`GET /health` 返回 `service: "niuniu-gateway"` 和 `version: "1.6.31"`；桌面安装包内置插件版本以桌面包说明为准。
+
+## 1.6.31 SOCKS5 代理关闭立即保存
+
+系统配置页的 SOCKS5 开关现在在切换时立即保存：关闭会写入空值覆盖启动环境中的 `SOCKS5_PROXY`，开启时需填写代理地址。即使 `.env` 中仍有代理地址，关闭后后续上游请求也会直连。
+
+## 1.6.30 本地局域网服务与密钥配置
+
+本地 Docker 包默认绑定 `10.0.0.10:8999`，配套本地插件使用相同地址。系统配置页的“服务端密钥与上游地址”区域默认收起；展开后可管理 SOCKS5 开关和地址。首次部署的 `SOCKS5_PROXY` 为空，代理默认关闭。
+
+## 1.6.29 Docker 文件权限修复
+
+修复本地解压或复制服务包后，容器以 UID 1000 启动时无法读取 `/app/server.js` 的问题。服务 ZIP 显式写入可读文件权限；Docker 镜像构建时也会统一设置 `/app` 目录和文件权限。升级时使用 `docker compose up -d --build --force-recreate` 重建并替换旧容器。
 
 ## 1.6.28 代理开关在两种配置模式下均可见
 
@@ -44,19 +58,19 @@ Docker 模式使用插件最近同步的热配置版本标记，避免每条翻�
 
 普通翻译增加中西双向测试按钮，测试使用已保存配置。默认主服务为智谱，失败后依次使用 Groq、Google、Gemini。Google 配置 `GOOGLE_TRANSLATE_API_KEY` 后使用官方 Cloud Translation v2；未配置时使用免费兼容接口。翻译日志不记录聊天正文、密钥或代理凭据。
 
-已有服务升级保留 .env、config/runtime.json 和数据卷，将新代码、runtime-defaults.json、scripts/check-config.mjs 与依赖锁文件一同更新后执行 `docker compose up -d --build`。详细步骤见 [配置与翻译修复说明](CONFIG_TRANSLATION_FIX.md)。
+已有服务升级保留 `.env`、`config/runtime.json`、`WORKSPACE_ID` 和 `DATA_DIR`。旧版命名卷先按 [部署说明](DEPLOYMENT.md) 迁移并校验，再执行 `docker compose build --pull=false` 和 `docker compose up -d --force-recreate`。详细步骤见 [配置与翻译修复说明](CONFIG_TRANSLATION_FIX.md)。
 
 ## 1.6.14 Docker SOCKS5 上游代理
 
 - Docker 服务通过 `SOCKS5_PROXY` 代理 Google、Gemini、OpenAI、Groq 和 Google Cloud TTS 的上游请求；智谱翻译（含兜底）和模型列表固定直连，包括自定义 `ZHIPU_API_BASE_URL`。格式为 `socks5://host:port`，认证时使用 URL 编码的 `socks5://user:password@host:port`。
 - 可在 `.env` 中设置 `SOCKS5_PROXY`，也可在 `config/runtime.json` 的 `secrets.SOCKS5_PROXY` 中热更新。配置值只保存在服务端；`POST /v1/service/status` 仅显示是否配置及格式是否有效。
-- `.env` 变化需要 `docker compose up -d --force-recreate`；`runtime.json.secrets` 变化下一次上游请求生效。更新代码与依赖需执行 `docker compose up -d --build`，保留原 `.env`、`runtime.json` 和数据卷。
+- `.env` 变化需要 `docker compose up -d --force-recreate`；`runtime.json.secrets` 变化下一次上游请求生效。更新代码与依赖先执行 `docker compose build --pull=false`，再执行 `docker compose up -d --force-recreate`，保留原 `.env`、`runtime.json` 和 `DATA_DIR`。
 
 ## 1.6.13 8787 直接修改热配置
 
 8787 新增“系统配置”页面。页面提供“显式配置”和“配置文件”两种入口：显式配置用开关、下拉框、数字输入和提示词输入调整常用业务字段，只提交实际改动的字段；配置文件模式可直接编辑完整 `runtime.json` 业务区，适合批量调整或设置表单未展示的字段。两种入口共用服务端字段、类型和范围校验，并以原子方式替换配置文件；保存后下一次相关请求生效，不需要重启。业务 JSON 不回显 `_comments` 或 `secrets`；页面底部另有密钥与上游地址的只写管理区，只显示配置状态，不回显已有值。访问令牌、端口、数据库路径、工作空间、Compose/Dockerfile 参数仍不在页面修改。
 
-首次使用需让 Compose 的项目目录以可写方式挂载（当前 `docker-compose.yml` 已移除 `:ro`）。如果 Linux 服务器使用非 UID 1000 的部署用户，确保项目目录和 `config/runtime.json` 对容器运行用户可写；保存失败会在页面显示原因，不会覆盖旧文件。升级时保留 `.env`、`runtime.json` 和数据卷。
+首次使用需让 Compose 的项目目录以可写方式挂载（当前 `docker-compose.yml` 已移除 `:ro`）。如果 Linux 服务器使用非 UID 1000 的部署用户，确保项目目录和 `config/runtime.json` 对容器运行用户可写；保存失败会在页面显示原因，不会覆盖旧文件。升级时保留 `.env`、`runtime.json` 和 `DATA_DIR`。
 
 ## 1.6.13 自动备份与查看端更新
 
@@ -94,7 +108,7 @@ Docker 模式使用插件最近同步的热配置版本标记，避免每条翻�
 
 本轮新增all类型需先执行一次 `docker compose up -d --build`，并重新加载扩展/刷新WhatsApp；之后提示词与缓存开关继续支持热更新。插件升级会清理一次本地AI请求缓存；识别连接账号后清理一次账号级Docker共享缓存。历史客户/聊天与已保存消息译文保留。完整说明见插件README新增版本章节。
 
-当前服务版本：1.6.28。服务器端可视化客户资料与聊天备份管理台。
+当前服务版本：1.6.31。服务器端可视化客户资料与聊天备份管理台。
 
 ## 中文配置与热更新
 
@@ -154,7 +168,7 @@ CACHE_MAX_ENTRIES_PER_NAMESPACE=100000
 
 `.env` 中八个默认/兜底模型和两个缓存参数支持热更新。修改模型在下一状态/AI请求读取；缓存TTL和容量在下一次缓存写入应用。Compose以可写方式挂载项目目录，管理台和编辑器的原子替换都能生效。`runtime.json.ai` 明确指定的模型优先于.env；希望跟随.env时删除对应JSON字段。`secrets` 区可热覆盖Key与上游URL，未设置的字段继承启动环境/默认值，不要填写空占位。
 
-当前插件 `v1.7.27` 会读取 Docker `1.6.28` 的服务配置；选择“Docker 服务端”后，文本、语音模型、SOCKS5 出口和 Gemini TTS 配置跟随服务端热更新，浏览器直连模式仍可独立选择模型。
+本地 Docker 插件 `v1.7.28` 会读取 Docker `1.6.31` 的服务配置；选择“Docker 服务端”后，文本、语音模型、SOCKS5 出口和 Gemini TTS 配置跟随服务端热更新，浏览器直连模式仍可独立选择模型。远程插件版为 `v1.7.27`。
 
 `*_FALLBACK_TEXT_MODEL` 和 `*_FALLBACK_VOICE_MODEL` 是实际调用失败后的兜底模型。主模型发生超时、限流、模型不存在、上游错误或没有返回内容时，服务端最多自动降级一次；上游返回 401/403、服务端未配置 Key，或主模型与兜底模型相同时不会重复请求。切换过程会记录 `ai_model_fallback`，兜底仍失败时记录 `ai_model_fallback_failed`。
 
@@ -166,7 +180,7 @@ docker compose ps
 curl http://127.0.0.1:8787/health
 ```
 
-首次部署/本轮升级执行 `docker compose up -d --build`。之后修改热字段无需重启；`.env` 中令牌、发布IP、工作空间及环境Key/URL修改后运行 `docker compose up -d --force-recreate`；也可将Key/URL写入secrets热覆盖。代码/依赖更新需`--build`。`PORT=8787` 和 `DB_PATH=/data/cache.db` 在当前Dockerfile固定，单独在.env添加这两个变量不会改变Compose。完整说明见中文配置文档。
+首次部署/本轮升级先执行 `docker compose build --pull=false`，再执行 `docker compose up -d --force-recreate`。之后修改热字段无需重启；`.env` 中令牌、发布IP、工作空间及环境Key/URL修改后运行 `docker compose up -d --force-recreate`；也可将Key/URL写入secrets热覆盖。代码/依赖更新需重新构建。`PORT=8787` 和 `DB_PATH=/data/cache.db` 在当前Dockerfile固定，单独在.env添加这两个变量不会改变Compose。完整说明见中文配置文档。
 
 停止服务：
 
@@ -174,7 +188,7 @@ curl http://127.0.0.1:8787/health
 docker compose down
 ```
 
-默认使用 Docker 命名卷 `liaoyi-cache-data` 保存 `/data/cache.db`。执行 `docker compose down` 不会删除数据；只有显式增加 `-v` 才会删除命名卷。
+1.6.40起默认通过宿主机目录 `/app/ws-ai-docker/data` 保存数据库（容器路径 `/data/cache.db`）。删除或重建容器不会删除宿主机目录。升级时如果旧数据还在 Docker 命名卷，先按 [部署说明](DEPLOYMENT.md) 运行 `scripts/migrate-data-volume.sh`；脚本验证新副本后保留旧卷，不要执行 `docker compose down -v`。
 
 ## 扩展配置
 

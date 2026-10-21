@@ -1,8 +1,111 @@
-# niuniu 永久资料、聊天备份与热配置（1.6.28）
+# niuniu 统一 Docker 部署（1.6.41）
 
-当前发布：Docker **1.6.28**、独立插件 **1.7.27**、桌面程序 **2.1.1**。桌面包内置插件版本以桌面包说明为准。
+从1.6.35起只发布一份服务ZIP；本地与远程使用相同代码、相同Compose文件，地址与端口由`.env`决定。一份插件默认普通翻译与AI使用`http://10.0.0.10:8999`，客户资料/聊天同步使用`https://browser.88honpay.com`。
 
-升级后执行 `curl -fsS http://127.0.0.1:8787/health`，应返回 `service: "niuniu-gateway"`、`version: "1.6.28"`。仅更新插件或文档不会更新正在运行的服务器；服务端代码更新后需在原部署目录执行 `docker compose up -d --build`，保留原配置和数据卷。
+## Docker 基础镜像 401
+
+如果构建日志出现下面这类错误：
+
+```text
+failed to resolve source metadata for docker.io/library/node:22-bookworm-slim
+... docker.fnnas.com ... 401 Unauthorized
+```
+
+这不是本服务 Dockerfile 或 Node 依赖错误，而是远程 Docker 守护进程把 Docker Hub 请求转发到 `docker.fnnas.com`，该镜像代理拒绝了匿名 `HEAD` 请求。
+
+在发生错误的 Docker 主机上检查：
+
+```sh
+docker info | sed -n '/Registry Mirrors:/,/Live Restore/p'
+docker pull docker.io/library/node:22-bookworm-slim
+```
+
+如果输出包含 `docker.fnnas.com`，在 NAS 的 Docker/容器引擎设置中删除该 Registry Mirror，或修正该镜像代理的认证配置，然后重启 Docker 引擎。Linux 主机通常检查 `/etc/docker/daemon.json` 中的 `registry-mirrors`，修改后执行：
+
+```sh
+sudo systemctl restart docker
+docker pull docker.io/library/node:22-bookworm-slim
+docker compose build --pull
+```
+
+如果镜像已经由管理员预先拉取成功，可以在镜像缓存不变的前提下暂时执行 `docker compose build --pull=false`；没有本地镜像缓存时，必须先修复镜像源或从可信的 Docker Hub 网络执行 `docker pull` 后再构建。不要把 `docker.fnnas.com` 写进本项目的 `.env`，它是 Docker 引擎级设置，不是应用配置。
+
+## 首次部署：本地
+
+复制`.env.example`为`.env`，设置至少24字符的`CACHE_API_TOKEN`，再设置：
+
+```dotenv
+PUBLISH_ADDRESS=0.0.0.0
+PUBLISH_PORT=8999
+CONTAINER_NAME=niuniu-local-ai-docker-8999
+COMPOSE_PROJECT_NAME=niuniu-local-ai-docker-8999
+```
+
+执行`docker compose up -d --build`。本机局域网IP为10.0.0.10时，访问`http://10.0.0.10:8999/admin/`；部署到其他机器时填写该机器真实IP。0.0.0.0是监听地址，不能作为插件服务地址。
+
+## 首次部署：远程
+
+同一份ZIP复制到远程独立目录，`.env`填写：
+
+```dotenv
+PUBLISH_ADDRESS=127.0.0.1
+PUBLISH_PORT=8787
+CONTAINER_NAME=niuniu-remote-ai
+COMPOSE_PROJECT_NAME=niuniu-remote-ai
+```
+
+设置远程自己的`CACHE_API_TOKEN`，HTTPS反向代理转发到127.0.0.1:8787，对外域名例如`https://browser.88honpay.com`。本地与远程分别使用自己的配置与`DATA_DIR`。
+
+## 插件连接目标
+
+默认三套连接分别为：普通翻译=http://10.0.0.10:8999，AI=http://10.0.0.10:8999，资料/聊天=https://browser.88honpay.com。插件已预置访问令牌；每个目标服务的CACHE_API_TOKEN必须与插件该项令牌一致，不同服务也可分别改用不同令牌。
+
+后台下发连接时，按`.env.example`模式B分别填写`TRANSLATION_DOCKER_URL/TOKEN`、`AI_DOCKER_URL/TOKEN`、`SYNC_DOCKER_URL/TOKEN`。若三项共用同一实际服务，只填`DOCKER_SERVICE_URL`即可，默认使用本服务CACHE_API_TOKEN；若统一地址指向其他服务，则填写DOCKER_SERVICE_TOKEN为该目标的真实令牌。单项显式地址优先，跨地址不会继承统一令牌。首次连接至少需要插件能访问当前管理源；后台无法给尚未连接的插件自动建立连接。
+
+## 已有部署升级与数据迁移
+
+1.6.40起数据库使用宿主机 bind mount，默认目录为`/app/ws-ai-docker/data`，容器内路径仍是`/data/cache.db`。删除或重建容器不会删除宿主机数据。旧版本的聊天、客户资料和缓存可能还在Docker命名卷中，升级前必须先迁移；脚本会停止旧容器、复制整个`/data`（包括SQLite WAL文件）、检查`integrity_check`，再将目录原子放到目标位置。失败会清理临时副本并重新启动旧容器；旧Docker卷始终保留。
+
+先在原部署目录解压新包，保留现有`.env`和`config/runtime.json`：
+
+```sh
+cd /app/ws-ai-docker
+unzip -o liaoyi-ai-assistant-docker-server-1.6.41.zip \
+  -x 'liaoyi-ai-assistant-docker/.env' 'liaoyi-ai-assistant-docker/config/runtime.json'
+cd /app/ws-ai-docker/liaoyi-ai-assistant-docker
+sh scripts/migrate-data-volume.sh liaoyi-shared-cache /app/ws-ai-docker/data
+```
+
+若容器名不是`liaoyi-shared-cache`，将第一个参数换成实际名称。可用`docker ps -a --format '{{.Names}}'`查看。迁移期间旧容器会停止；成功后在原`.env`中确认`DATA_DIR=/app/ws-ai-docker/data`，并保留原有`PUBLISH_ADDRESS`、`PUBLISH_PORT`、`CONTAINER_NAME`、`COMPOSE_PROJECT_NAME`、`WORKSPACE_ID`和令牌，然后执行：
+
+```sh
+docker compose build --pull=false
+docker compose up -d --force-recreate
+curl -fsS http://127.0.0.1:8787/health
+docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Source}}{{end}}{{end}}' liaoyi-shared-cache
+```
+
+挂载检查应显示`bind /app/ws-ai-docker/data`。本地8999部署把健康检查地址改为`http://127.0.0.1:8999/health`。确认后台聊天和客户资料可见后，再自行决定是否清理旧卷；本次升级不需要、也不会删除旧卷。不要执行`docker compose down -v`，不要让两个服务共用数据库目录。
+
+## 不同服务版本并行运行
+
+Compose用“项目名 + 服务名”识别服务，`CONTAINER_NAME`只设置Docker显示的容器名。1.6.37起，显式`COMPOSE_PROJECT_NAME`优先；未设置时，自定义`CONTAINER_NAME`自动作为Compose项目名；两者都未设置时沿用`liaoyi-ai-assistant-docker`兼容旧目录。容器名为`niuniu-local-ai-docker-8999`时会使用独立Compose项目，不会替换v1.3.4项目中的`liaoyi-cache`服务；1.6.40起还需为每套服务设置不同的`DATA_DIR`。
+
+旧版命名卷由Compose项目名决定；可从`docker inspect`的`com.docker.compose.project`标签确认。1.6.40迁移后数据库位置固定由`DATA_DIR`决定，改项目名不会移动数据库。不同服务不能共用同一个SQLite数据目录。
+
+Docker直连模式下，服务商、语言方向、自动翻译、AI提示词/上下文、模型、缓存和备份采集策略均以此服务的热配置为准；客户显示默认值由服务端提供，但个人客户显示开关仍保存在本机。插件还保留连接信息、输入框实时翻译方式/语言和悬浮时间显示的本地偏好。旧版保存在插件端的AI/翻译个人快照会被忽略但不删除。
+
+模型/缓存热更新与其他业务说明见HOT_CONFIG.md。`.env`连接字段、监听字段改变后重建容器；后台保存的runtime.json同名secrets优先，若.env变更未生效请检查服务器覆盖值。
+
+---
+
+以下为历史功能与兼容说明；当前版本和部署入口以上述说明为准。
+
+# niuniu 永久资料、聊天备份与热配置（1.6.31）
+
+当前发布：Docker **1.6.31**、远程插件 **1.7.27**、本地 Docker 插件 **1.7.28**、桌面程序 **2.1.1**。桌面包内置插件版本以桌面包说明为准。
+
+升级后执行 `curl -fsS http://127.0.0.1:8787/health`，应返回 `service: "niuniu-gateway"`、`version: "1.6.31"`。仅更新插件或文档不会更新正在运行的服务器；服务端代码更新后需在原部署目录执行 `docker compose up -d --build --force-recreate`，保留原配置和数据卷。
 
 ## 1.6.14 SOCKS5 上游代理
 
@@ -83,7 +186,7 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 2. config/runtime.json 已提供一套默认业务配置，首次部署可直接使用；如需恢复账号自定义设置，删除对应区或字段即可。新克隆没有该文件时，复制 config/runtime.example.json 为 config/runtime.json。
 3. 在 Docker 目录执行 docker compose up -d --build。沿用原来的 liaoyi-cache-data 数据卷及 /data/cache.db；新增永久资料表，不改旧缓存表。
 4. 远程访问使用 HTTPS 反向代理；插件本机测试允许 http://127.0.0.1:8787。公网部署按环境限制8787入站，不能只依赖浏览器页面来源做鉴权。
-5. Chrome 扩展页手动重新加载插件并刷新 WhatsApp，独立插件页面与后台应显示 `1.7.27`；Docker 服务 `/health` 应返回版本 `1.6.28`。在“客户管理 → 远程存储与同步”填写服务源地址和接口访问令牌并启用；管理后台可使用独立的 `BACKUP_ADMIN_TOKEN`。首次部署或升级服务端代码时重建镜像；之后仅改 `runtime.json` 或模型字段无需重启，`.env` 中的代理/密钥变化需重新创建容器。
+5. Chrome 扩展页手动重新加载本地插件并刷新 WhatsApp，本地 Docker 插件页面与后台应显示 `1.7.28`；Docker 服务 `/health` 应返回版本 `1.6.31`。在“客户管理 → 远程存储与同步”填写服务源地址和接口访问令牌并启用；管理后台可使用独立的 `BACKUP_ADMIN_TOKEN`。首次部署或升级服务端代码时重建镜像；之后仅改 `runtime.json` 或模型字段无需重启，`.env` 中的代理/密钥变化需重新创建容器。
 
 每个部署/令牌对应一个可信工作空间，WORKSPACE_ID 在服务器环境中固定，默认 default；同一凭证可访问该空间内的各账号。不是按浏览器自报 namespace 做多租户授权。不同团队需独立部署/凭证/数据卷。不要随意改 WORKSPACE_ID，否则原资料暂不可见。令牌更换不会改服务端资料归属，但客户端需重新填写。
 
@@ -187,3 +290,7 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 ## 大数据与换服务器
 
 数据查询与备份恢复步骤见 [DATA-MIGRATION.md](DATA-MIGRATION.md)。使用在线快照工具导出数据，目标新卷恢复后再启动，保留原 WORKSPACE_ID 与配置。
+
+## 多套Docker部署（1.6.34）
+
+A、B服务均部署同一份服务端代码，分别配置自己的.env、runtime.json、Compose项目和数据卷；不要复用数据卷。插件只加载一份，普通翻译与AI填写A地址/令牌，客户资料与聊天同步填写B地址/令牌。两项缓存分别跟随普通翻译与AI服务，不走客户同步服务。运行本地8999包时默认监听所有网卡，填写本机实际IP；远程包可继续使用127.0.0.1:8787配合原HTTPS反向代理。

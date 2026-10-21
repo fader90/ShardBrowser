@@ -1,17 +1,28 @@
+name: ${COMPOSE_PROJECT_NAME:-${CONTAINER_NAME:-liaoyi-ai-assistant-docker}}
+
 services:
   liaoyi-cache:
     # 启动器只修复指定配置文件/父目录权限，然后以UID1000运行；已有配置不覆盖。
     # 项目目录可写挂载以支持管理台保存。修改热配置无需重启。
     build: .
-    container_name: liaoyi-shared-cache
+    container_name: ${CONTAINER_NAME:-liaoyi-shared-cache}
     restart: unless-stopped
     # 默认只监听本机；公网必须放在 HTTPS 反向代理后面。
     ports:
-      - "${PUBLISH_ADDRESS:-127.0.0.1}:8787:8787"
+      - "${PUBLISH_ADDRESS:-127.0.0.1}:${PUBLISH_PORT:-8787}:8787"
     # 下列带“冷启动”性质的环境变量改变后需要 --force-recreate；热配置请改挂载目录中的文件。
     environment:
       CACHE_API_TOKEN: ${CACHE_API_TOKEN:?请在 .env 中设置 CACHE_API_TOKEN}
       BACKUP_ADMIN_TOKEN: ${BACKUP_ADMIN_TOKEN:-}
+      DOCKER_SERVICE_URL: ${DOCKER_SERVICE_URL:-}
+      DOCKER_SERVICE_TOKEN: ${DOCKER_SERVICE_TOKEN:-}
+      TRANSLATION_DOCKER_URL: ${TRANSLATION_DOCKER_URL:-}
+      TRANSLATION_DOCKER_TOKEN: ${TRANSLATION_DOCKER_TOKEN:-}
+      AI_DOCKER_URL: ${AI_DOCKER_URL:-}
+      AI_DOCKER_TOKEN: ${AI_DOCKER_TOKEN:-}
+      SYNC_DOCKER_URL: ${SYNC_DOCKER_URL:-}
+      SYNC_DOCKER_TOKEN: ${SYNC_DOCKER_TOKEN:-}
+      GOOGLE_TRANSLATE_API_KEY: ${GOOGLE_TRANSLATE_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}
@@ -42,8 +53,9 @@ services:
       CACHE_DEFAULT_TTL_DAYS: ${CACHE_DEFAULT_TTL_DAYS:-15}
       CACHE_MAX_ENTRIES_PER_NAMESPACE: ${CACHE_MAX_ENTRIES_PER_NAMESPACE:-100000}
     volumes:
-      # 永久数据库卷：down保留；down -v会删除，不能用于普通升级。
-      - liaoyi-cache-data:/data
+      # bind mount 保存在宿主机目录。删除或重建容器不会删除数据库。
+      # 本部署目录 /app/ws-ai-docker/liaoyi-ai-assistant-docker 默认对应 /app/ws-ai-docker/data。
+      - ${DATA_DIR:-../data}:/data
       # 整个目录挂载支持编辑器原子替换 .env/runtime.json；不是从该路径执行代码。
       # 此目录包含 .env/runtime.json，仅允许受管理令牌保护的接口修改白名单配置；不通过HTTP公开文件。
       - .:/app/config/host
@@ -53,6 +65,3 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
-
-volumes:
-  liaoyi-cache-data:

@@ -32,6 +32,7 @@ for name in files:
     assert b'PRIVATE KEY-----' not in data, f'private key found in {name}'
     contents[name] = data
 contents['Dockerfile'] = (service / 'Dockerfile.package').read_bytes()
+contents['admin/route-probe.js'] = (service / 'admin/route-probe.js').read_bytes()
 engine_version = '1.14.3'
 engine_archives = {
     'amd64': ('e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee', 62),

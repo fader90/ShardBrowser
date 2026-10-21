@@ -32,7 +32,7 @@ function dictionary(value,schema) {return value && typeof value==="object" && !A
 export const CONFIG_FIELDS = {
   customer:{...Object.fromEntries(["showTags","showNote","showStage","showIntent","showSource","showStats","showImportant","floatingEnabled"].map(key=>[key,boolean])),
     deletedTagIds:value=>Array.isArray(value) && value.length<=10000 && value.every(id=>typeof id==="string" && /^[a-zA-Z0-9._-]{1,100}$/.test(id))},
-  translation:{schemaVersion:choice(3),autoIncoming:boolean,translateOnSend:boolean,incomingSource:sourceLanguage,incomingTarget:language,outgoingSource:language,outgoingTarget:language,cacheEnabled:boolean,cacheTtlDays:number(1,365,true),floatingShowTime:boolean,floatingTimeZone:shortText,floatingFontSize:number(10,32,true),floatingPosition:choice("chat-header","above-translation","below-translation"),
+  translation:{schemaVersion:choice(3),inputTranslationMode:choice("auto","manual","off"),inputPrimaryLanguage:language,inputSecondaryLanguage:language,inputTertiaryLanguage:value=>value==="same-as-first" || language(value),inputQuaternaryLanguage:language,autoIncoming:boolean,translateOnSend:boolean,incomingSource:sourceLanguage,incomingTarget:language,outgoingSource:language,outgoingTarget:language,cacheEnabled:boolean,cacheTtlDays:number(1,365,true),floatingShowTime:boolean,floatingTimeZone:shortText,floatingFontSize:number(10,32,true),floatingPosition:choice("chat-header","above-translation","below-translation"),
     conversations:value=>value && typeof value==="object" && !Array.isArray(value) && Object.entries(value).every(([key,item])=>key.length<=250 && dictionary(item,{autoIncoming:boolean,translateOnSend:boolean}))},
   translationService:{configVersion:number(1,100,true),provider:choice("google","gemini","groq","zhipu"),fallbackOrder:value=>Array.isArray(value) && value.length<=4 && new Set(value).size===value.length && value.every(choice("google","gemini","groq","zhipu")),geminiModel:shortText,groqModel:shortText,zhipuModel:shortText},
   ai:{configVersion:choice(4),apiFormat:choice("gemini","openai-chat","openai-responses"),provider:choice("gemini","openai-chat","openai-responses"),model:shortText,voiceModel:shortText,fallbackModel:shortText,fallbackVoiceModel:shortText,
@@ -45,7 +45,8 @@ export const CONFIG_FIELDS = {
   session:{floatingEnabled:boolean,floatingIncludeSessionInfo:boolean,direction:choice("all","incoming","outgoing"),includeRevoked:boolean,fields:value=>dictionary(value,fields)},
   backup:{enabled:boolean,autoBackup:boolean,intervalSeconds:number(5,3600,true),batchSize:number(1,100,true),includeText:boolean,includeSender:boolean,includeTime:boolean,includeQuote:boolean,includeStatus:boolean,includeOriginal:boolean,includeTranslations:boolean,includeAiResults:boolean,includeAttachments:boolean},
 };
-export const SECRET_FIELDS=Object.freeze(["GEMINI_API_KEY","OPENAI_API_KEY","GROQ_API_KEY","ZHIPU_API_KEY","GOOGLE_TRANSLATE_API_KEY","GOOGLE_CLOUD_TTS_API_KEY","GEMINI_API_BASE_URL","OPENAI_CHAT_URL","OPENAI_RESPONSES_URL","OPENAI_TRANSCRIPTIONS_URL","OPENAI_MODELS_URL","GOOGLE_CLOUD_TTS_BASE_URL","GROQ_API_BASE_URL","ZHIPU_API_BASE_URL","SOCKS5_PROXY"]);
+export const CONNECTION_FIELDS={translation:{url:"TRANSLATION_DOCKER_URL",token:"TRANSLATION_DOCKER_TOKEN"},ai:{url:"AI_DOCKER_URL",token:"AI_DOCKER_TOKEN"},sync:{url:"SYNC_DOCKER_URL",token:"SYNC_DOCKER_TOKEN"}};
+export const SECRET_FIELDS=Object.freeze(["DOCKER_SERVICE_URL","DOCKER_SERVICE_TOKEN",...Object.values(CONNECTION_FIELDS).flatMap(value=>[value.url,value.token]),"GEMINI_API_KEY","OPENAI_API_KEY","GROQ_API_KEY","ZHIPU_API_KEY","GOOGLE_TRANSLATE_API_KEY","GOOGLE_CLOUD_TTS_API_KEY","GEMINI_API_BASE_URL","OPENAI_CHAT_URL","OPENAI_RESPONSES_URL","OPENAI_TRANSCRIPTIONS_URL","OPENAI_MODELS_URL","GOOGLE_CLOUD_TTS_BASE_URL","GROQ_API_BASE_URL","ZHIPU_API_BASE_URL","SOCKS5_PROXY"]);
 const SECRET_FIELD_SET=new Set(SECRET_FIELDS);
 function checkConfig(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("热配置必须是 JSON 对象");
@@ -61,9 +62,11 @@ function checkConfig(value) {
       for(const [key,item] of Object.entries(config)) {
         if(!SECRET_FIELD_SET.has(key))throw new Error("未知服务端密钥/接口字段："+key);
         if(key === "SOCKS5_PROXY" && item) parseSocks5Proxy(item);
+        if((key==="DOCKER_SERVICE_TOKEN" || Object.values(CONNECTION_FIELDS).some(value=>value.token===key)) && item && item.length<24)throw new Error("Docker访问令牌至少24个字符："+key);
         if(key.endsWith("URL") && item) {
           const url=new URL(item);
           if(!["http:","https:"].includes(url.protocol) || url.username || url.password)throw new Error("接口地址必须为不含用户名和密码的 http(s) 地址："+key);
+          if((key==="DOCKER_SERVICE_URL" || Object.values(CONNECTION_FIELDS).some(value=>value.url===key)) && (url.search || url.hash || !["", "/"].includes(url.pathname)))throw new Error("Docker地址应为不含路径的http(s)源地址："+key);
           // 基础地址随后会拼接路径；完整请求地址保留服务需要的查询参数（如api-version）。
           if(key.endsWith("_BASE_URL") && (url.search || url.hash))throw new Error("基础接口地址不能包含查询串或片段："+key);
         }
@@ -82,6 +85,15 @@ function checkConfig(value) {
 export function validateConfig(value) {
   try {return checkConfig(value);}
   catch(error) {error.statusCode = 400;throw error;}
+}
+const INPUT_TRANSLATION_FIELDS=["inputTranslationMode","inputPrimaryLanguage","inputSecondaryLanguage","inputTertiaryLanguage","inputQuaternaryLanguage"];
+function migrateInputTranslation(config) {
+  const result={...config,ai:{...config.ai},translation:{...config.translation}};
+  for(const key of INPUT_TRANSLATION_FIELDS) {
+    if(result.translation[key]===undefined && result.ai[key]!==undefined)result.translation[key]=result.ai[key];
+    delete result.ai[key];
+  }
+  return result;
 }
 export function createRuntimeConfig(filePath, env = process.env) {
   let good = {}, source = null, invalid = false, diagnostic = null;
@@ -117,7 +129,7 @@ export function createRuntimeConfig(filePath, env = process.env) {
       // Empty backup overrides inherit the same defaults used by the upload endpoint.
       // Keep these presentation defaults out of config so unrelated saves preserve inheritance.
       const displayDefaults={...defaults,backup:backupPolicy(defaults)};
-      return {config:result, defaults:JSON.parse(JSON.stringify(displayDefaults)),pathConfigured:Boolean(filePath), stale:invalid,diagnostic};
+      return {config:migrateInputTranslation(result), defaults:JSON.parse(JSON.stringify(displayDefaults)),pathConfigured:Boolean(filePath), stale:invalid,diagnostic};
     },
     saveEditable(value) {
       if(!filePath) throw Object.assign(new Error("未配置 RUNTIME_CONFIG_PATH，无法从管理台保存运行配置"),{statusCode:409});
@@ -136,11 +148,39 @@ export function createRuntimeConfig(filePath, env = process.env) {
       good=validatedNext;source=JSON.stringify(next,null,2)+"\n";invalid=false;
       return this.editable();
     },
+    connectionSettings() {
+      const config=load(), routes={};
+      const value=key=>String(config.secrets?.[key] ?? env[key] ?? "").trim();
+      const origin=raw=>{const parsed=new URL(raw);if(!["http:","https:"].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash || !["","/"].includes(parsed.pathname))throw Object.assign(new Error("Docker地址必须为不含路径和账号的http(s)源地址"),{statusCode:400});return parsed.origin;};
+      const shared=value("DOCKER_SERVICE_URL");
+      const sharedUrl=shared?origin(shared):"";
+      const sharedToken=value("DOCKER_SERVICE_TOKEN") || String(env.CACHE_API_TOKEN || "").trim();
+      for(const [key,fields] of Object.entries(CONNECTION_FIELDS)) {
+        const raw=value(fields.url) || sharedUrl;
+        if(!raw)continue;
+        const url=origin(raw);
+        const token=value(fields.token) || (sharedUrl && url===sharedUrl?sharedToken:"");
+        if(token && token.length<24)throw Object.assign(new Error("Docker访问令牌至少24个字符"),{statusCode:400});
+        routes[key]={url,...(token?{token}:{})};
+      }
+      const version=crypto.createHash("sha256").update(JSON.stringify(routes)).digest("hex").slice(0,24);
+      return {routes,version};
+    },
     secretStatus() {
       const config=load(), secrets=config.secrets || {};
       const overridden=Object.fromEntries(SECRET_FIELDS.map(name=>[name,Object.hasOwn(secrets,name)]));
       const configured=Object.fromEntries(SECRET_FIELDS.map(name=>[name,Boolean(secrets[name] ?? env[name])]));
-      return {pathConfigured:Boolean(filePath),stale:invalid,overridden,configured};
+      const defaults={GEMINI_API_BASE_URL:"https://generativelanguage.googleapis.com/v1beta",OPENAI_CHAT_URL:"https://api.openai.com/v1/chat/completions",OPENAI_RESPONSES_URL:"https://api.openai.com/v1/responses",OPENAI_TRANSCRIPTIONS_URL:"https://api.openai.com/v1/audio/transcriptions",OPENAI_MODELS_URL:"https://api.openai.com/v1/models",GOOGLE_CLOUD_TTS_BASE_URL:"https://texttospeech.googleapis.com/v1",GROQ_API_BASE_URL:"https://api.groq.com/openai/v1",ZHIPU_API_BASE_URL:"https://open.bigmodel.cn/api/paas/v4"};
+      const addresses={};
+      for(const key of SECRET_FIELDS.filter(key=>key.endsWith("URL"))) {
+        const raw=secrets[key] ?? env[key] ?? defaults[key];
+        if(raw)try {const parsed=new URL(raw);parsed.username="";parsed.password="";for(const name of [...parsed.searchParams.keys()])if(/key|token|secret|auth|pass/i.test(name))parsed.searchParams.delete(name);addresses[key]=parsed.toString().replace(/\/$/,"");}catch{}
+      }
+      const routes=this.connectionSettings().routes;
+      for(const [key,fields] of Object.entries(CONNECTION_FIELDS))if(routes[key]) {
+        addresses[fields.url]=routes[key].url;configured[fields.url]=true;configured[fields.token]=Boolean(routes[key].token);
+      }
+      return {pathConfigured:Boolean(filePath),stale:invalid,overridden,configured,addresses};
     },
     saveSecrets(patch, clear=[]) {
       if(!filePath) throw Object.assign(new Error("未配置 RUNTIME_CONFIG_PATH，无法保存服务端密钥热配置"),{statusCode:409});
@@ -160,6 +200,11 @@ export function createRuntimeConfig(filePath, env = process.env) {
     effective(saved = {}) {
       const config = load(), publicConfig = {};
       for (const section of SECTIONS) publicConfig[section] = { ...(saved[section] || {}), ...(config[section] || {}) };
+      const previewConfig=migrateInputTranslation(publicConfig);
+      Object.assign(publicConfig,previewConfig);
+      for(const key of INPUT_TRANSLATION_FIELDS)if(config.translation?.[key]===undefined && config.ai?.[key]!==undefined)publicConfig.translation[key]=config.ai[key];
+      publicConfig.backup={...(config.backup || {})};
+      for(const key of ["inputSelector","outgoingSelector","voiceSelector"])publicConfig.ai[key]=config.ai?.[key] ?? defaults.ai[key];
       // Compatibility aliases must win over saved canonical values too.
       if(config.ai?.provider!==undefined && config.ai.apiFormat===undefined)publicConfig.ai.apiFormat=config.ai.provider;
       if(config.ai?.prompt!==undefined && config.ai.rolePrompt===undefined)publicConfig.ai.rolePrompt=config.ai.prompt;
@@ -167,8 +212,13 @@ export function createRuntimeConfig(filePath, env = process.env) {
       for (const name of ["apiKey", "remoteCacheToken", "remoteCacheUrl", "remoteCacheNamespace", "requestMode"]) delete publicConfig.ai[name];
       const version = crypto.createHash("sha256").update(JSON.stringify(publicConfig)).digest("hex").slice(0, 24);
       const managed=Object.fromEntries([...SECTIONS].map(section=>[section,Object.keys(config[section] || {})]));
+      for(const key of ["inputSelector","outgoingSelector","voiceSelector"])if(!managed.ai.includes(key))managed.ai.push(key);
       if(config.ai?.provider!==undefined && !managed.ai.includes("apiFormat"))managed.ai.push("apiFormat");
       if(config.ai?.prompt!==undefined && !managed.ai.includes("rolePrompt"))managed.ai.push("rolePrompt");
+      for(const key of INPUT_TRANSLATION_FIELDS) {
+        if(config.translation?.[key]===undefined && config.ai?.[key]!==undefined && !managed.translation.includes(key))managed.translation.push(key);
+        managed.ai=managed.ai.filter(field=>field!==key);
+      }
       return { config: publicConfig, version, stale: invalid, managed };
     },
     secret(name, fallback = "") { return load().secrets?.[name] ?? env[name] ?? fallback; },

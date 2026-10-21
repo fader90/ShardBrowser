@@ -62,6 +62,16 @@ async function run(baseline,browser){
   const box=await page.locator('#messages').boundingBox();assert.ok(box.height>180 && box.y+box.height<=950,JSON.stringify(box));
   await page.screenshot({path:path.join(out,'messages-desktop.png'),fullPage:true});
   passed.push('Profile and messages are separate panels; chat reading area stays inside viewport');
+  await page.locator('#messages-fullscreen-toggle').click();
+  assert.equal(await page.locator('#console>.sidebar').isVisible(),false,'fullscreen hides the account sidebar instead of stacking it above chat data');
+  const fullscreenMessages=await page.locator('#messages').boundingBox();
+  assert.ok(fullscreenMessages.height>700,JSON.stringify(fullscreenMessages));
+  assert.equal(await page.locator('#messages .message').count(),100,'fullscreen keeps every loaded chat record');
+  await page.screenshot({path:path.join(out,'messages-fullscreen-desktop.png'),fullPage:true});
+  await page.locator('#messages-fullscreen-toggle').click();
+  assert.equal(await page.locator('#console>.sidebar').isVisible(),true);
+  assert.equal(await page.locator('#messages .message').count(),100);
+  passed.push('Fullscreen gives the entire viewport to the chat data area and preserves loaded messages');
   await page.locator('#message-query').fill('101');await page.locator('#message-form button[type="submit"]').click();await page.waitForFunction(()=>document.getElementById('read-count').textContent==='1 / 1 条');
   await page.locator('#refresh').click();await page.waitForFunction(()=>!document.getElementById('refresh').disabled);
   assert.equal(await page.locator('#message-query').inputValue(),'101');assert.equal(await page.locator('#read-count').textContent(),'1 / 1 条');

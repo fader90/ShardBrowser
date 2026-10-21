@@ -36,6 +36,7 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
     ['/admin/', ['admin/index.html', 'text/html; charset=utf-8']],
     ['/admin/app.js', ['admin/app.js', 'text/javascript; charset=utf-8']],
     ['/admin/network.js', ['admin/network.js', 'text/javascript; charset=utf-8']],
+    ['/admin/route-probe.js', ['admin/route-probe.js', 'text/javascript; charset=utf-8']],
     ['/admin/inline-network.js', ['admin/inline-network.js', 'text/javascript; charset=utf-8']],
     ['/admin/proxy-url.js', ['admin/proxy-url.js', 'text/javascript; charset=utf-8']],
     ['/admin/style.css', ['admin/style.css', 'text/css; charset=utf-8']],
@@ -190,15 +191,31 @@ export function createLicenseServer({ dataDir, privateKey, adminToken, clock, ra
       if (path === '/v1/activate') return json(res, 200, store.activate(body));
       if (path === '/v1/refresh') return json(res, 200, store.refresh(body));
       if (quickNetworkCheck) return json(res, 200, store.quickNetworkCheck(body));
-      if (path === '/v1/admin/network-config/test') {
-        const storedNode = body.node_id ? store.catalog.raw(body.node_id) : null;
+      if (path === '/v1/admin/network-config/test' || path === '/v1/admin/network-routes/test') {
+        const chain = path === '/v1/admin/network-routes/test';
+        if (chain && (typeof body.selected_proxy_id !== 'string' || !body.selected_proxy_id
+            || typeof body.pre_proxy_id !== 'string' || body.selected_proxy_id === body.pre_proxy_id)) {
+          throw new LicenseError('invalid_network_proxy');
+        }
+        const storedNode = chain ? store.catalog.raw(body.selected_proxy_id) : body.node_id ? store.catalog.raw(body.node_id) : null;
         const proxy = storedNode ? JSON.parse(storedNode.value) : store.networkProbeProxy(body);
+        const preNode = chain && body.pre_proxy_id ? store.catalog.raw(body.pre_proxy_id) : null;
+        const preProxy = preNode ? JSON.parse(preNode.value) : undefined;
+        if (preProxy && ['http:', 'https:'].includes(new URL(preProxy.endpoint).protocol)
+            && new URL(proxy.endpoint).protocol === 'hysteria2:') throw new LicenseError('network_chain_requires_udp');
         if (activeProbes >= 4) throw new LicenseError('probe_busy', 429);
         const controller = new AbortController();
         const abort = () => { if (!res.writableFinished) controller.abort(); };
         res.once('close', abort); activeProbes++;
         try {
-          const result = await probeProxy(proxy, { ...probeOptions, signal: controller.signal });
+          const result = await probeProxy(proxy, { ...probeOptions, preProxy, signal: controller.signal });
+          if (chain) {
+            // A successful chain does not mean either node was tested individually.
+            const stale = [storedNode, preNode].filter(Boolean).some(node => {
+              try { return store.catalog.raw(node.id).revision !== node.revision; } catch { return true; }
+            });
+            return json(res, 200, { ...result, stale, selected_proxy_id: storedNode.id, pre_proxy_id: preNode?.id || '' });
+          }
           return json(res, 200, storedNode ? store.catalog.checked(storedNode.id, storedNode.revision, result) : result);
         }
         finally { activeProbes--; res.removeListener('close', abort); }

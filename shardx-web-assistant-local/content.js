@@ -789,6 +789,7 @@
   const contactMetaRenderStates = new WeakMap();
   const contactLayoutObservedNodes = new Set();
   let contactLayoutFrame = 0;
+  let contactScanFrame = 0;
   let contactLayoutUpdating = false;
   const contactListResizeObserver = new ResizeObserver(() => {
     if (contactLayoutFrame || contactLayoutUpdating) return;
@@ -983,15 +984,24 @@
     .shardx-contact-profile-item.intent { border-inline-start: 2px solid #c294d8 !important; background: #f8f1fb !important; color: #735184 !important; }
     .shardx-contact-profile-item.source { border-inline-start: 2px solid #d2a46c !important; background: #fff7ed !important; color: #805c32 !important; }
     .shardx-contact-stats { display: block !important; flex: 0 1 auto !important; max-width: 100% !important; color: #64786e !important; font-size: 10px !important; font-weight: 400 !important; overflow-wrap: anywhere !important; white-space: normal !important; }
+    #pane-side :is([data-testid="cell-frame-container"], [data-testid="message-yourself-row"]):has([data-shardx-contact-meta], [data-shardx-contact-avatar-meta]),
     #pane-side .shardx-contact-row-has-meta { display: grid !important; grid-template-columns: max-content minmax(0, 1fr) !important; grid-template-rows: auto auto !important; align-content: start !important; column-gap: 12px !important; row-gap: 4px !important; height: auto !important; min-height: 76px !important; align-items: start !important; padding-block: 8px !important; box-sizing: border-box !important; overflow: visible !important; }
+    #pane-side :is([data-testid="cell-frame-container"], [data-testid="message-yourself-row"]):has([data-shardx-contact-meta], [data-shardx-contact-avatar-meta]) > :not([data-shardx-contact-meta], [data-shardx-contact-avatar-meta]):not(:has([data-shardx-contact-meta], [data-shardx-contact-avatar-meta])):not(:has([data-testid="cell-frame-title"])),
     #pane-side .shardx-contact-avatar-column { grid-column: 1 !important; grid-row: 1 !important; }
+    #pane-side :is([data-testid="cell-frame-container"], [data-testid="message-yourself-row"]):has([data-shardx-contact-meta], [data-shardx-contact-avatar-meta]) > :has([data-testid="cell-frame-title"]),
+    #pane-side .shardx-contact-content-column { grid-column: 2 !important; grid-row: 1 / 3 !important; }
+    #pane-side :is([data-testid="cell-frame-container"], [data-testid="message-yourself-row"]):has([data-shardx-contact-avatar-meta]) > [data-shardx-contact-avatar-meta],
     #pane-side .shardx-contact-avatar-meta { grid-column: 1 !important; grid-row: 2 !important; width: 0 !important; min-width: 100% !important; margin-top: 0 !important; }
     #pane-side .shardx-contact-avatar-meta .shardx-contact-profile-item { font-weight: 700 !important; }
-    #pane-side .shardx-contact-content-column { grid-column: 2 !important; grid-row: 1 / 3 !important; }
+    #pane-side :is([data-testid="cell-frame-container"], [data-testid="message-yourself-row"]) > :has([data-testid="cell-frame-title"]),
     #pane-side .shardx-contact-content-column { display: flex !important; flex-direction: column !important; flex: 1 1 0% !important; width: auto !important; height: auto !important; min-height: 48px !important; min-width: 0 !important; justify-content: flex-start !important; overflow: visible !important; }
+    #pane-side :is([data-testid="cell-frame-container"], [data-testid="message-yourself-row"]) > :has([data-shardx-contact-meta]) > *,
     #pane-side .shardx-contact-content-column > * { flex-shrink: 0 !important; }
+    #pane-side :is([data-testid="cell-frame-container"], [data-testid="message-yourself-row"]):has([data-shardx-contact-meta], [data-shardx-contact-avatar-meta]) [data-testid="cell-frame-title"],
     #pane-side .shardx-contact-row-has-meta [data-testid="cell-frame-title"] { min-width: 0 !important; overflow: visible !important; }
+    #pane-side :is([data-testid="cell-frame-container"], [data-testid="message-yourself-row"]):has([data-shardx-contact-meta], [data-shardx-contact-avatar-meta]) [data-testid="cell-frame-title"] span,
     #pane-side .shardx-contact-row-has-meta [data-testid="cell-frame-title"] span { white-space: normal !important; overflow-wrap: anywhere !important; text-overflow: clip !important; }
+    #pane-side :is([data-testid="cell-frame-container"], [data-testid="message-yourself-row"]):has([data-shardx-contact-meta], [data-shardx-contact-avatar-meta]) [data-testid="cell-frame-primary-detail"],
     #pane-side .shardx-contact-row-has-meta [data-testid="cell-frame-primary-detail"] { flex-shrink: 0 !important; margin-inline-start: 8px !important; }
     .shardx-contact-row-target { outline: 2px solid #35b789 !important; outline-offset: -2px !important; background-color: rgba(53, 183, 137, .08) !important; transition: outline-color .18s ease, background-color .18s ease !important; }
     .shardx-contact-filter { display: grid !important; gap: 7px !important; padding: 10px !important; border: 1px solid #dfebe6 !important; border-radius: 10px !important; background: #fff !important; }
@@ -5839,6 +5849,14 @@
     }, document.hidden ? Math.max(1000, delay) : delay);
   }
 
+  function scheduleContactScan() {
+    if (runtimeState.invalidated || contactScanFrame) return;
+    contactScanFrame = requestAnimationFrame(() => {
+      contactScanFrame = 0;
+      if (!runtimeState.invalidated) scanContactList();
+    });
+  }
+
   function isAssistantNode(node) {
     if (!(node instanceof Element)) return false;
     // Native rows/columns also carry layout classes. They must still report
@@ -5853,15 +5871,19 @@
     return changedNodes.length > 0 && changedNodes.every(isAssistantNode);
   }
 
-  const observer = new MutationObserver((records) => {
-    for (const record of records) {
-      if (isAssistantMutation(record)) continue;
-      const target = record.target instanceof Element ? record.target : record.target.parentElement;
-      if (target?.closest('#pane-side, [data-testid="chat-list"]')) scheduleScan(80, "contacts");
-      else if (target?.closest('#main footer, #main [contenteditable="true"]')) scheduleScan(80, "composer");
-      else scheduleScan();
+  function handleObservedMutation(record) {
+    if (isAssistantMutation(record)) return;
+    const target = record.target instanceof Element ? record.target : record.target.parentElement;
+    if (record.type === "attributes") {
+      if (target?.closest('#pane-side, [data-testid="chat-list"]')) scheduleContactScan();
+      return;
     }
-  });
+    if (target?.closest('#pane-side, [data-testid="chat-list"]')) scheduleContactScan();
+    else if (target?.closest('#main footer, #main [contenteditable="true"]')) scheduleScan(80, "composer");
+    else scheduleScan();
+  }
+
+  const observer = new MutationObserver((records) => records.forEach(handleObservedMutation));
   const bootstrapObserver = new MutationObserver(() => observeWhatsAppRoots());
   let observedRoots = [];
 
@@ -5880,7 +5902,13 @@
       if (document.body) bootstrapObserver.observe(document.body, { childList: true, subtree: true });
       return;
     }
-    roots.forEach((root) => observer.observe(root, { childList: true, characterData: true, subtree: true }));
+    roots.forEach((root) => observer.observe(root, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "data-id"],
+    }));
   }
 
   observeWhatsAppRoots();

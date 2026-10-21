@@ -22,7 +22,12 @@
     "floatingShowTime": true,
     "floatingTimeZone": "America/Mexico_City",
     "floatingFontSize": 20,
-    "floatingPosition": "chat-header"
+    "floatingPosition": "chat-header",
+    "inputTranslationMode": "auto",
+    "inputPrimaryLanguage": "zh-CN",
+    "inputSecondaryLanguage": "es",
+    "inputTertiaryLanguage": "same-as-first",
+    "inputQuaternaryLanguage": "zh-CN"
   },
   "translationService": {
     "provider": "zhipu",
@@ -53,11 +58,6 @@
     "sourceLanguage": "auto",
     "targetLanguage": "zh-CN",
     "outgoingTargetLanguage": "zh-CN",
-    "inputTranslationMode": "auto",
-    "inputPrimaryLanguage": "zh-CN",
-    "inputSecondaryLanguage": "es",
-    "inputTertiaryLanguage": "same-as-first",
-    "inputQuaternaryLanguage": "zh-CN",
     "inputSelector": "#main footer [contenteditable=\"true\"][role=\"textbox\"], #main footer [contenteditable=\"true\"], #main [data-testid=\"conversation-compose-box-input\"]",
     "outgoingSelector": "#main [data-testid=\"msg-container\"]",
     "voiceSelector": "#main audio, #main [data-testid=\"audio\"], #main .audio-container audio",
