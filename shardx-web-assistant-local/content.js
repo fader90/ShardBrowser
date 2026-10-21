@@ -5,7 +5,7 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.7.40";
+  const ASSISTANT_VERSION = "1.7.41";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
@@ -265,8 +265,12 @@
 
   function readJson(key, fallback) {
     try {
+      const cached = readJson.scanCache?.get(key);
+      if (cached) return cached.present ? cached.value : fallback;
       const raw = localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : fallback;
+      const value = raw ? JSON.parse(raw) : fallback;
+      readJson.scanCache?.set(key, { present: Boolean(raw), value });
+      return value;
     } catch (_) {
       return fallback;
     }
@@ -274,6 +278,7 @@
 
   function writeJson(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* private mode */ }
+    readJson.scanCache?.delete(key);
     if (key === STORAGE.translationConfig && remoteSyncInitialized) localTranslationConfig = value;
   }
 
@@ -569,6 +574,11 @@
   }
 
   function renderTranslationFloatingClock() {
+    if (document.hidden) return;
+    if (translationConfig.floatingShowTime === false) {
+      if (translationFloatingClock) translationFloatingClock.hidden = true;
+      return;
+    }
     if (!translationFloatingClock) {
       const clock = document.createElement("div");
       clock.id = "shardx-translation-floating-clock";
@@ -626,7 +636,8 @@
       });
     }
     const clock = translationFloatingClock;
-    clock.textContent = translationFloatingTimeText();
+    const timeText = translationFloatingTimeText();
+    if (clock.textContent !== timeText) clock.textContent = timeText;
     clock.style.setProperty("--shardx-floating-time-font-size", `${translationConfig.floatingFontSize}px`);
     clock.hidden = translationConfig.floatingShowTime === false;
     if (clock.hidden || translationFloatingClockDrag) return;
@@ -775,6 +786,7 @@
   let customerQuickController = null;
   let contactFilterFocusTimer = 0;
   const contactListLayouts = new WeakMap();
+  const contactMetaRenderStates = new WeakMap();
   const contactLayoutObservedNodes = new Set();
   let contactLayoutFrame = 0;
   let contactLayoutUpdating = false;
@@ -786,6 +798,7 @@
     });
   });
   let contactStoreHydrated = false;
+  let contactStoreModeReady = false;
   const legacyContactProfiles = JSON.parse(JSON.stringify(contactProfiles));
   const legacyTagCatalog = JSON.parse(JSON.stringify(tagCatalog));
   migrateCustomerTagOwnership();
@@ -952,8 +965,7 @@
     .shardx-voice-result-incoming .shardx-ai-suggestions-title { color: #315d96 !important; }
     .shardx-voice-result-outgoing .shardx-ai-result-tool { border-color: #e1bd7f !important; background: #fff0ce !important; color: #80520c !important; }
     .shardx-voice-result-incoming .shardx-ai-result-tool { border-color: #b9d5ff !important; background: #e5efff !important; color: #315d96 !important; }
-    .shardx-contact-meta { display: block !important; flex: 0 0 100% !important; box-sizing: border-box !important; width: 100% !important; min-width: 0 !important; max-width: 100% !important; height: auto !important; margin-top: 4px !important; padding-inline: 0 !important; overflow: visible !important; color: #526c61 !important; font: 11px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; }
-    .shardx-contact-meta:not(.shardx-contact-meta-ready) { visibility: hidden !important; }
+    .shardx-contact-meta { display: block !important; flex: 0 0 auto !important; box-sizing: border-box !important; width: 100% !important; min-width: 0 !important; max-width: 100% !important; height: auto !important; margin-top: 4px !important; padding-inline: 0 !important; overflow: visible !important; color: #526c61 !important; font: 11px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; }
     .shardx-contact-meta-grid { display: grid !important; grid-template-columns: max-content minmax(0, 1fr) !important; align-items: start !important; gap: 4px 8px !important; width: 100% !important; min-width: 0 !important; max-width: 100% !important; }
     .shardx-contact-meta-grid.only-tags, .shardx-contact-meta-grid.only-profile { grid-template-columns: minmax(0, 1fr) !important; }
     .shardx-contact-meta-grid .shardx-contact-profile { grid-column: 1 !important; grid-row: 1 !important; }
@@ -971,9 +983,12 @@
     .shardx-contact-profile-item.intent { border-inline-start: 2px solid #c294d8 !important; background: #f8f1fb !important; color: #735184 !important; }
     .shardx-contact-profile-item.source { border-inline-start: 2px solid #d2a46c !important; background: #fff7ed !important; color: #805c32 !important; }
     .shardx-contact-stats { display: block !important; flex: 0 1 auto !important; max-width: 100% !important; color: #64786e !important; font-size: 10px !important; font-weight: 400 !important; overflow-wrap: anywhere !important; white-space: normal !important; }
-    #pane-side .shardx-contact-row-has-meta { display: flex !important; flex-wrap: wrap !important; height: auto !important; min-height: 76px !important; align-items: flex-start !important; padding-block: 8px !important; box-sizing: border-box !important; overflow: visible !important; }
-    #pane-side .shardx-contact-row-has-meta > .shardx-contact-meta { order: 99 !important; }
-    #pane-side .shardx-contact-content-column { height: auto !important; min-height: 48px !important; min-width: 0 !important; justify-content: flex-start !important; overflow: visible !important; }
+    #pane-side .shardx-contact-row-has-meta { display: grid !important; grid-template-columns: max-content minmax(0, 1fr) !important; grid-template-rows: auto auto !important; align-content: start !important; column-gap: 12px !important; row-gap: 4px !important; height: auto !important; min-height: 76px !important; align-items: start !important; padding-block: 8px !important; box-sizing: border-box !important; overflow: visible !important; }
+    #pane-side .shardx-contact-avatar-column { grid-column: 1 !important; grid-row: 1 !important; }
+    #pane-side .shardx-contact-avatar-meta { grid-column: 1 !important; grid-row: 2 !important; width: 0 !important; min-width: 100% !important; margin-top: 0 !important; }
+    #pane-side .shardx-contact-avatar-meta .shardx-contact-profile-item { font-weight: 700 !important; }
+    #pane-side .shardx-contact-content-column { grid-column: 2 !important; grid-row: 1 / 3 !important; }
+    #pane-side .shardx-contact-content-column { display: flex !important; flex-direction: column !important; flex: 1 1 0% !important; width: auto !important; height: auto !important; min-height: 48px !important; min-width: 0 !important; justify-content: flex-start !important; overflow: visible !important; }
     #pane-side .shardx-contact-content-column > * { flex-shrink: 0 !important; }
     #pane-side .shardx-contact-row-has-meta [data-testid="cell-frame-title"] { min-width: 0 !important; overflow: visible !important; }
     #pane-side .shardx-contact-row-has-meta [data-testid="cell-frame-title"] span { white-space: normal !important; overflow-wrap: anywhere !important; text-overflow: clip !important; }
@@ -1271,11 +1286,11 @@
     const display = cleanConversationTitle(displayName);
     if (!element || !native || !display) return;
     if (display === native) {
-      element.removeAttribute("data-shardx-native-title");
-      element.removeAttribute("data-shardx-display-title");
+      if (element.hasAttribute("data-shardx-native-title")) element.removeAttribute("data-shardx-native-title");
+      if (element.hasAttribute("data-shardx-display-title")) element.removeAttribute("data-shardx-display-title");
     } else {
-      element.setAttribute("data-shardx-native-title", native);
-      element.setAttribute("data-shardx-display-title", display);
+      if (element.getAttribute("data-shardx-native-title") !== native) element.setAttribute("data-shardx-native-title", native);
+      if (element.getAttribute("data-shardx-display-title") !== display) element.setAttribute("data-shardx-display-title", display);
     }
     if (cleanConversationTitle(element.textContent) !== display) element.textContent = display;
   }
@@ -1715,6 +1730,10 @@
         if (!panel.querySelector('[data-content="customer"].hidden')) renderCustomerManagement();
       } else {remoteSync.status=remoteSync.requested?"远程存储默认已开启，请填写 Docker 服务地址和访问令牌并保存连接。":"远程同步已关闭。";updateSyncStatus();if(!panel.querySelector('[data-content="customer"].hidden'))renderCustomerManagement();}
     } catch(error) { remoteSync.status = error.message; }
+    finally {
+      contactStoreModeReady = true;
+      scanContactList();
+    }
     setInterval(()=>runRemoteSync(),5000);
     window.addEventListener("online",()=>runRemoteSync());
   }
@@ -1887,6 +1906,14 @@
     return [...pane.querySelectorAll('[data-testid="cell-frame-container"], [data-testid="message-yourself-row"]')];
   }
 
+  function contactContentColumn(row, title) {
+    // Keep native title/message nodes together beside the avatar. Do not put
+    // metadata on the outer row, where its full width forces native text to wrap.
+    let column = title;
+    while (column && column.parentElement !== row) column = column.parentElement;
+    return column && column !== title ? column : null;
+  }
+
   function contactProfileForRow(row, name) {
     if (remoteSync.enabled) {
       const raw = row.getAttribute("data-id") || row.querySelector("[data-id]")?.getAttribute("data-id") || "";
@@ -1911,16 +1938,16 @@
     return matchesQuery && matchesTag;
   }
 
-  function contactMetaMarkup(profile) {
+  function contactMetaMarkup(profile, area = "all") {
     if (!profile) return "";
     const displayConfig = contactDisplayConfigForProfile(profile);
     const tags = displayConfig.showTags
       ? tagCatalog.filter((tag) => profile.tagIds?.includes(tag.id)).slice(0, 10)
       : [];
-    const tagMarkup = tags.map((tag) => `<span class="shardx-contact-tag" style="--shardx-tag-color:${escapeHtml(tag.color)}">${escapeHtml(tag.name)}</span>`).join("");
-    const important = displayConfig.showImportant !== false && profile.important ? `<span class="shardx-contact-important" title="${copy.important}" aria-label="${copy.important}">★</span>` : "";
-    const stats = displayConfig.showStats !== false && profile.messageCount ? `<span class="shardx-contact-stats">${profile.messageCount}条 · ${formatContactTime(profile.lastContactAt)}</span>` : "";
-    const profileFields = [
+    const tagMarkup = area !== "avatar" ? tags.map((tag) => `<span class="shardx-contact-tag" style="--shardx-tag-color:${escapeHtml(tag.color)}">${escapeHtml(tag.name)}</span>`).join("") : "";
+    const important = area !== "avatar" && displayConfig.showImportant !== false && profile.important ? `<span class="shardx-contact-important" title="${copy.important}" aria-label="${copy.important}">★</span>` : "";
+    const stats = area !== "avatar" && displayConfig.showStats !== false && profile.messageCount ? `<span class="shardx-contact-stats">${profile.messageCount}条 · ${formatContactTime(profile.lastContactAt)}</span>` : "";
+    const profileFields = area === "content" ? "" : [
       ["showStage", "stage", copy.stage],
       ["showIntent", "intent", copy.intent],
       ["showSource", "source", copy.source],
@@ -1930,6 +1957,40 @@
     if (!allTags && !profileFields && !stats) return "";
     const layoutClass = profileFields && allTags ? "has-profile has-tags" : profileFields ? "only-profile" : "only-tags";
     return `<div class="shardx-contact-meta-grid ${layoutClass}">${profileFields ? `<div class="shardx-contact-profile">${profileFields}</div>` : ""}${allTags ? `<div class="shardx-contact-tags">${allTags}</div>` : ""}${stats}</div>`;
+  }
+
+  function patchContactMeta(parent, desired) {
+    for (let index = 0; index < desired.childNodes.length; index++) {
+      const next = desired.childNodes[index];
+      const current = parent.childNodes[index];
+      if (!current) {
+        parent.appendChild(next.cloneNode(true));
+      } else if (current.nodeType !== next.nodeType || current.nodeName !== next.nodeName) {
+        current.replaceWith(next.cloneNode(true));
+      } else if (next.nodeType === Node.TEXT_NODE) {
+        if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
+      } else if (next.nodeType === Node.ELEMENT_NODE) {
+        for (const attribute of [...current.attributes]) {
+          if (!next.hasAttribute(attribute.name)) current.removeAttribute(attribute.name);
+        }
+        for (const attribute of next.attributes) {
+          if (current.getAttribute(attribute.name) !== attribute.value) current.setAttribute(attribute.name, attribute.value);
+        }
+        patchContactMeta(current, next);
+      }
+    }
+    while (parent.childNodes.length > desired.childNodes.length) parent.lastChild.remove();
+  }
+
+  function renderContactMeta(meta, markup) {
+    const previous = contactMetaRenderStates.get(meta);
+    if (previous?.markup === markup && previous.html === meta.innerHTML) return;
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    patchContactMeta(meta, template.content);
+    // Compare canonical browser HTML on subsequent scans: escaped quotes and
+    // ampersands do not always serialize back to the input markup verbatim.
+    contactMetaRenderStates.set(meta, { markup, html: meta.innerHTML });
   }
 
   // Keep native inline values separate from our writes, including empty values.
@@ -1969,9 +2030,10 @@
       if (!match) continue;
       const baseHeight = Number.parseFloat(contactLayoutStyle(item, "height")) || 76;
       const row = item.querySelector('[data-testid="cell-frame-container"], [data-testid="message-yourself-row"]');
-      const meta = row?.querySelector("[data-shardx-contact-meta]");
+      const meta = row?.querySelector("[data-shardx-contact-meta], [data-shardx-contact-avatar-meta]");
       const column = meta?.parentElement;
       if (column) observed.add(column);
+      if (meta && row) observed.add(row);
       const hidden = row?.style.display === "none";
       const height = hidden ? 0 : meta ? Math.max(baseHeight, Math.ceil(row.getBoundingClientRect().height)) : baseHeight;
       const grid = item.parentElement;
@@ -2014,7 +2076,10 @@
   }
 
   function scanContactList() {
-    const pendingMeta = [];
+    // Wait until startup has selected local or account-scoped remote data.
+    // Painting legacy local profiles before remote initialization makes them
+    // disappear again when the first account snapshot arrives.
+    if (!contactStoreModeReady) return;
     for (const row of contactListRows()) {
       const title = contactRowTitle(row);
       const titleElement = titleTextElement(title);
@@ -2024,35 +2089,48 @@
       contactLayoutStyle(row, "display", contactMatchesFilter(profile, name) ? null : "none");
       setConversationTitle(titleElement, name, contactTitleForProfile(profile, name));
       let meta = row.querySelector("[data-shardx-contact-meta]");
-      const markup = contactMetaMarkup(profile);
-      if (!markup) {
-        meta?.parentElement.classList.remove("shardx-contact-content-column");
+      let avatarMeta = row.querySelector("[data-shardx-contact-avatar-meta]");
+      const markup = contactMetaMarkup(profile, "content");
+      const avatarMarkup = contactMetaMarkup(profile, "avatar");
+      const column = contactContentColumn(row, title);
+      const avatar = [...row.children].find(child => child !== column && !child.matches("[data-shardx-contact-meta], [data-shardx-contact-avatar-meta]"));
+      if ((!markup && !avatarMarkup) || !column || !avatar) {
+        row.querySelectorAll(".shardx-contact-content-column, .shardx-contact-avatar-column").forEach(node => node.classList.remove("shardx-contact-content-column", "shardx-contact-avatar-column"));
         meta?.remove();
-        row.classList.remove("shardx-contact-row-has-meta");
+        avatarMeta?.remove();
+        if (row.classList.contains("shardx-contact-row-has-meta")) row.classList.remove("shardx-contact-row-has-meta");
         continue;
       }
-      if (!meta) {
+      if (!markup) {
+        meta?.remove();
+        meta = null;
+      } else if (!meta) {
         meta = document.createElement("div");
         meta.className = "shardx-contact-meta";
         meta.dataset.shardxContactMeta = "";
       }
-      if (meta.parentElement !== row) {
+      if (meta && meta.parentElement !== column) {
         meta.parentElement?.classList.remove("shardx-contact-content-column");
-        row.appendChild(meta);
+        column.appendChild(meta);
       }
-      const markupChanged = meta.innerHTML !== markup;
-      if (markupChanged) {
-        meta.classList.remove("shardx-contact-meta-ready");
-        meta.innerHTML = markup;
+      if (!column.classList.contains("shardx-contact-content-column")) column.classList.add("shardx-contact-content-column");
+      if (!avatar.classList.contains("shardx-contact-avatar-column")) avatar.classList.add("shardx-contact-avatar-column");
+      if (!avatarMarkup) {
+        avatarMeta?.remove();
+      } else {
+        if (!avatarMeta) {
+          avatarMeta = document.createElement("div");
+          avatarMeta.className = "shardx-contact-meta shardx-contact-avatar-meta";
+          avatarMeta.dataset.shardxContactAvatarMeta = "";
+        }
+        if (avatarMeta.parentElement !== row) row.appendChild(avatarMeta);
+        renderContactMeta(avatarMeta, avatarMarkup);
       }
-      row.classList.add("shardx-contact-row-has-meta");
-      if (markupChanged || !meta.classList.contains("shardx-contact-meta-ready")) pendingMeta.push(meta);
+      if (meta) renderContactMeta(meta, markup);
+      if (!row.classList.contains("shardx-contact-row-has-meta")) row.classList.add("shardx-contact-row-has-meta");
     }
     updateContactListLayout();
     renderConversationHeaderTitle();
-    if (pendingMeta.length) requestAnimationFrame(() => pendingMeta.forEach((meta) => {
-      if (meta.isConnected) meta.classList.add("shardx-contact-meta-ready");
-    }));
   }
 
   function focusFirstFilteredContact() {
@@ -3915,12 +3993,17 @@
 
   function findMessageNodes() {
     const nodes = [...document.querySelectorAll('#main [data-testid="msg-container"]')];
+    const conversationKey = currentConversation().key;
+    if (senderDirections.conversationKey !== conversationKey) {
+      senderDirections.clear();
+      senderDirections.conversationKey = conversationKey;
+    }
     // Grouped bubbles omit tails. Learn sender direction from any explicit bubble,
     // including media-only bubbles, before filtering the text messages.
     for (const node of nodes) {
       const direction = directMessageDirection(node);
       const sender = messageSender(node);
-      if (direction && sender) senderDirections.set(`${currentConversation().key}|${sender}`, direction);
+      if (direction && sender) senderDirections.set(`${conversationKey}|${sender}`, direction);
     }
     return nodes.filter((node) => {
       if (node.closest('header, footer, [contenteditable="true"], #shardx-web-assistant')) return false;
@@ -3930,12 +4013,15 @@
   }
 
   function messageText(node) {
+    if (messageText.scanCache?.has(node)) return messageText.scanCache.get(node);
     const textNode = node.querySelector('[data-testid="selectable-text"], .selectable-text')
       || node.querySelector("[data-pre-plain-text]");
     if (!textNode) return "";
     const clone = textNode.cloneNode(true);
     clone.querySelectorAll("button, .shardx-message-action, .shardx-voice-action, .shardx-translation, .shardx-ai-result, .shardx-voice-result, [aria-hidden=\"true\"]").forEach((el) => el.remove());
-    return (clone.innerText || clone.textContent || "").replace(/\s+/g, " ").trim();
+    const text = (clone.innerText || clone.textContent || "").replace(/\s+/g, " ").trim();
+    messageText.scanCache?.set(node, text);
+    return text;
   }
 
   function aiResultStorageKey(node, text) {
@@ -5670,6 +5756,11 @@
   function scanMessages() {
     if (runtimeState.invalidated) return;
     if (!document.querySelector("#main") && !document.querySelector('[data-testid="chat-list"]')) return;
+    // Reuse decoded storage/text only within this synchronous scan. Releasing
+    // both caches also releases large histories and detached message nodes.
+    readJson.scanCache = new Map();
+    messageText.scanCache = new WeakMap();
+    try {
     renderTranslationFloatingClock();
     normalizeTranslationDisplays();
     scanComposerInputControls();
@@ -5719,24 +5810,40 @@
       if (!panel.querySelector('[data-content="translation"].hidden')) renderTranslation();
       if (!panel.querySelector('[data-content="session"].hidden')) renderSession();
     }
+    } finally {
+      readJson.scanCache = null;
+      messageText.scanCache = null;
+    }
   }
 
   let scanTimer = 0;
   let scanQueued = false;
+  let scanScopes = new Set();
 
-  function scheduleScan(delay = 80) {
-    if (runtimeState.invalidated || scanQueued) return;
+  function scheduleScan(delay = 80, scope = "all") {
+    if (runtimeState.invalidated) return;
+    scanScopes.add(scope);
+    if (scanQueued) return;
     scanQueued = true;
     scanTimer = window.setTimeout(() => {
       scanQueued = false;
       scanTimer = 0;
-      scanMessages();
-    }, delay);
+      const scopes = scanScopes;
+      scanScopes = new Set();
+      if (runtimeState.invalidated) return;
+      if (scopes.has("all")) scanMessages();
+      else {
+        if (scopes.has("contacts")) scanContactList();
+        if (scopes.has("composer")) scanComposerInputControls();
+      }
+    }, document.hidden ? Math.max(1000, delay) : delay);
   }
 
   function isAssistantNode(node) {
     if (!(node instanceof Element)) return false;
-    return node.id === "shardx-web-assistant" || Boolean(node.closest("[class*='shardx-']"));
+    // Native rows/columns also carry layout classes. They must still report
+    // new messages, title changes and drafts; only injected UI is excluded.
+    return Boolean(node.closest("#shardx-web-assistant, #shardx-translation-floating-clock, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status"));
   }
 
   function isAssistantMutation(record) {
@@ -5747,7 +5854,13 @@
   }
 
   const observer = new MutationObserver((records) => {
-    if (records.some((record) => !isAssistantMutation(record))) scheduleScan();
+    for (const record of records) {
+      if (isAssistantMutation(record)) continue;
+      const target = record.target instanceof Element ? record.target : record.target.parentElement;
+      if (target?.closest('#pane-side, [data-testid="chat-list"]')) scheduleScan(80, "contacts");
+      else if (target?.closest('#main footer, #main [contenteditable="true"]')) scheduleScan(80, "composer");
+      else scheduleScan();
+    }
   });
   const bootstrapObserver = new MutationObserver(() => observeWhatsAppRoots());
   let observedRoots = [];
@@ -5767,7 +5880,7 @@
       if (document.body) bootstrapObserver.observe(document.body, { childList: true, subtree: true });
       return;
     }
-    roots.forEach((root) => observer.observe(root, { childList: true, subtree: true }));
+    roots.forEach((root) => observer.observe(root, { childList: true, characterData: true, subtree: true }));
   }
 
   observeWhatsAppRoots();
@@ -5785,6 +5898,10 @@
     }).catch(()=>{}),250);
   },true);
   checkExtensionVersion();
+  let lastFallbackScan = Date.now();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { renderTranslationFloatingClock(); scheduleScan(0); }
+  });
   setInterval(() => {
     if (!runtimeState.invalidated && !extensionRuntime()) invalidateExtension();
     customerQuickController?.refresh();
@@ -5793,7 +5910,10 @@
         remoteSync.ready = false; remoteSync.activeId = ""; remoteSync.status = "登录身份未就绪，已暂停资料同步"; updateSyncStatus();
       });
       observeWhatsAppRoots();
-      scheduleScan(0);
+      if (Date.now() - lastFallbackScan >= (document.hidden ? 30000 : 10000)) {
+        lastFallbackScan = Date.now();
+        scheduleScan(0);
+      }
     }
   }, 2500);
 })();

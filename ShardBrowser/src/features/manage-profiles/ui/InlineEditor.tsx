@@ -193,6 +193,7 @@ export function InlineEditor({
               options={MEMORY_OPTIONS}
             />
           </div>
+          <p className="text-xs text-muted-foreground">{t("inlineEditor.hardwareHelp")}</p>
 
           <SelectField
             label={t("inlineEditor.refreshRateLabel")}
