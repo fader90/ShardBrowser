@@ -125,9 +125,22 @@
     if(!target)return;
     target.append($("chat-profile"),$("chat-export"));
   }
+  function setMessageFullscreen(enabled){
+    const active=Boolean(enabled && state.view==="messages" && state.chat);
+    document.body.classList.toggle("message-fullscreen",active);
+    const toggle=$("messages-fullscreen-toggle");
+    if(toggle){
+      toggle.setAttribute("aria-pressed",String(active));
+      toggle.setAttribute("aria-label",active?"退出全屏聊天记录":"全屏查看聊天记录");
+      toggle.title=active?"退出全屏聊天记录":"全屏查看聊天记录";
+      toggle.textContent=active?"⤢ 退出全屏":"⛶ 全屏";
+    }
+    if(active) afterMessageLayout(()=>$("messages")?.focus?.({preventScroll:true}));
+  }
   function sidebar(open){$("accounts-panel").dataset.open=String(open);$("account-toggle").setAttribute("aria-expanded",String(open));}
   function setView(view,write=true){
     state.view=["customers","messages","export","config"].includes(view)?view:"customers";
+    if(state.view!=="messages")setMessageFullscreen(false);
     document.body.classList.toggle("config-only",state.view==="config");
     const labels={customers:["客户资料","CUSTOMERS"],messages:["聊天记录","CONVERSATIONS"],export:["数据导出","EXPORT"],config:["系统配置","RUNTIME CONFIG"]};
     $("console-title").textContent=labels[state.view][0];$("view-caption").textContent=labels[state.view][1];
@@ -144,7 +157,7 @@
     placeContextActions(fullView);
     if(write && location.hash!=="#"+state.view)history.pushState(null,"","#"+state.view);
     sidebar(false);updateExportScope();
-    if(state.view==="config"){loadRuntimeConfig();loadModelConfig();loadSecretStatus();}
+    if(state.view==="config"){loadRuntimeConfig();loadModelConfig();loadSecretStatus();loadConnectionReports();}
   }
   function openView(view,write=true){const hasChat=Boolean(state.chat || $("customer-id")?.textContent.trim() && $("customer-id").textContent.trim()!=="—");state.detail=hasChat;if(view==="messages" && hasChat)state.messageLatest=true;setView(view,write);if(hasChat && (view==="messages" || view==="export"))$("workbench").dataset.detail="true";if(view==="messages" && hasChat)loadMessages(false);}
   function updateExportScope(){
@@ -225,6 +238,39 @@
     if((customer?.tags || []).length){const tags=node("span",undefined,"chat-customer-field chat-customer-tags");tags.append(node("b","标签"));for(const tag of customer.tags)tags.append(tagChip(tag));fields.append(tags);}
     root.append(fields);root.hidden=false;
   }
+  let connectionLoadBusy=false;
+  const reportedConnectionAddresses={};
+  async function loadConnectionReports(){
+    if(connectionLoadBusy || !state.token)return;
+    connectionLoadBusy=true;const session=state.session;
+    try{
+      const result=await api("connections",{});
+      if(session!==state.session)return;
+      const list=$("connections-list");if(!list)return;list.replaceChildren();
+      const reports=result.reports || [];
+      for(const [key,prefix] of [["translation","TRANSLATION"],["ai","AI"],["sync","SYNC"]]) {
+        const value=reports.find(report=>report.connections.some(route=>route.key===key))?.connections.find(route=>route.key===key)?.url;
+        const field=document.querySelector(`[data-secret-field="${prefix}_DOCKER_URL"]`);
+        if(value)reportedConnectionAddresses[prefix+"_DOCKER_URL"]=value;
+        if(field && !field.value && document.activeElement!==field && value)field.value=value;
+      }
+      $("connections-status").textContent=reports.length?"":"暂无连接状态。";
+      for(const key of ["translation","ai","sync"]) {
+        const source=reports.find(report=>report.connections.some(route=>route.key===key));
+        const route=source?.connections.find(route=>route.key===key);
+        const row=document.createElement("div");row.className="connection-route";
+        const dot=document.createElement("i");dot.setAttribute("aria-hidden","true");dot.dataset.status=!route || source.stale?"stale":route.status;
+        const label=document.createElement("span");
+        const name={translation:"普通翻译",ai:"AI 翻译",sync:"资料 / 聊天同步"}[key];
+        const location=route?.mode==="direct"?"扩展直连":route?.location==="local"?"本地 Docker":route?"远程服务":"待配置";
+        const status=!route?"待检测":source.stale?"离线":{ok:"可用",error:"失败",disabled:"关闭",direct:"直连",unconfigured:"待配置"}[route.status];
+        label.textContent=`${name} · ${location} · ${status}`;
+        const address=document.createElement("small");address.textContent=route?.url || "—";
+        row.append(dot,label,address);list.append(row);
+      }
+    }catch(error){if(session===state.session && $("connections-status"))$("connections-status").textContent="读取连接报告失败："+error.message;}
+    finally{connectionLoadBusy=false;}
+  }
   async function loadRuntimeConfig(force=false){
     if(!force && (loading.has("config") || state.runtimeConfigLoaded))return;
     const session=state.session;
@@ -257,15 +303,19 @@
     }
   }
   function renderSecretStatus(result){
+    for(const field of document.querySelectorAll('[data-secret-field][type="url"]')) {
+      if(document.activeElement!==field)field.value=result.addresses?.[field.dataset.secretField] || reportedConnectionAddresses[field.dataset.secretField] || "";
+    }
+
     for(const field of document.querySelectorAll("[data-secret-status]")){
       const key=field.dataset.secretStatus,configured=Boolean(result.configured?.[key]),overridden=Boolean(result.overridden?.[key]);
       field.dataset.configured=String(configured);
-      field.textContent=key==="SOCKS5_PROXY"?(configured?(overridden?"已开启（服务器覆盖值，不回显）":"已开启（来自启动环境，不回显）"):overridden?"已关闭（覆盖启动环境设置）":"已关闭"):overridden?"已设置服务器覆盖值（不回显）":configured?"已配置（来自启动环境，不回显）":"未配置";
+      field.textContent=key.endsWith("URL")?(result.addresses?.[key]?(overridden?"当前配置地址":"当前生效地址（默认 / 启动配置）"):reportedConnectionAddresses[key]?"当前插件地址；保存后设为热配置":"未配置；保留插件当前地址"):key==="SOCKS5_PROXY"?(configured?(overridden?"已开启（服务器覆盖值，不回显）":"已开启（来自启动环境，不回显）"):overridden?"已关闭（覆盖启动环境设置）":"已关闭"):overridden?"已设置服务器覆盖值（不回显）":configured?"已配置（来自启动环境，不回显）":"未配置";
       field.dataset.kind=configured?"configured":"empty";
       if(key==="SOCKS5_PROXY"){
         const toggle=$("proxy-enabled"),toggleStatus=$("proxy-toggle-status");
         if(toggle)toggle.checked=configured;
-        if(toggleStatus)toggleStatus.textContent=configured?"当前已开启；保存开关可立即切换":"当前已关闭；启用前请填写代理地址";
+        if(toggleStatus)toggleStatus.textContent=configured?"当前已开启；取消勾选会立即关闭，局域网 Docker 地址仍直连":"当前已关闭；填写地址并勾选后立即启用";
       }
       let clear=field.parentElement.querySelector("[data-clear-secret]");
       if(!clear){clear=document.createElement("button");clear.type="button";clear.className="secret-clear-button";clear.dataset.clearSecret=key;clear.textContent="删除覆盖";field.after(clear);clear.addEventListener("click",()=>clearSecretOverride(key,clear));}
@@ -273,7 +323,7 @@
     }
   }
   async function loadSecretStatus(){
-    if(secretStatusLoaded || loading.has("secret"))return;
+    if(loading.has("secret"))return;
     return task("secret",async request=>{
       renderSecretStatus(await request("secrets",{}));
       secretStatusLoaded=true;
@@ -294,7 +344,24 @@
     }else if(proxyConfigured)config.SOCKS5_PROXY="";
     if(!Object.keys(config).length&&!clear.length){$("runtime-config-status").textContent="未填写新的密钥或地址。";return;}
     const button=$("secret-config-save");button.disabled=true;$("runtime-config-status").textContent="正在保存服务端密钥与上游地址…";
-    return task("secret",async request=>{await request("secrets",{config,clear});for(const field of document.querySelectorAll("[data-secret-field]"))field.value="";renderSecretStatus(await request("secrets",{}));$("runtime-config-status").textContent="服务端密钥与上游地址已保存；SOCKS5 代理开关已更新，下一次相关请求生效。";},message=>{$("runtime-config-status").textContent="密钥保存失败："+message;}).finally(()=>{button.disabled=false;});
+    return task("secret",async request=>{await request("secrets",{config,clear});for(const field of document.querySelectorAll('[data-secret-field][type="password"]'))field.value="";renderSecretStatus(await request("secrets",{}));$("runtime-config-status").textContent="服务端密钥与上游地址已保存；SOCKS5 代理开关已更新，下一次相关请求生效。";},message=>{$("runtime-config-status").textContent="密钥保存失败："+message;}).finally(()=>{button.disabled=false;});
+  }
+  async function saveProxyEnabled(enabled){
+    const toggle=$("proxy-enabled"),field=document.querySelector('[data-secret-field="SOCKS5_PROXY"]'),status=$("proxy-toggle-status");
+    const wasConfigured=document.querySelector('[data-secret-status="SOCKS5_PROXY"]')?.dataset.configured==="true";
+    if(!toggle || loading.has("secret")){if(toggle)toggle.checked=wasConfigured;if(status)status.textContent="密钥配置正在保存，请稍后再切换代理。";return;}
+    const address=String(field?.value || "").trim();
+    if(enabled && !address && !wasConfigured){toggle.checked=false;if(status)status.textContent="请先填写 SOCKS5 地址，再启用代理。";field?.focus();return;}
+    if(enabled && !address && wasConfigured){if(status)status.textContent="SOCKS5 代理已开启。";return;}
+    toggle.disabled=true;
+    if(status)status.textContent=enabled?"正在启用 SOCKS5 代理…":"正在关闭 SOCKS5 代理并覆盖启动环境设置…";
+    const button=$("secret-config-save");if(button)button.disabled=true;
+    return task("secret",async request=>{
+      const result=await request("secrets",{config:{SOCKS5_PROXY:enabled?address:""},clear:[]});
+      if(field)field.value="";
+      renderSecretStatus(result);
+      $("runtime-config-status").textContent=enabled?"SOCKS5 代理已启用，后续相关请求生效。":"SOCKS5 代理已关闭，后续请求不会使用启动环境中的代理地址。";
+    },message=>{toggle.checked=wasConfigured;if(status)status.textContent="代理开关保存失败："+message;}).finally(()=>{toggle.disabled=false;if(button)button.disabled=false;});
   }
   async function clearSecretOverride(key,button){
     if(button.disabled)return;
@@ -435,6 +502,7 @@
     versions.messages++;versions.profile++;versions.export++;loading.delete("messages");loading.delete("profile");loading.delete("export");
     state.chat=null;state.messages=[];state.customer=null;state.messageCursor=0;state.messageLatest=false;state.hasMore=false;
     state.profileReady=false;state.messageReady=false;state.messageTotal=0;state.detail=false;state.query="";state.direction="all";messageLoadKey="";
+    setMessageFullscreen(false);
     $("workbench").dataset.detail="false";$("selection-label").textContent="尚未选择客户";
     $("profile-error").textContent="";$("profile-retry").hidden=true;$("messages-retry").hidden=true;
     $("conversation-tools").hidden=true;$("more-messages").hidden=true;
@@ -459,7 +527,7 @@
     showAuthenticatedNavigation(false);
     for(const controller of readControllers.values())controller.abort();readControllers.clear();
     versions.refresh++;loading.clear();
-    state.session++;state.token="";state.captchaId="";state.captchaAnswer="";writeSessionToken("");state.accounts=[];state.accountCursor="";clearChats();
+    state.session++;state.token="";state.captchaId="";state.captchaAnswer="";writeSessionToken("");state.accounts=[];state.accountCursor="";clearChats();$("connections-list").replaceChildren();$("connections-status").textContent="等待连接状态。";
     state.runtimeConfigLoaded=false;state.runtimeConfig={};state.modelConfigLoaded=false;state.modelConfig={};state.configFormDirty.clear();state.modelConfigDirty.clear();secretStatusLoaded=false;
     runtimeDefaults={};runtimeConfigStale=false;$('runtime-config-health').textContent='';$('model-config-health').textContent='';
     for(const field of document.querySelectorAll("[data-secret-field]"))field.value="";
@@ -823,6 +891,7 @@
       && $("customer-kind").value===state.customerKind && $("message-query").value.trim()===state.query && $("direction").value===state.direction;
   }
   async function pollUpdates(){
+    if(state.view==="config" && !document.hidden)loadConnectionReports();
     if(!state.token || !$("auto-refresh").checked || document.hidden || polling || loading.size)return;
     if(state.view==="messages" || (state.view==="customers" && state.messageReady)){
       $("auto-refresh-status").textContent="聊天记录保持当前阅读位置；点击“刷新数据”加载新消息。";
@@ -879,6 +948,7 @@
   $("config-form-mode").addEventListener("click",()=>switchConfigMode("form"));$("config-file-mode").addEventListener("click",()=>switchConfigMode("file"));
   $("runtime-config-form").addEventListener("input",markConfigFieldDirty);$("runtime-config-form").addEventListener("change",markConfigFieldDirty);
   $("runtime-config-form").addEventListener("input",markModelConfigDirty);$("runtime-config-form").addEventListener("change",markModelConfigDirty);
+  $("connections-reload").addEventListener("click",loadConnectionReports);
   $("runtime-config-form-reload").addEventListener("click",()=>loadRuntimeConfig(true));$("runtime-config-form-save").addEventListener("click",saveRuntimeConfigForm);
   $("model-config-reload").addEventListener("click",()=>loadModelConfig(true));$("model-config-save").addEventListener("click",saveModelConfigForm);
   $("load-text-models").addEventListener("click",()=>loadAvailableModels("text"));$("load-voice-models").addEventListener("click",()=>loadAvailableModels("voice"));
@@ -890,7 +960,7 @@
   $("runtime-config-reload").addEventListener("click",()=>loadRuntimeConfig(true));
   $("secret-config-reload").addEventListener("click",()=>loadSecretStatus());
   $("secret-config-save").addEventListener("click",saveSecrets);
-  $("proxy-enabled").addEventListener("change",event=>{$("proxy-toggle-status").textContent=event.target.checked?"待保存：启用 SOCKS5 代理":"待保存：关闭 SOCKS5 代理并覆盖启动环境设置";});
+  $("proxy-enabled").addEventListener("change",event=>{void saveProxyEnabled(event.target.checked);});
   $("runtime-config-format").addEventListener("click",()=>{try{$("runtime-config-json").value=JSON.stringify(JSON.parse($("runtime-config-json").value),null,2);$("runtime-config-status").textContent="已格式化，尚未保存。";}catch(error){$("runtime-config-status").textContent="JSON 格式错误："+error.message;}});
   $("runtime-config-save").addEventListener("click",saveRuntimeConfigFile);
   for(const direction of ['outgoing','incoming'])$('translation-test-'+direction).addEventListener('click',async()=>{
@@ -916,7 +986,7 @@
   window.addEventListener("popstate",()=>navigateView(location.hash.slice(1),false));
   window.addEventListener("hashchange",()=>{if(location.hash!=="#"+state.view)navigateView(location.hash.slice(1),false);});
   $("close-detail").addEventListener("click",()=>{state.detail=false;setView("customers");const button=[...$("chats").querySelectorAll("[data-chat]")].find(b=>b.dataset.chat===state.chat);button?.focus();});
-  document.addEventListener("keydown",event=>{if(event.key==="Escape"){sidebar(false);if(state.detail)$("close-detail").click();}});
+  document.addEventListener("keydown",event=>{if(event.key==="Escape"){sidebar(false);if(document.body.classList.contains("message-fullscreen")){setMessageFullscreen(false);event.preventDefault();return;}if(state.detail)$("close-detail").click();}});
   $("open-messages").addEventListener("click",()=>openView("messages"));$("open-export").addEventListener("click",()=>openView("export"));
   $("chat-profile").addEventListener("click",()=>openView("customers"));$("chat-export").addEventListener("click",()=>openView("export"));
   $("clear-customer-filters").addEventListener("click",()=>{$("chat-query").value="";$("customer-kind").value="all";loadChats();});
@@ -924,6 +994,7 @@
   $("quick-customer").addEventListener("change",event=>{const chat=state.chats.find(item=>item.chatId===event.target.value);if(chat)selectChat(chat,{open:true});});
   $("messages").addEventListener("scroll",updateMessageScrollControl,{passive:true});
   $("messages-scroll-toggle").addEventListener("click",()=>{const messages=$("messages"),target=$("messages-scroll-toggle").dataset.direction==="top"?0:messages.scrollHeight;messages.scrollTo({top:target,behavior:"smooth"});});
+  $("messages-fullscreen-toggle").addEventListener("click",()=>setMessageFullscreen(!document.body.classList.contains("message-fullscreen")));
   $("message-jumps").addEventListener("click",event=>{const button=event.target.closest("[data-message-jump]");if(button)jumpMessages(Number(button.dataset.messageJump));});
   $("accounts-retry").addEventListener("click",()=>loadAccounts());$("chats-retry").addEventListener("click",()=>loadChats());
   $("profile-retry").addEventListener("click",loadProfile);$("messages-retry").addEventListener("click",()=>loadMessages());

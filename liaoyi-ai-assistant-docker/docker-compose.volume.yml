@@ -1,0 +1,7 @@
+# 仅升级原“本地8999包”等显式命名数据卷时使用；不迁移或删除数据。
+# .env中填写 DATA_VOLUME_NAME=原数据卷完整名称。
+# 命令：docker compose -f docker-compose.yml -f docker-compose.volume.yml up -d --build --force-recreate
+volumes:
+  liaoyi-cache-data:
+    external: true
+    name: ${DATA_VOLUME_NAME:?请填写原数据卷完整名称}

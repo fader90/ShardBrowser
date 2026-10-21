@@ -1,0 +1,38 @@
+{
+  "messageCount": 120,
+  "cacheEntries": 2000,
+  "results": [
+    {
+      "label": "baseline",
+      "rounds": 8,
+      "messageCount": 120,
+      "elapsedMs": 1531.6,
+      "fullScans": 8,
+      "contactScans": 8,
+      "composerScans": 8,
+      "clones": 4800,
+      "reads": 2928,
+      "released": true,
+      "sampledAllocationMiB": 1563.9,
+      "retainedJsHeapMiB": 2,
+      "listChangeFullScans": 1,
+      "draftChangeFullScans": 1
+    },
+    {
+      "label": "optimized",
+      "rounds": 8,
+      "messageCount": 120,
+      "elapsedMs": 255.6,
+      "fullScans": 8,
+      "contactScans": 8,
+      "composerScans": 8,
+      "clones": 960,
+      "reads": 32,
+      "released": true,
+      "sampledAllocationMiB": 153.56,
+      "retainedJsHeapMiB": 1.98,
+      "listChangeFullScans": 0,
+      "draftChangeFullScans": 0
+    }
+  ]
+}

@@ -1,43 +1,43 @@
 # 分支与交付导航
 
-核对日期：2026-10-22。远端共 11 个分支，无开放 PR。GitHub 的 Compare & pull request 横幅只是建议创建 PR，不表示已有 PR，也不表示分支可以删除。
+核对日期：2026-10-22。整理前远端有 11 个分支和 2 个开放 PR。本次将最新桌面 2.1.12 / 插件 1.7.42 产品代码归并到 `main`，保留唯一具有运行职责的 Windows 打包缓存分支；其他旧分支以归档 tag 和仓库外 bundle 保留历史后删除。
 
 ## 当前入口
 
 | 用途 | 分支 | 使用方式 |
 | --- | --- | --- |
-| 默认主线 | `main` | 当前仍是导入基线，不是最新产品版本；本轮未合并或修改默认分支 |
-| 当前产品源码 | `codex/niuniu-2.1.12-contact-stability` | 桌面 2.1.12 / 插件 1.7.42；日常功能测试及双端产品源码来源 |
-| 固定 Windows 打包和缓存 | `codex/package-niuniu-2.0.4-1724` | 名称中的 2.0.4 是历史名称，不是输出版本；运行该分支 workflow，checkout 指定产品分支并核对完整 SHA |
+| 默认主线与产品源码 | `main` | 完整产品仓库；桌面 2.1.12 / 插件 1.7.42 |
+| 固定 Windows 打包和缓存 | `codex/package-niuniu-2.0.4-1724` | 名称中的 2.0.4 是历史名称，不是输出版本；承载稳定 workflow 与 Cargo 缓存，不作为产品源码主线 |
 
 开发分支可以变化，Windows workflow 运行分支不要随版本变化。不要为了改名新建缓存分支，否则会再次丢失分支作用域内的 Cargo target 缓存。
 
 ## 打包流程
 
-1. 在产品分支提交并推送本次要打包的代码；先确认版本与插件内容。
+1. 在 `main` 提交并推送本次要打包的代码；先确认版本与插件内容。
 2. 在该源码目录执行 `cd ShardBrowser && npm run package:win`。
-3. 脚本先复用相同 SHA 的已有构建；没有时在固定缓存分支运行 workflow，传入 `source_branch` 和 `source_sha`。
-4. Runner checkout 产品分支后核对 SHA。分支在排队期间移动时会拒绝构建，不会静默打错版本。
+3. 脚本先复用相同 SHA 的已有构建；没有时在固定缓存分支运行 workflow，传入 `source_branch=main` 和 `source_sha`。
+4. Runner checkout `main` 后核对 SHA。分支在排队期间移动时会拒绝构建，不会静默打错版本。
 5. EXE 运行库自检和哈希验证后提供便携 ZIP；授权服务和桌面完整回归继续执行。默认不等待后置检查，完整验收用 `SHARDX_WAIT_FOR_CHECKS=1 npm run package:win`。
 
 macOS DMG 应与 Windows provenance 使用相同产品源码；不要以 workflow 所在分支的版本号判断 EXE 版本。详细命令见 [PACKAGING.md](ShardBrowser/docs/PACKAGING.md)。
 
 ## 历史分支
 
-下表的“独有提交”是相对当前产品分支的 Git 可达关系，不等于缺少同样的功能，也不证明内容已合并。删除前需再比较文件差异及 cherry-pick 等价补丁。
+归档标签格式为 `archive/2026-10-22/<原分支名>`，标签指向清理前的原始 tip；所有引用另保存在仓库外的完整 Git bundle。
 
-| 分支 | 相对当前产品分支 | 本轮处理 |
+| 原分支 | 原始 tip | 处理 |
 | --- | --- | --- |
-| `codex/desktop-2.1.1-flow-fixes` | 5 个独有提交 | 保留；旧授权、代理和 Windows 测试修复需核对 |
-| `codex/niuniu-2.1.10-windows-build` | 3 个独有提交 | 保留；名称虽为 2.1.10，分支 tip 实际发布 2.1.11 |
-| `codex/windows-2.1.0-sync` | 1 个独有提交 | 保留；旧 Windows 同步及来源记录 |
-| `codex/windows-2.1.8-sync` | 4 个独有提交 | 保留；旧版本同步记录 |
-| `codex/windows-2.1.9-sync` | 5 个独有提交 | 保留；旧版本同步记录 |
-| `codex/windows-exe-test` | 已是产品分支祖先 | 历史入口，不再用于日常打包；本轮未删除 |
-| `codex/niuniu-branding` | 与 `main` 无共同祖先 | 独立旧历史，保留，不直接合并 |
-| `codex/windows-release-2.0.4-no-star-20261019` | 与 `main` 无共同祖先 | 独立旧历史，保留，不直接合并 |
+| `codex/desktop-2.1.1-flow-fixes` | `2f7be3cb31646a660d8261549d9dd5573633b9a6` | 历史保留；已审计桌面修复来源 |
+| `codex/niuniu-2.1.10-windows-build` | `4f12dd094a23e19a9bc79a151840ad26730c8e7d` | 历史保留；较旧 2.1.11 发布快照 |
+| `codex/niuniu-2.1.12-contact-stability` | `218ff1da048cb4761c5dcef4a6a22a5d90282da0` | 最新产品源码已合入 `main` |
+| `codex/windows-2.1.0-sync` | `11c504d075ab265b4fcc9d48d558681c668c264d` | 历史保留；来源记录已归档 |
+| `codex/windows-2.1.8-sync` | `a6eb566d43f9cf4020afcf14fa613772a112be4b` | 历史保留；旧版本同步记录 |
+| `codex/windows-2.1.9-sync` | `0c32699a8a02c6d37949180f029a8ece046165a9` | 历史保留；旧版本同步记录 |
+| `codex/windows-exe-test` | `ef6840d7996f766aa7cab59247d5f5dc7bfd0a6b` | 历史保留；旧测试构建线 |
+| `codex/niuniu-branding` | `28318d1c4540fc5dee69c8b4ef12b6ed79c17b4c` | 独立历史快照，不与当前产品线合并 |
+| `codex/windows-release-2.0.4-no-star-20261019` | `4ae8c3da6105cb721a1d952bb376dab234fbac8f` | 独立历史快照，不与当前产品线合并 |
 
-本轮没有删除或重命名任何远端分支、切换默认分支或覆盖用户未提交修改。历史 worktree、账号数据、密钥、数据库及唯一备份不在本轮整理范围。
+`密钥.txt` 等本地密钥未被读取或提交。清理分支不会清除仍在本机的 worktree 或修改。
 
 ## 耗时与验证口径
 

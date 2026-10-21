@@ -17,6 +17,7 @@ function fixture(){
   contactProfiles:{['wa:'+a]:{name:'客户1',note:'客户1备注',stage:'跟进中',intent:'高意向',source:'来源1',important:true,messageCount:7,tagIds:['old']},['wa:'+b]:{name:'客户2',note:'客户2备注',stage:'新客户',source:'来源2',tagIds:['old']}},
   selectedKey:'wa:'+a,remoteSync:{enabled:true,ready:true,accountId:account,records:{},dirty:{},managed:{},url:'https://example.test'},runtimeState:{invalidated:false},contactDisplayConfig:{},
   CONTACT_STAGES:['新客户','跟进中'],CONTACT_INTENTS:['未评估','高意向'],copy:{noTags:'暂未添加标签'},tagQuery:'',tagEditingId:'',
+  personalSettings:()=>({customer:{}}),
   setTimeout(){return 0;},clearTimeout(){},scanContactList(){},renderCustomerManagement(){},extensionRequest:async()=>({ok:true})});
  vm.runInContext(`function customerConversation(){return {key:selectedKey,name:contactProfiles[selectedKey]?.name};} function currentConversation(){return customerConversation();} function currentContactProfile(){return contactProfiles[selectedKey];} function customerProfile(){return currentContactProfile();}`,c);
  for(const name of ['canonicalSyncJid','customerTagId','customerTagCatalog','migrateCustomerTagOwnership','selectedTagIds','saveSelectedTagIds','normalizeDeletedTagIds','persistContactStore','queueRemoteChanges','updateCurrentContactStats','removeCustomTag','currentCustomerIdentity','applyCustomerQuickChange','moveTagCatalog','escapeHtml','tagStyle','tagsMarkup'])vm.runInContext(production(name),c);
@@ -88,7 +89,7 @@ test('客户业务字段全量同步后可读取，零值/关闭开关不丢失�
  const db=new Database(':memory:');try{
   const store=createStore(db,'team'),admin=createAdminStore(db,'team',store);
   const c=fixture();c.DEFAULT_CONTACT_DISPLAY_CONFIG={showTags:true,showNote:true,showStage:true,showIntent:true,showSource:true,showStats:true,showImportant:true,floatingEnabled:true};
-  for(const name of ['cleanConversationTitle','normalizeContactKeyPart','normalizeContactDisplayConfig','normalizeContactProfiles'])vm.runInContext(production(name),c);
+  for(const name of ['cleanConversationTitle','normalizeContactKeyPart','normalizeContactDisplayConfig','personalCustomerFields','normalizeContactProfiles'])vm.runInContext(production(name),c);
   const raw={name:'完整客户',nameKey:'完整客户索引',note:'保留多行备注\n第二行',stage:'跟进中',source:'官网来源',intent:'高意向',important:false,lastContactAt:1700000000000,messageCount:0,tagIds:['own'],updatedAt:1700000001000,displayConfig:{showTags:false,showNote:false,showStage:true,showIntent:false,showSource:true,showStats:false,showImportant:true,floatingEnabled:false}};
   const normalized=plain(c.normalizeContactProfiles({['wa:'+a]:raw})['wa:'+a]);
   store.push(account,[{key:'contact:'+a,baseRevision:0,value:normalized},{key:'tag:own',baseRevision:0,value:{name:'本人标签',customerKey:'wa:'+a,color:'#112233',order:0,custom:false}}]);

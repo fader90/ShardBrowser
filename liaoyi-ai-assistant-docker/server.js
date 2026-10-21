@@ -4,6 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { createStore } from "./store.js";
+import { createConnectionReports } from "./connections.js";
 import { createRuntimeConfig, validateConfig, backupPolicy, resolveAiPrompt } from "./runtime-config.js";
 import { translateText } from "./translation.js";
 import { ReadWorker } from "./read-worker.js";
@@ -15,7 +16,7 @@ const GOOGLE_CLOUD_TTS_PROVIDER = "google-cloud";
 const OPENAI_RESPONSES_PROVIDER = "openai-responses";
 const OPENAI_CHAT_PROVIDER = "openai-chat";
 const PROVIDERS = new Set([GEMINI_PROVIDER, OPENAI_RESPONSES_PROVIDER, OPENAI_CHAT_PROVIDER]);
-const SERVICE_VERSION = "1.6.28";
+const SERVICE_VERSION = "1.6.41";
 const runtime = createRuntimeConfig(process.env.RUNTIME_CONFIG_PATH || "");
 
 const PORT = normalizeInteger(process.env.PORT, 8787, 1, 65535);
@@ -101,6 +102,7 @@ db.exec(`
 
 const deleteExpired = db.prepare("DELETE FROM cache_entries WHERE expires_at <= ?");
 const permanentStore = createStore(db, process.env.WORKSPACE_ID || "default");
+const connectionReports = createConnectionReports(db, process.env.WORKSPACE_ID || "default");
 const adminReader = new ReadWorker(DB_PATH,process.env.WORKSPACE_ID || "default");
 const adminAssets = new Map([
   ["/admin/",["index.html","text/html; charset=utf-8"]],
@@ -200,6 +202,7 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
       if(!body || typeof body!=="object" || Array.isArray(body))throw createHttpError(400,"查询参数必须为对象");
       let data;
       if(url.pathname==="/admin/api/overview")data=await adminReader.query("overview",[]);
+      else if(url.pathname==="/admin/api/connections")data=connectionReports.list(body.accountId);
       else if(url.pathname==="/admin/api/runtime-config"){
         if(request.method==="POST" && body.config)data=runtime.saveEditable(body.config);
         else data=runtime.editable();
@@ -245,6 +248,13 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
   }
 
   try {
+    if (request.method === "POST" && url.pathname === "/v1/connections/settings") {
+      response.setHeader("Cache-Control","no-store");
+      sendJson(response,200,{ok:true,...runtime.connectionSettings()});return;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/connections/report") {
+      sendJson(response,200,{ok:true,...connectionReports.save(await readJson(request))});return;
+    }
     if (request.method === "POST" && ["/v1/chats/backup","/v1/chats/list","/v1/chats/messages"].includes(url.pathname)) {
       const body = await readJson(request);
       const policy = backupPolicy(runtime.effective(permanentStore.settings(body.accountId)).config);
@@ -282,7 +292,7 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
       } else {
         const effective = runtime.effective(permanentStore.settings(body.accountId));
         if (url.pathname === "/v1/config") {
-          sendJson(response, 200, { ok: true, ...effective, configured: { gemini: Boolean(runtime.secret("GEMINI_API_KEY", GEMINI_API_KEY)), openai: Boolean(runtime.secret("OPENAI_API_KEY", OPENAI_API_KEY)), groq: Boolean(runtime.secret("GROQ_API_KEY")), zhipu: Boolean(runtime.secret("ZHIPU_API_KEY")), googleTranslate: Boolean(runtime.secret("GOOGLE_TRANSLATE_API_KEY", GOOGLE_TRANSLATE_API_KEY)), googleCloudTts: Boolean(runtime.secret("GOOGLE_CLOUD_TTS_API_KEY", GOOGLE_CLOUD_TTS_API_KEY)) } });
+          sendJson(response, 200, { ok: true, ...effective, modelConfig: createClientModelConfig(effective.config), configured: { gemini: Boolean(runtime.secret("GEMINI_API_KEY", GEMINI_API_KEY)), openai: Boolean(runtime.secret("OPENAI_API_KEY", OPENAI_API_KEY)), groq: Boolean(runtime.secret("GROQ_API_KEY")), zhipu: Boolean(runtime.secret("ZHIPU_API_KEY")), googleTranslate: Boolean(runtime.secret("GOOGLE_TRANSLATE_API_KEY", GOOGLE_TRANSLATE_API_KEY)), googleCloudTts: Boolean(runtime.secret("GOOGLE_CLOUD_TTS_API_KEY", GOOGLE_CLOUD_TTS_API_KEY)) } });
         } else {
           const startedAt=performance.now();
           const requestId=/^tr-[a-z0-9-]{1,64}$/.test(String(body.requestId || ""))?body.requestId:`tr-${crypto.randomUUID()}`;
@@ -880,6 +890,24 @@ function createFallbackModelSummary(config = getRuntimeModelConfig()) {
     [OPENAI_RESPONSES_PROVIDER]: { text: config.OPENAI_FALLBACK_TEXT_MODEL, voice: config.OPENAI_FALLBACK_VOICE_MODEL },
     [OPENAI_CHAT_PROVIDER]: { text: config.OPENAI_FALLBACK_TEXT_MODEL, voice: config.OPENAI_FALLBACK_VOICE_MODEL }
   };
+}
+
+function createClientModelConfig(config = runtime.effective().config) {
+  const defaults = createDefaultModelSummary();
+  const fallbacks = createFallbackModelSummary();
+  const cachePolicy = getRuntimeOperationalConfig();
+  const ai = config?.ai && typeof config.ai === "object" ? config.ai : {};
+  const provider = normalizeProvider(ai.apiFormat || ai.provider || GEMINI_PROVIDER);
+  const family = provider === GEMINI_PROVIDER ? GEMINI_PROVIDER : OPENAI_CHAT_PROVIDER;
+  const effectiveAi = {
+    model: ai.model || defaults[family].text,
+    voiceModel: ai.voiceModel || defaults[family].voice,
+    fallbackModel: Object.hasOwn(ai, "fallbackModel") ? ai.fallbackModel : fallbacks[family].text,
+    fallbackVoiceModel: Object.hasOwn(ai, "fallbackVoiceModel") ? ai.fallbackVoiceModel : fallbacks[family].voice,
+    cacheTtlDays: ai.cacheTtlDays || cachePolicy.CACHE_DEFAULT_TTL_DAYS,
+  };
+  const snapshot = { defaultModels: defaults, fallbackModels: fallbacks, cachePolicy, effectiveAi };
+  return { ...snapshot, version: crypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex").slice(0, 24) };
 }
 
 function getRuntimeModelConfig() {

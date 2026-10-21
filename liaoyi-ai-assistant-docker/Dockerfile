@@ -9,14 +9,15 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && node -e "const D=require('better-sqlite3');const db=new D(':memory:');db.prepare('SELECT 1').get();db.close()"
 
-COPY server.js store.js runtime-config.js runtime-defaults.json translation.js read-worker.js admin-store.js proxy.js security.js ./
+COPY server.js store.js connections.js runtime-config.js runtime-defaults.json translation.js read-worker.js admin-store.js proxy.js security.js ./
 COPY admin ./admin
 COPY scripts/check-config.mjs ./scripts/check-config.mjs
-COPY scripts/data-transfer.mjs ./scripts/data-transfer.mjs
+COPY scripts/data-transfer.mjs scripts/migrate-data-volume.sh ./scripts/
 COPY scripts/prepare-config.mjs ./scripts/prepare-config.mjs
 COPY scripts/docker-entrypoint.sh /usr/local/bin/niuniu-entrypoint
 
 RUN mkdir -p /data && chown -R node:node /app /data \
+    && chmod -R u=rwX,go=rX /app \
     && chmod 755 /usr/local/bin/niuniu-entrypoint \
     && command -v setpriv
 # 启动器修复root:600配置权限后，立即降为UID1000运行服务。
@@ -26,7 +27,7 @@ ENTRYPOINT ["/usr/local/bin/niuniu-entrypoint"]
 # 容器内部端口固定8787，与 Compose target 和健康检查一致；改端口须同时修改这三处并重建。
 ENV PORT=8787
 ENV NODE_ENV=production
-# SQLite永久数据位于命名卷；不要随意变更路径或删除卷。
+# SQLite永久数据由宿主机 DATA_DIR bind mount 保存；删除容器不会删除宿主机目录。
 ENV DB_PATH=/data/cache.db
 # 以下是首次启动的默认值，Compose部署后可在 .env 热更新缓存参数与八个模型字段。
 ENV CACHE_DEFAULT_TTL_DAYS=15

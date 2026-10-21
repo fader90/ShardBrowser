@@ -1,5 +1,5 @@
-import { createNetworkUI } from './network.js?v=1.4.1';
-import { createInlineNetworkUI } from './inline-network.js?v=1.4.1';
+import { createNetworkUI } from './network.js?v=1.4.2';
+import { createInlineNetworkUI } from './inline-network.js?v=1.4.2';
 
 let token = '';
 let licenses = [];
@@ -100,7 +100,7 @@ async function api(path, body, signal) {
       throw new Error(`服务返回了非 JSON 响应（HTTP ${res.status}），请检查反向代理或 CDN 返回的页面。${requestId ? ' 请求编号：' + requestId : ''}`);
     }
     if (!res.ok) { const e = new Error((messages[value.error] || `请求失败（HTTP ${res.status}），请刷新核对结果。`) + (requestId ? ' 请求编号：' + requestId : '')); e.code = value.error; throw e; }
-    if (body !== undefined && path !== '/v1/admin/network-config/test') {
+    if (body !== undefined && !['/v1/admin/network-config/test', '/v1/admin/network-routes/test'].includes(path)) {
       cacheVersion++; summaryVersion++; pageCache.clear(); detailCache.clear(); detailPending.clear(); summary.as_of = 0;
     }
     return value;

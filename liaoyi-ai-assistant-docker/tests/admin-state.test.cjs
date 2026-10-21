@@ -5,7 +5,7 @@ async function wait(fn){for(let i=0;i<500;i++){if(fn())return;await tick();}thro
 const a='10001@c.us',c='99999@c.us',token='test-only-state-admin-token-1234567',results=[];
 function boot(intercept){
  const dom=new JSDOM(fs.readFileSync(root+'admin/index.html','utf8'),{url:'https://example.test/admin/',runScripts:'outside-only'}),w=dom.window,calls=[],downloads=[];
- w.AbortSignal={timeout:()=>undefined};w.Blob=class{constructor(parts){this.parts=parts;}};w.URL.createObjectURL=blob=>{downloads.push(blob.parts.join(''));return 'blob:test';};w.URL.revokeObjectURL=()=>{};w.HTMLAnchorElement.prototype.click=function(){};
+ w.AbortSignal={timeout:()=>undefined,any:signals=>signals[0]};w.Blob=class{constructor(parts){this.parts=parts;}};w.URL.createObjectURL=blob=>{downloads.push(blob.parts.join(''));return 'blob:test';};w.URL.revokeObjectURL=()=>{};w.HTMLAnchorElement.prototype.click=function(){};
  w.fetch=async(url,opts)=>{
   const route=url.split('/').pop(),body=JSON.parse(opts.body);calls.push({route,body,auth:opts.headers.Authorization});
   const override=await intercept?.(route,body,opts);if(override)return override;

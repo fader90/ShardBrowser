@@ -91,7 +91,7 @@ function requestThroughEngine(port, target, signal, targetCa) {
   });
 }
 
-export async function probeProxy(proxy, { signal, enginePath = process.env.PROXY_ENGINE_PATH || 'sing-box', targetUrl = 'https://api.ipify.org/?format=json', targetCa, timeoutMs = 10000 } = {}) {
+export async function probeProxy(proxy, { signal, preProxy, enginePath = process.env.PROXY_ENGINE_PATH || 'sing-box', targetUrl = 'https://api.ipify.org/?format=json', targetCa, timeoutMs = 10000 } = {}) {
   const deadline = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let child, closed, engineError = '', spawnError, configDirectory;
@@ -111,9 +111,14 @@ export async function probeProxy(proxy, { signal, enginePath = process.env.PROXY
     // fails with ENXIO. Use private files on the container's writable tmpfs.
     configDirectory = mkdtempSync(join(tmpdir(), 'niuniu-proxy-probe-'));
     const configPath = join(configDirectory, 'config.json');
+    const primary = probeOutbound(proxy), outbounds = [primary];
+    if (preProxy) {
+      outbounds.unshift({ ...probeOutbound(preProxy), tag: 'pre' });
+      primary.detour = 'pre';
+    }
     writeFileSync(configPath, JSON.stringify({ log: { level: 'error', timestamp: false },
       inbounds: [{ type: 'http', listen: '127.0.0.1', listen_port: port }],
-      outbounds: [probeOutbound(proxy)], route: { final: 'probe' } }), { mode: 0o600, flag: 'wx' });
+      outbounds, route: { final: 'probe' } }), { mode: 0o600, flag: 'wx' });
     child = spawn(enginePath, ['run', '-c', configPath], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, NO_COLOR: '1' } });
     let didExit = false;
     closed = new Promise(resolve => child.once('close', () => { didExit = true; resolve(); }));

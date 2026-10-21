@@ -147,3 +147,49 @@ test('TLS and obfuscation settings match the desktop engine', () => {
   const outbound = probeOutbound({ ...nodes[3], endpoint: 'hysteria2://hy.example:443?sni=cdn.example&obfs=salamander', obfs_password: 'test-obfs' });
   assert.equal(outbound.tls.insecure, false); assert.equal(outbound.tls.server_name, 'cdn.example'); assert.equal(outbound.obfs.password, 'test-obfs');
 });
+
+test('real chained probes require both pre and primary, including Hysteria 2 transport', async () => {
+  const beforeFiles = remainingProbeFiles();
+  for (const [pre, primary] of [[nodes[0], nodes[2]], [nodes[3], nodes[0]], [nodes[0], nodes[3]]]) {
+    const result = await probeProxy(primary, { ...options, preProxy: pre });
+    assert.equal(result.status, 'available', JSON.stringify(result));
+    assert.ok(result.latency_ms > 0); assert.equal(result.exit_ip, '203.0.113.19');
+  }
+  for (const [pre, primary] of [[{ ...nodes[0], password: 'wrong-pre-secret' }, nodes[1]], [nodes[0], { ...nodes[1], password: 'wrong-main-secret' }]]) {
+    const before = targetHits;
+    const result = await probeProxy(primary, { ...options, preProxy: pre });
+    assert.notEqual(result.status, 'available'); assert.equal(result.latency_ms, null);
+    assert.equal(targetHits, before, 'failed chain never falls back to direct or bypasses a node');
+    assert.doesNotMatch(JSON.stringify(result), /wrong-pre-secret|wrong-main-secret|probe-password/);
+  }
+  assert.deepEqual(remainingProbeFiles(), beforeFiles);
+});
+
+test('route probe API validates IDs and combinations, tests unsaved selection and preserves node health', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'niuniu-chain-api-'));
+  const token = 'chain-api-test-' + 'x'.repeat(40);
+  const privateKey = generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' });
+  const server = createLicenseServer({ dataDir: dir, privateKey, adminToken: token, probeOptions: options });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); rmSync(dir, { recursive: true, force: true }); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const request = (path, body, headers = {}) => fetch(base + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const imported = await request('/v1/admin/network-nodes', { action: 'import', proxies: nodes }).then(r => r.json());
+  const find = protocol => imported.nodes.find(n => n.protocol === protocol).id;
+  const endpoint = '/v1/admin/network-routes/test', body = { selected_proxy_id: find('https'), pre_proxy_id: find('socks5') };
+  assert.equal((await request(endpoint, body, { Authorization: '' })).status, 401);
+  assert.equal((await request(endpoint, body, { Origin: 'https://foreign.example' })).status, 403);
+  for (const invalid of [{}, { selected_proxy_id: body.pre_proxy_id, pre_proxy_id: body.pre_proxy_id }, { ...body, pre_proxy_id: [] }]) assert.equal((await request(endpoint, invalid)).status, 400);
+  assert.equal((await request(endpoint, { ...body, pre_proxy_id: 'missing' })).status, 404);
+  assert.equal((await request(endpoint, { selected_proxy_id: find('hysteria2'), pre_proxy_id: find('http') })).status, 400);
+  const before = await request('/v1/admin/network-nodes').then(r => r.json());
+  const settings = await request('/v1/admin/network-config').then(r => r.json());
+  const result = await request(endpoint, body).then(r => r.json());
+  assert.equal(result.status, 'available'); assert.equal(result.stale, false); assert.ok(result.latency_ms > 0);
+  assert.equal(result.selected_proxy_id, body.selected_proxy_id); assert.equal(result.pre_proxy_id, body.pre_proxy_id);
+  assert.doesNotMatch(JSON.stringify(result), /probe-password|probe-user/);
+  const single = await request(endpoint, { ...body, pre_proxy_id: '' }).then(r => r.json());
+  assert.equal(single.status, 'available');
+  assert.deepEqual(await request('/v1/admin/network-nodes').then(r => r.json()), before, 'chain results cannot mark individual nodes verified');
+  assert.deepEqual(await request('/v1/admin/network-config').then(r => r.json()), settings, 'testing draft routes never saves them');
+});

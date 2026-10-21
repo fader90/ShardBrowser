@@ -1,4 +1,5 @@
-import { parseProxyLines } from './proxy-url.js?v=1.4.1';
+import { parseProxyLines } from './proxy-url.js?v=1.4.2';
+import { createRouteProbeUI } from './route-probe.js?v=1.4.2';
 
 export function createNetworkUI({ api, node, button, message, onChanged, isLoggedIn }) {
   const $ = id => document.getElementById(id);
@@ -7,6 +8,10 @@ export function createNetworkUI({ api, node, button, message, onChanged, isLogge
   const pending = new Map();
   let route = null, pool = new Map(), pickerPage = 1, pickerTotal = 0, pickerEpoch = 0, pickerTimer;
   let routeEpoch = 0;
+  const routeProbe = createRouteProbeUI({ api, node, button, isLoggedIn, getState: () => route && ({
+    pool, enabled: $('network-enabled').checked, rotation: $('network-rotation-enabled').checked,
+    mainId: $('network-selected-proxy').value, preEnabled: $('network-pre-proxy-enabled').checked, preId: $('network-pre-proxy').value,
+  }) });
   const labels = { idle: '未验证', available: '可用', unavailable: '不可用', timeout: '超时', error: '验证失败', cancelled: '已取消', checking: '验证中' };
   const protocolName = value => value === 'hysteria2' ? 'Hysteria 2' : value.toUpperCase();
   const statusBadge = (status, error) => { const badge = node('span', labels[status] || '未验证', 'node-state'); badge.dataset.state = status; if (error) badge.title = error; return badge; };
@@ -144,7 +149,8 @@ export function createNetworkUI({ api, node, button, message, onChanged, isLogge
   function renderPool() {
     const inherited = routeDisabled(); $('route-edit-fields').querySelectorAll('input,select').forEach(el => { el.disabled = inherited; });
     $('route-picker').hidden = inherited;
-    const selected = $('network-selected-proxy').value || route?.selected_proxy_id || '', pre = $('network-pre-proxy').value || route?.pre_proxy_id || '';
+    const selected = $('network-selected-proxy').options.length ? $('network-selected-proxy').value : route?.selected_proxy_id || '';
+    const pre = $('network-pre-proxy').options.length ? $('network-pre-proxy').value : route?.pre_proxy_id || '';
     for (const [id, value] of [['network-selected-proxy', selected], ['network-pre-proxy', pre]]) {
       const select = $(id); select.replaceChildren(Object.assign(document.createElement('option'), { value: '', textContent: '请选择节点' }));
       for (const item of pool.values()) select.append(Object.assign(document.createElement('option'), { value: item.id, textContent: item.label }));
@@ -161,6 +167,7 @@ export function createNetworkUI({ api, node, button, message, onChanged, isLogge
     }
     if (!pool.size) fragment.append(node('p', '尚未选择节点，从下方节点库添加。', 'muted'));
     $('route-selected-nodes').replaceChildren(fragment);
+    routeProbe.render();
   }
   async function loadPicker() {
     if (!route || !$('network-config-dialog').open || routeDisabled()) return;
@@ -172,7 +179,7 @@ export function createNetworkUI({ api, node, button, message, onChanged, isLogge
     for (const item of result.nodes) {
       const row = node('div', null, 'route-result-row'), title = node('div'); title.append(node('strong', item.label), node('small', item.endpoint));
       row.append(title, statusBadge(item.status));
-      const add = button(pool.has(item.id) ? '已选择' : '选择', () => { pool.set(item.id, item); if (!$('network-selected-proxy').value && !route.selected_proxy_id) route.selected_proxy_id = item.id; renderPool(); void loadPicker().catch(error => message(error.message, true)); });
+      const add = button(pool.has(item.id) ? '已选择' : '选择', () => { pool.set(item.id, item); if (!$('network-selected-proxy').value && !route.selected_proxy_id) { route.selected_proxy_id = item.id; $('network-selected-proxy').replaceChildren(); } renderPool(); void loadPicker().catch(error => message(error.message, true)); });
       add.disabled = pool.has(item.id) || pool.size >= 20; row.append(add); fragment.append(row);
     }
     if (!result.nodes.length) fragment.append(node('p', '没有匹配的已保存节点，请调整筛选或先到网络配置添加节点。', 'muted'));
@@ -184,7 +191,7 @@ export function createNetworkUI({ api, node, button, message, onChanged, isLogge
     const epoch = ++routeEpoch;
     const value = await api('/v1/admin/network-config' + (licenseId ? '?license_id=' + encodeURIComponent(licenseId) : ''));
     if (epoch !== routeEpoch || !isLoggedIn()) return;
-    route = value; pool = new Map(value.proxies.map(item => [item.id, item]));
+    routeProbe.reset(); route = value; pool = new Map(value.proxies.map(item => [item.id, item]));
     $('network-config-heading').textContent = licenseId ? '客户出口配置' : '全局默认出口';
     $('network-route-customer').textContent = label || '未单独配置的客户继承此规则';
     $('network-inherit-field').hidden = !licenseId; $('network-inherit-global').checked = Boolean(licenseId && value.inherit_global);
@@ -195,6 +202,9 @@ export function createNetworkUI({ api, node, button, message, onChanged, isLogge
     renderPool(); $('network-config-dialog').showModal(); await loadPicker();
   }
   $('network-config-form').addEventListener('submit', event => {
+    if ($('network-pre-proxy-enabled').checked && !$('network-pre-proxy').value && !routeDisabled()) {
+      event.preventDefault(); $('network-config-error').textContent = '已开启前置节点，请先选择具体节点。'; return;
+    }
     const current = route;
     const body = { scope: current.scope, license_id: current.license_id, expected_revision: current.revision,
       inherit_global: $('network-inherit-global').checked && current.scope === 'license', enabled: $('network-enabled').checked,
@@ -205,8 +215,9 @@ export function createNetworkUI({ api, node, button, message, onChanged, isLogge
       await changed(); message('出口规则已保存，客户端联网同步后生效；已运行的浏览器需重启。');
     });
   });
-  $('network-config-dialog').addEventListener('close', () => { routeEpoch++; pickerEpoch++; route = null; pool.clear(); $('route-selected-nodes').replaceChildren(); $('route-node-results').replaceChildren(); });
+  $('network-config-dialog').addEventListener('close', () => { routeProbe.reset(); routeEpoch++; pickerEpoch++; route = null; pool.clear(); $('route-selected-nodes').replaceChildren(); $('route-node-results').replaceChildren(); });
   for (const id of ['network-rotation-enabled', 'network-pre-proxy-enabled']) $(id).addEventListener('change', renderPool);
+  for (const id of ['network-enabled', 'network-selected-proxy', 'network-pre-proxy']) $(id).addEventListener('change', () => routeProbe.render());
   $('network-inherit-global').addEventListener('change', safeRun(async () => {
     if ($('network-inherit-global').checked) {
       const opening = routeEpoch, value = await api('/v1/admin/network-config');
@@ -241,7 +252,7 @@ export function createNetworkUI({ api, node, button, message, onChanged, isLogge
     $(id).addEventListener('cancel', event => { if ($(id).querySelector('button[type="submit"]')?.disabled) event.preventDefault(); });
   }
   return { openRoute, refreshSummary, showPage, showLicenses, reset() {
-    listEpoch++; pickerEpoch++; routeEpoch++; cancelTests(); selection.clear(); rows = []; pool.clear(); route = null;
+    routeProbe.reset(); listEpoch++; pickerEpoch++; routeEpoch++; cancelTests(); selection.clear(); rows = []; pool.clear(); route = null;
     $('node-editor-form').reset(); $('node-import-form').reset(); $('node-rows').replaceChildren(); showLicenses();
   } };
 }

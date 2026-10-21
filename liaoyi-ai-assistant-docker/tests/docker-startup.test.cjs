@@ -4,7 +4,7 @@ const {execFileSync}=require('node:child_process');
 const crypto=require('node:crypto');
 const http=require('node:http');
 
-const image=process.env.ADMIN_TEST_IMAGE || 'niuniu-admin:1.6.17';
+const image=process.env.ADMIN_TEST_IMAGE || 'niuniu-admin:'+require('../package.json').version;
 const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['pipe','pipe','pipe']}).trim();
 const token='test-only-startup-token-1234567890';
 function request(url,body){
