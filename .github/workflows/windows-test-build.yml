@@ -103,8 +103,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ShardBrowser/src-tauri/target
-          key: win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}
+          key: win-x64-cargo-v3-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}
           restore-keys: |
+            win-x64-cargo-v3-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}-
+            win-x64-cargo-v3-
             win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}-
             win-x64-cargo-v2-
 
@@ -197,14 +199,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Verify license service HTTP behavior
-        run: node --test services/license-server/tests/license.test.mjs
-
-      - name: Verify full desktop lifecycle, data and proxy regression
-        env:
-          NIUNIU_TEST_MANIFEST: '1'
-        run: cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release --lib
-
+      # Snapshot the normal executable build before the test-only manifest
+      # setting dirties the niuniu build-script fingerprint.
       - name: Save compiled dependencies for follow-up verification
         if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -213,7 +209,15 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ShardBrowser/src-tauri/target
-          key: win-x64-cargo-v2-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}
+          key: win-x64-cargo-v3-${{ hashFiles('ShardBrowser/src-tauri/Cargo.lock') }}
+
+      - name: Verify license service HTTP behavior
+        run: node --test services/license-server/tests/license.test.mjs
+
+      - name: Verify full desktop lifecycle, data and proxy regression
+        env:
+          NIUNIU_TEST_MANIFEST: '1'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release --lib
 
       - name: Diagnose Windows test runner startup failure
         if: failure()
