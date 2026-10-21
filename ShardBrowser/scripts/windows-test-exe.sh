@@ -95,7 +95,7 @@ if [[ -n "$run_id" ]]; then
   echo "复用当前提交的构建：$run_id"
 else
   previous_cache_run_id="$(find_cache_branch_run)"
-  echo "触发 Windows x64 构建：缓存分支 $repo@$cache_branch，源码提交 $head_sha"
+  echo "触发 Windows x64 构建：缓存分支 $repo@${cache_branch}，源码提交 $head_sha"
   gh workflow run "$workflow" --repo "$repo" --ref "$cache_branch" -f "source_ref=$head_sha"
 
   for _ in {1..30}; do
