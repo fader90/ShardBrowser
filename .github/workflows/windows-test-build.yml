@@ -43,6 +43,33 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Locate app-local Visual C++ runtime
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
+          if (-not (Test-Path $vswhere)) {
+            throw "Visual Studio locator is missing: $vswhere"
+          }
+          $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsRoot) {
+            throw "Visual Studio C++ x64 tools were not found on this Windows runner"
+          }
+          $redistRoot = Join-Path $vsRoot "VC/Redist/MSVC"
+          $crtDirectory = $null
+          foreach ($version in (Get-ChildItem $redistRoot -Directory | Sort-Object Name -Descending)) {
+            $candidate = Join-Path $version.FullName "x64/Microsoft.VC143.CRT"
+            if ((Test-Path (Join-Path $candidate "msvcp140.dll")) -and (Test-Path (Join-Path $candidate "vcruntime140.dll"))) {
+              $crtDirectory = $candidate
+              break
+            }
+          }
+          if (-not $crtDirectory) {
+            throw "The x64 Microsoft.VC143.CRT redist directory was not found under $redistRoot"
+          }
+          "NIUNIU_VC_RUNTIME_DIR=$crtDirectory" >> $env:GITHUB_ENV
+          Write-Host "Using app-local CRT from $crtDirectory"
+          Get-ChildItem $crtDirectory -File | Where-Object { $_.Extension -in '.dll', '.manifest' } | Select-Object -ExpandProperty Name
+
       - name: Set up compiler cache
         uses: mozilla-actions/sccache-action@v0.0.11
 
@@ -82,14 +109,23 @@ jobs:
           "name=$packageName" >> $env:GITHUB_OUTPUT
           $output = "staging/$packageName.exe"
           Copy-Item $binary $output
-          $hash = (Get-FileHash $output -Algorithm SHA256).Hash.ToLowerInvariant()
+          $runtimeFiles = Get-ChildItem $env:NIUNIU_VC_RUNTIME_DIR -File |
+            Where-Object { $_.Extension -in '.dll', '.manifest' } |
+            Sort-Object Name
+          if (-not ($runtimeFiles | Where-Object { $_.Name -ceq 'msvcp140.dll' })) {
+            throw "App-local runtime package is missing msvcp140.dll"
+          }
+          foreach ($runtimeFile in $runtimeFiles) {
+            Copy-Item $runtimeFile.FullName "staging/$($runtimeFile.Name)"
+          }
           $checksum = [System.IO.Path]::GetFullPath("staging/SHA256SUMS.txt")
-          [System.IO.File]::WriteAllText(
-            $checksum,
-            "$hash  $packageName.exe`n",
-            [System.Text.Encoding]::ASCII
-          )
-          Write-Host "SHA-256: $hash"
+          $checksumLines = @()
+          foreach ($file in @(Get-Item $output) + $runtimeFiles) {
+            $hash = (Get-FileHash "staging/$($file.Name)" -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksumLines += "$hash  $($file.Name)"
+            Write-Host "SHA-256 $($file.Name): $hash"
+          }
+          [System.IO.File]::WriteAllLines($checksum, $checksumLines, [System.Text.Encoding]::ASCII)
 
       - name: Show compiler cache statistics
         shell: pwsh
@@ -104,6 +140,8 @@ jobs:
           name: ${{ steps.package.outputs.name }}
           path: |
             ShardBrowser/staging/niuniu-*-windows-x64.exe
+            ShardBrowser/staging/*.dll
+            ShardBrowser/staging/*.manifest
             ShardBrowser/staging/SHA256SUMS.txt
             ShardBrowser/staging/BUILD-PROVENANCE.json
           if-no-files-found: error

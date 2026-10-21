@@ -70,7 +70,7 @@ Windows Actions 编译缓存按分支隔离。频繁迭代时请固定在一个�
 本机需要：
 
 ```text
-git, gh, curl, unzip, python3, shasum, tr
+git, gh, curl, unzip, zip, python3, shasum, tr
 ```
 
 并且 `gh` 已登录有仓库访问权限：
@@ -91,15 +91,20 @@ npm run package:win
 1. 检查远程分支是否包含当前提交。
 2. 查找当前提交已有的成功构建；没有时触发 Windows Actions。
 3. 等待 `niuniu-<package.json版本>-windows-x64` artifact。
-4. 下载 EXE、`SHA256SUMS.txt` 与 `BUILD-PROVENANCE.json`。
-5. 校验 SHA-256；默认继续等待 Windows 回归测试通过后再发布到本机目录。
+4. 下载 EXE、完整的 app-local Visual C++ 运行库、`SHA256SUMS.txt` 与 `BUILD-PROVENANCE.json`。
+5. 强制检查 `msvcp140.dll` 和 `vcruntime140.dll`，校验所有文件的 SHA-256，再生成便携 ZIP。
+6. 将 EXE、运行库 DLL、清单和 ZIP 发布到本机目录。
 
 默认输出目录是分类归档中的 `artifacts/archive/current/packages/desktop/windows/`：
 
 ```text
 /Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/niuniu-<版本>-windows-x64.exe
+/Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/niuniu-<版本>-windows-x64.zip
 /Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/SHA256SUMS.txt
 ```
+
+Windows 请解压并在同一目录中运行 EXE；不要只复制单独的 EXE 文件。运行库 DLL 随 ZIP 一起提供，
+其中 `msvcp140.dll` 用于解决全新 Windows 电脑缺少 Visual C++ 运行库时的启动错误。
 
 可以临时指定其他输出目录：
 
@@ -113,7 +118,7 @@ SHARDX_WINDOWS_OUTPUT_DIR=/tmp/shardx-win npm run package:win
 SHARDX_FORCE_BUILD=1 npm run package:win
 ```
 
-默认在 SHA-256 校验通过后立即发布 EXE，不等待 Actions 后置回归测试和缓存保存：
+默认在 SHA-256 校验通过后立即发布便携 ZIP 和完整运行目录，不等待 Actions 后置回归测试和缓存保存：
 
 ```bash
 npm run package:win
@@ -133,7 +138,7 @@ SHARDX_WAIT_FOR_CHECKS=1 npm run package:win
 
 ```bash
 cd /Users/macbock/Downloads/ShardX
-file artifacts/archive/current/packages/desktop/windows/niuniu-2.1.2-windows-x64.exe
+unzip -l artifacts/archive/current/packages/desktop/windows/niuniu-<版本>-windows-x64.zip
 (cd artifacts/archive/current/packages/desktop/windows && shasum -a 256 -c SHA256SUMS.txt)
 ```
 
@@ -143,6 +148,8 @@ file artifacts/archive/current/packages/desktop/windows/niuniu-2.1.2-windows-x64
 PE32+ executable (GUI) x86-64, for MS Windows
 ...: OK
 ```
+
+ZIP 内容还应包含 `msvcp140.dll` 与 `vcruntime140.dll`；发布前的构建脚本会检查这两个文件。
 
 Windows 实机还应打开 EXE，创建或导入一个 workspace，启动浏览器，并确认
 插件功能可用。便携 EXE 会把内置插件资源随程序带上，首次启动时释放到应用数据目录。

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
+shopt -s nullglob
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
@@ -9,7 +10,7 @@ workflow="windows-test-build.yml"
 release_dir="$(dirname "$root_dir")/artifacts/archive/current"
 output_dir="${SHARDX_WINDOWS_OUTPUT_DIR:-$release_dir/packages/desktop/windows}"
 
-for command_name in git gh curl unzip python3 shasum tr; do
+for command_name in git gh curl unzip zip python3 shasum tr; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     echo "缺少命令：$command_name" >&2
     exit 1
@@ -102,9 +103,10 @@ done
 
 mkdir -p "$output_dir"
 zip_path="$output_dir/$artifact_name.zip"
-partial_zip="$zip_path.part"
 headers_file="$(mktemp)"
 stage_dir="$(mktemp -d)"
+payload_dir="$stage_dir/package"
+partial_zip="$stage_dir/artifact.zip.part"
 trap 'rm -f "$headers_file"; rm -rf "$stage_dir"' EXIT
 
 token="$(gh auth token)"
@@ -154,11 +156,29 @@ if [[ "$downloaded" != "1" ]]; then
     --continue-at - --output "$partial_zip" "$location"
 fi
 
-mv -f "$partial_zip" "$zip_path"
-unzip -j "$zip_path" "$exe_name" SHA256SUMS.txt BUILD-PROVENANCE.json -d "$stage_dir" >/dev/null
+mkdir -p "$payload_dir"
+unzip -j "$partial_zip" -d "$payload_dir" >/dev/null
+[[ -f "$payload_dir/$exe_name" ]] || {
+  echo "Windows artifact is missing $exe_name" >&2
+  exit 1
+}
+[[ -f "$payload_dir/msvcp140.dll" && -f "$payload_dir/vcruntime140.dll" ]] || {
+  echo "Windows artifact is missing app-local MSVC runtime DLLs (msvcp140.dll / vcruntime140.dll)." >&2
+  exit 1
+}
+runtime_files=("$payload_dir"/*.dll)
+manifest_files=("$payload_dir"/*.manifest)
+package_sidecars=()
+for file in "${runtime_files[@]}" "${manifest_files[@]}"; do
+  package_sidecars+=("$(basename "$file")")
+done
+[[ -f "$payload_dir/SHA256SUMS.txt" && -f "$payload_dir/BUILD-PROVENANCE.json" ]] || {
+  echo "Windows artifact is missing its checksum or build provenance manifest." >&2
+  exit 1
+}
 
 (
-  cd "$stage_dir"
+  cd "$payload_dir"
   # Older artifacts used Windows CRLF; normalize while checking so they remain
   # downloadable after the workflow starts emitting portable LF manifests.
   tr -d '\r' < SHA256SUMS.txt | shasum -a 256 -c -
@@ -172,10 +192,8 @@ else
   echo "https://github.com/$repo/actions/runs/$run_id"
 fi
 
-# Publish only after verification, retaining the checksums for the other packages.
-mv -f "$stage_dir/$exe_name" "$output_dir/$exe_name"
-mv -f "$stage_dir/BUILD-PROVENANCE.json" "$output_dir/BUILD-PROVENANCE.json"
-python3 - "$output_dir" "$exe_name" <<'PY'
+# Include provenance and the final package checksum in the manifest.
+python3 - "$payload_dir" "$exe_name" <<'PY'
 from pathlib import Path
 import hashlib
 import sys
@@ -195,6 +213,28 @@ temporary.write_text(''.join(f'{digest}  {name}\n' for name, digest in sorted(en
 temporary.replace(manifest)
 PY
 
+package_zip="$stage_dir/$artifact_name.zip"
+(
+  cd "$payload_dir"
+  zip -q -X "$package_zip" \
+    "$exe_name" \
+    "${package_sidecars[@]}" \
+    SHA256SUMS.txt \
+    BUILD-PROVENANCE.json
+)
+
+# Publish only after validation and ZIP creation succeed.
+for file in "$payload_dir"/*; do
+  mv -f "$file" "$output_dir/$(basename "$file")"
+done
+mv -f "$package_zip" "$zip_path"
+(
+  cd "$output_dir"
+  shasum -a 256 "$exe_name" > "$exe_name.sha256"
+  shasum -a 256 "$(basename "$zip_path")" > "$(basename "$zip_path").sha256"
+)
+
 echo
-echo "Windows EXE 已就绪：$output_dir/$exe_name"
-ls -lh "$output_dir/$exe_name"
+echo "Windows 便携安装包已就绪：$zip_path"
+echo "EXE 与 MSVC 运行库已放在同一目录：$output_dir"
+ls -lh "$output_dir/$exe_name" "$output_dir/msvcp140.dll" "$output_dir/vcruntime140.dll" "$zip_path"
