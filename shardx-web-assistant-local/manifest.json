@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "niuniu",
-  "version": "1.7.41",
+  "version": "1.7.42",
   "description": "Translation, customer profiles, tags, AI, chat export, and local/Docker text-to-speech for WhatsApp Web.",
   "permissions": [
     "storage",
