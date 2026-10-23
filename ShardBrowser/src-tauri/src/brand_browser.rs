@@ -16,9 +16,9 @@ use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 mod pe;
 
 #[cfg(not(windows))]
-const BRANDING_VERSION: &str = "niuniu-browser-brand-v4";
+const BRANDING_VERSION: &str = "niuniu-browser-brand-v5";
 #[cfg(windows)]
-const BRANDING_VERSION: &str = "niuniu-browser-brand-v6-windows";
+const BRANDING_VERSION: &str = "niuniu-browser-brand-v7-windows";
 const BRAND: &[u8] = b"ShardX";
 const REPLACEMENT: &[u8] = b"niuniu";
 const PRODUCT_PNGS: &[(u16, u32)] = &[(336, 128), (14150, 64), (14151, 256), (14152, 22)];
@@ -357,34 +357,40 @@ fn replace_window_title(content: &mut [u8]) -> bool {
 }
 
 fn replace_welcome(section: &mut [u8]) -> bool {
-    let marker = b"<!DOCTYPE html>";
-    let title = b"ShardX Browser";
-    let Some(title_at) = section
-        .windows(title.len())
-        .position(|window| window == title)
-    else {
-        return false;
-    };
-    let Some(start) = section[..title_at]
-        .windows(marker.len())
-        .rposition(|window| window == marker)
-    else {
-        return false;
-    };
-    let Some(end_rel) = section[title_at..]
-        .windows(7)
-        .position(|window| window == b"</html>")
-    else {
-        return false;
-    };
-    let end = title_at + end_rel + 7;
-    let old = &section[start..end];
-    if WELCOME_HTML.len() > old.len() {
-        return false;
+    let marker = b"<!doctype html>";
+    let title = b"<title>ShardX Browser</title>";
+    let mut changed = false;
+    // These sections contain many independent NUL-terminated constants. The
+    // engine's welcome page uses a lowercase doctype; searching backwards for
+    // an uppercase one used to pick an unrelated PDF document and erase the
+    // startup constants between them. Never match across a string boundary.
+    for bounded in section.split_inclusive_mut(|byte| *byte == 0) {
+        if !bounded.ends_with(&[0]) {
+            continue;
+        }
+        let literal_len = bounded.len() - 1;
+        let literal = &mut bounded[..literal_len];
+        let Some(start) = literal.iter().position(|byte| !byte.is_ascii_whitespace()) else {
+            continue;
+        };
+        let end = literal
+            .iter()
+            .rposition(|byte| !byte.is_ascii_whitespace())
+            .unwrap()
+            + 1;
+        let document = &mut literal[start..end];
+        if document.len() < WELCOME_HTML.len()
+            || !document[..marker.len()].eq_ignore_ascii_case(marker)
+            || !document.ends_with(b"</html>")
+            || !document.windows(title.len()).any(|window| window == title)
+        {
+            continue;
+        }
+        document.fill(0);
+        document[..WELCOME_HTML.len()].copy_from_slice(WELCOME_HTML);
+        changed = true;
     }
-    section[start..end].fill(0);
-    section[start..start + WELCOME_HTML.len()].copy_from_slice(WELCOME_HTML);
-    true
+    changed
 }
 
 fn replace_file(path: &Path, contents: &[u8]) -> Result<bool> {
@@ -900,22 +906,77 @@ mod tests {
 
     #[test]
     fn welcome_replacement_stays_inside_the_embedded_page() {
-        let mut section = b"prefix<!DOCTYPE html><html><title>PDF viewer</title></html>middle<!DOCTYPE html><html><title>ShardX Browser</title><a href=\"https://proxyshard.com\">ProxyShard</a>"
-            .to_vec();
+        let prefix =
+            b"prefix\0<!DOCTYPE html><html><title>PDF viewer</title></html>\0profile.last_used\0";
+        let mut section = prefix.to_vec();
+        section.extend_from_slice(b"<!doctype html><html><title>ShardX Browser</title><a href=\"https://proxyshard.com\">ProxyShard</a>");
         section.extend(std::iter::repeat_n(b' ', WELCOME_HTML.len()));
-        section.extend_from_slice(b"</html>suffix");
-        section.resize(2048, b' ');
-        let original_size = section.len();
+        section.extend_from_slice(b"</html>\n\0suffix\0");
+        let original = section.clone();
+        let page_end = section.len() - b"suffix\0".len();
 
         assert!(replace_welcome(&mut section));
-        assert_eq!(section.len(), original_size);
-        assert!(section.windows(6).any(|window| window == b"niuniu"));
+        assert_eq!(section.len(), original.len());
+        assert_eq!(&section[..prefix.len()], prefix);
+        assert_eq!(&section[page_end..], &original[page_end..]);
+        assert_eq!(
+            &section[prefix.len()..prefix.len() + WELCOME_HTML.len()],
+            WELCOME_HTML
+        );
         assert!(!section
             .windows(14)
             .any(|window| window == b"proxyshard.com"));
-        assert!(section.windows(10).any(|window| window == b"PDF viewer"));
-        assert!(section.windows(6).any(|window| window == b"prefix"));
-        assert!(section.windows(6).any(|window| window == b"suffix"));
+        assert!(!replace_welcome(&mut section));
+    }
+
+    #[test]
+    fn welcome_replacement_does_not_cross_string_boundaries() {
+        for value in [
+            b"<!DOCTYPE html><html>PDF\0profile.last_used\0ShardX Browser\0</html>\0".as_slice(),
+            b"<!DOCTYPE html><html><title>ShardX Browser</title>\0profile.last_used\0</html>\0"
+                .as_slice(),
+        ] {
+            let mut section = value.to_vec();
+            let closing = section.windows(7).position(|w| w == b"</html>").unwrap();
+            section.splice(
+                closing..closing,
+                std::iter::repeat_n(b' ', WELCOME_HTML.len()),
+            );
+            let original = section.clone();
+            assert!(!replace_welcome(&mut section));
+            assert_eq!(section, original);
+        }
+    }
+
+    #[test]
+    fn welcome_replacement_skips_unrelated_title_and_handles_multiple_pages() {
+        let mut section = b"ShardX Browser\0<!DOCTYPE html><html>PDF</html>\0".to_vec();
+        let prefix = section.clone();
+        let mut page = b"<!DOCTYPE html><html><title>ShardX Browser</title>".to_vec();
+        page.extend(std::iter::repeat_n(b' ', WELCOME_HTML.len()));
+        page.extend_from_slice(b"</html>\0");
+        section.extend_from_slice(&page);
+        section.extend_from_slice(&page);
+
+        assert!(replace_welcome(&mut section));
+        assert_eq!(&section[..prefix.len()], prefix);
+        for start in [prefix.len(), prefix.len() + page.len()] {
+            assert_eq!(&section[start..start + WELCOME_HTML.len()], WELCOME_HTML);
+        }
+    }
+
+    #[test]
+    fn welcome_replacement_rejects_short_or_incomplete_documents() {
+        let mut section = b"<!doctype html><html><title>ShardX Browser</title></html>\0".to_vec();
+        let original = section.clone();
+        assert!(!replace_welcome(&mut section));
+        assert_eq!(section, original);
+
+        let mut section = b"<!doctype html><html><title>ShardX Browser</title>".to_vec();
+        section.extend(std::iter::repeat_n(b' ', WELCOME_HTML.len()));
+        let original = section.clone();
+        assert!(!replace_welcome(&mut section));
+        assert_eq!(section, original);
     }
 
     #[test]
@@ -965,10 +1026,13 @@ mod tests {
                 return;
             }
             let app = prepare_macos_bundle(&root).unwrap();
-            let framework = app.join(format!(
-                "Contents/Frameworks/ShardX Framework.framework/Versions/{}/ShardX Framework",
-                runtime::CHROMIUM_VERSION
-            ));
+            let versions = app.join("Contents/Frameworks/ShardX Framework.framework/Versions");
+            let framework = fs::read_dir(&versions)
+                .unwrap()
+                .filter_map(std::result::Result::ok)
+                .map(|entry| entry.path().join("ShardX Framework"))
+                .find(|path| path.is_file())
+                .expect("framework binary is missing from the disposable browser bundle");
             let data = fs::read(&framework).unwrap();
             assert!(!data
                 .windows(b"ShardX Browser".len())

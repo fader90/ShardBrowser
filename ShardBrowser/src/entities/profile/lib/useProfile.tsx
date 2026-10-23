@@ -17,6 +17,7 @@ import {
   folderDelete, cookiesExportToFile, cookiesImport,
 } from "../model/api";
 import { defaultForm, fromStored, toStored } from "../model/form";
+import { retainExistingProfileSelection } from "./selection";
 
 const FOLDERS_KEY = "shardx-folders";
 
@@ -234,7 +235,18 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       const [profiles, proxies, fingerprints] = await Promise.all([
         profileList(), proxyList(), fingerprintList(),
       ]);
-      set({ profiles, proxies, fingerprints, status: "ready" });
+      set((state) => {
+        const profileIds = profiles.map((profile) => profile.id);
+        const selected = retainExistingProfileSelection(state.selected, profileIds);
+        return {
+          profiles,
+          proxies,
+          fingerprints,
+          status: "ready",
+          selected,
+          anchorId: state.anchorId && profileIds.includes(state.anchorId) ? state.anchorId : null,
+        };
+      });
       // A proxy added on the Proxies page has to reach the editor's select, and
       // a proxy bound there — by the distribute dialog — has to reach the table.
       storeBus.on("proxies", () => { void get().reload(); });
@@ -248,7 +260,15 @@ export const useProfile = create<ProfileStore>((set, get) => ({
   reload: async () => {
     try {
       const [profiles, proxies] = await Promise.all([profileList(), proxyList()]);
-      set({ profiles, proxies });
+      set((state) => {
+        const profileIds = profiles.map((profile) => profile.id);
+        return {
+          profiles,
+          proxies,
+          selected: retainExistingProfileSelection(state.selected, profileIds),
+          anchorId: state.anchorId && profileIds.includes(state.anchorId) ? state.anchorId : null,
+        };
+      });
     } catch (e) { toast.err(String(e)); }
   },
 
@@ -423,7 +443,12 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     })) !== true) return;
     try {
       await profileDelete(id);
-      get().reload();
+      set((state) => {
+        const selected = new Set(state.selected);
+        selected.delete(id);
+        return { selected, anchorId: state.anchorId === id ? null : state.anchorId };
+      });
+      await get().reload();
       storeBus.emit("profiles");
     } catch (e) { toast.err(String(e)); }
   },
@@ -610,13 +635,26 @@ export const useProfile = create<ProfileStore>((set, get) => ({
         : t("useProfile.deleteProfilesMessageMany", { n: ids.length }),
       danger: true,
     })) !== true) return;
+    const deleted: string[] = [];
     for (const id of ids) {
-      try { await profileDelete(id); } catch (e) { toast.err(String(e)); }
+      try {
+        await profileDelete(id);
+        deleted.push(id);
+      } catch (e) {
+        toast.err(String(e));
+      }
     }
-    get().clearSelected();
-    get().reload();
+    set((state) => {
+      const selected = new Set(state.selected);
+      for (const id of deleted) selected.delete(id);
+      return {
+        selected,
+        anchorId: state.anchorId && deleted.includes(state.anchorId) ? null : state.anchorId,
+      };
+    });
+    await get().reload();
     storeBus.emit("profiles");
-    toast.ok(t("useProfile.movedToTrash", { n: ids.length }));
+    if (deleted.length > 0) toast.ok(t("useProfile.movedToTrash", { n: deleted.length }));
   },
 
   // Dump selected profile FingerprintConfigs as a JSON array to clipboard.
