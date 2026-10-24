@@ -336,6 +336,10 @@ fn cookies_db_path(udd: &Path) -> PathBuf {
 /// Export decrypted cookies.
 pub fn export(profile_id: &str) -> Result<Vec<Cookie>> {
     let udd = profile::user_data_dir(profile_id)?;
+    export_from_dir(&udd)
+}
+
+pub(crate) fn export_from_dir(udd: &Path) -> Result<Vec<Cookie>> {
     let path = cookies_db_path(&udd);
     if !path.exists() {
         return Ok(Vec::new());
@@ -397,6 +401,10 @@ pub fn replace(profile_id: &str, cookies: &[Cookie]) -> Result<usize> {
 
 fn import_inner(profile_id: &str, cookies: &[Cookie], replace_existing: bool) -> Result<usize> {
     let udd = profile::user_data_dir(profile_id)?;
+    import_into_dir(&udd, cookies, replace_existing)
+}
+
+pub(crate) fn import_into_dir(udd: &Path, cookies: &[Cookie], replace_existing: bool) -> Result<usize> {
     let path = cookies_db_path(&udd);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).ok();

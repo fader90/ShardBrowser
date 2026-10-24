@@ -8,12 +8,16 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
+mod profiles;
+pub use profiles::{export_profiles, import_profiles, preview_transfer};
+
 #[derive(Debug, Serialize)]
 pub struct ImportReport {
     pub files: usize,
     pub bytes: u64,
     pub portable_cookie_profiles: usize,
     pub integrity_verified: bool,
+    pub backup_path: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -28,6 +32,9 @@ pub struct WorkspacePreview {
     pub trash_files: usize,
     pub portable_cookie_files: usize,
     pub integrity_verified: bool,
+    pub scope: String,
+    pub profile_entries: Vec<profiles::ProfilePreview>,
+    pub archive_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +53,10 @@ struct WorkspaceManifest {
     /// Versions 1–3 predate integrity manifests. Version 4 always has this.
     #[serde(default)]
     files: Option<Vec<WorkspaceManifestFile>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +73,7 @@ struct ArchiveValidation {
     version: u64,
     plans: Vec<ArchivePlan>,
     integrity_verified: bool,
+    profile_ids: Option<Vec<String>>,
 }
 
 const WORKSPACE_VERSION: u64 = 4;
@@ -351,7 +363,7 @@ pub fn export_workspace(path: &Path) -> Result<u64> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temp = path.with_extension("zip.part");
+    let temp = unique_sibling(path, "export-workspace")?;
     let result = (|| {
         let file = File::create(&temp).with_context(|| format!("create {}", temp.display()))?;
         let mut zip = ZipWriter::new(file);
@@ -414,15 +426,20 @@ pub fn export_workspace(path: &Path) -> Result<u64> {
             version: WORKSPACE_VERSION,
             compression: Some("zstd".to_string()),
             files: Some(manifest_files),
+            scope: None,
+            profile_ids: None,
         };
         let body = serde_json::to_vec(&manifest)?;
         zip.start_file("manifest.json", opts)?;
         zip.write_all(&body)?;
         zip.finish()?;
-        if path.exists() {
-            fs::remove_file(path)?;
+        let old = unique_sibling(path, "previous-export")?;
+        if path.exists() { fs::rename(path, &old)?; }
+        if let Err(error) = fs::rename(&temp, path) {
+            if old.exists() { fs::rename(&old, path).context("restore previous export")?; }
+            return Err(error.into());
         }
-        fs::rename(&temp, path)?;
+        if old.exists() { fs::remove_file(old)?; }
         Ok(bytes)
     })();
     if result.is_err() {
@@ -454,8 +471,11 @@ fn reject_symlink_destination(root: &Path, destination: &Path) -> Result<()> {
     let mut current = root.to_path_buf();
     for component in relative.components() {
         current.push(component);
-        if current.exists() && fs::symlink_metadata(&current)?.file_type().is_symlink() {
-            anyhow::bail!("workspace entry points through a symbolic link");
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => anyhow::bail!("workspace entry points through a symbolic link"),
+            Ok(_) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(())
@@ -473,8 +493,8 @@ fn portable_cookie_profile_id(path: &Path) -> Result<String> {
     let id = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty() && !s.contains(['/', '\\', '.']))
         .context("invalid portable cookie profile id")?;
+    profiles::safe_id(id)?;
     Ok(id.to_string())
 }
 
@@ -486,7 +506,7 @@ fn workspace_version(parsed: &serde_json::Value) -> Result<u64> {
         .get("version")
         .and_then(|v| v.as_u64())
         .context("workspace archive version is missing")?;
-    if !matches!(version, 1 | 2 | 3 | WORKSPACE_VERSION) {
+    if !matches!(version, 1 | 2 | 3 | WORKSPACE_VERSION | 5) {
         anyhow::bail!("unsupported workspace archive format");
     }
     Ok(version)
@@ -510,8 +530,14 @@ fn read_manifest(archive: &mut ZipArchive<File>) -> Result<WorkspaceManifest> {
     let parsed: serde_json::Value = serde_json::from_str(&body)?;
     let version = workspace_version(&parsed)?;
     let manifest: WorkspaceManifest = serde_json::from_value(parsed)?;
-    if version == WORKSPACE_VERSION && manifest.files.is_none() {
+    if version >= WORKSPACE_VERSION && manifest.files.is_none() {
         anyhow::bail!("workspace archive integrity manifest is missing");
+    }
+    if version == 5 {
+        anyhow::ensure!(manifest.scope.as_deref() == Some("profiles"), "invalid profile archive scope");
+        profiles::validate_ids(manifest.profile_ids.as_deref().context("profile archive IDs are missing")?)?;
+    } else {
+        anyhow::ensure!(manifest.scope.is_none() && manifest.profile_ids.is_none(), "legacy workspace cannot declare a partial scope");
     }
     Ok(manifest)
 }
@@ -608,11 +634,11 @@ fn validate_archive(path: &Path) -> Result<ArchiveValidation> {
             anyhow::bail!("workspace archive contains duplicate path: {name}");
         }
         let expected_entry = expected.and_then(|entries| entries.iter().find(|v| v.path == name));
+        let (actual_size, actual_hash) = hash_reader(&mut entry)?;
         if let Some(expected_entry) = expected_entry {
             if entry.size() != expected_entry.size {
                 anyhow::bail!("workspace archive size mismatch: {name}");
             }
-            let (actual_size, actual_hash) = hash_reader(&mut entry)?;
             if actual_size != expected_entry.size || actual_hash != expected_entry.sha256 {
                 anyhow::bail!("workspace archive checksum mismatch: {name}");
             }
@@ -622,7 +648,7 @@ fn validate_archive(path: &Path) -> Result<ArchiveValidation> {
             rel,
             namespace,
             size: entry.size(),
-            sha256: expected_entry.map(|v| v.sha256.clone()),
+            sha256: Some(actual_hash),
         });
     }
     if expected.is_some() {
@@ -632,11 +658,14 @@ fn validate_archive(path: &Path) -> Result<ArchiveValidation> {
             anyhow::bail!("workspace archive file list does not match its integrity manifest");
         }
     }
-    Ok(ArchiveValidation {
+    let validation = ArchiveValidation {
         version,
         plans,
         integrity_verified: expected.is_some(),
-    })
+        profile_ids: manifest.profile_ids,
+    };
+    profiles::check_scope(path, &validation)?;
+    Ok(validation)
 }
 
 fn preview_from_validation(validation: &ArchiveValidation) -> WorkspacePreview {
@@ -651,6 +680,9 @@ fn preview_from_validation(validation: &ArchiveValidation) -> WorkspacePreview {
         trash_files: 0,
         portable_cookie_files: 0,
         integrity_verified: validation.integrity_verified,
+        scope: if validation.profile_ids.is_some() { "profiles" } else { "workspace" }.into(),
+        profile_entries: Vec::new(),
+        archive_sha256: String::new(),
     };
     for plan in &validation.plans {
         preview.files += 1;
@@ -678,7 +710,7 @@ fn preview_from_validation(validation: &ArchiveValidation) -> WorkspacePreview {
 }
 
 pub fn preview_workspace(path: &Path) -> Result<WorkspacePreview> {
-    Ok(preview_from_validation(&validate_archive(path)?))
+    preview_transfer(path)
 }
 
 fn unique_sibling(target: &Path, label: &str) -> Result<PathBuf> {
@@ -759,19 +791,19 @@ fn path_is_data_root_entry(path: &Path, data_root: &Path) -> bool {
     path == data_root || data_root.starts_with(path)
 }
 
-fn rollback_import(moved: &[(PathBuf, PathBuf)], installed: &[PathBuf]) {
+fn rollback_import(moved: &[(PathBuf, PathBuf)], installed: &[PathBuf]) -> Result<()> {
+    let mut failures = Vec::new();
     for path in installed.iter().rev() {
-        if path.is_dir() {
-            let _ = fs::remove_dir_all(path);
-        } else {
-            let _ = fs::remove_file(path);
-        }
+        let result = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        if let Err(error) = result { failures.push(format!("{}: {error}", path.display())); }
     }
     for (target, backup) in moved.iter().rev() {
         if backup.exists() {
-            let _ = fs::rename(backup, target);
+            if let Err(error) = fs::rename(backup, target) { failures.push(format!("{}: {error}", backup.display())); }
         }
     }
+    anyhow::ensure!(failures.is_empty(), "回滚失败，请保留备份 / Rollback failed; keep backups: {failures:?}");
+    Ok(())
 }
 
 fn install_staged(
@@ -835,7 +867,7 @@ fn install_staged(
         Ok::<(), anyhow::Error>(())
     })();
     if let Err(error) = result {
-        rollback_import(&moved, &installed);
+        rollback_import(&moved, &installed).with_context(|| format!("{error}; backups: {}, {}", backup_config.display(), backup_data.display()))?;
         return Err(error);
     }
     Ok((moved, installed))
@@ -853,9 +885,7 @@ fn read_portable_cookies(
             continue;
         }
         let profile_id = portable_cookie_profile_id(&plan.rel)?;
-        let mut entry = archive.by_index(plan.index)?;
-        let mut body = Vec::new();
-        entry.read_to_end(&mut body)?;
+        let body = profiles::planned_bytes(&mut archive, plan)?;
         let cookies: Vec<cookies::Cookie> = serde_json::from_slice(&body)
             .with_context(|| format!("read portable cookies for profile {profile_id}"))?;
         out.push((profile_id, cookies));
@@ -863,9 +893,11 @@ fn read_portable_cookies(
     Ok(out)
 }
 
-pub fn import_workspace(path: &Path) -> Result<ImportReport> {
+pub fn import_workspace(path: &Path, expected_sha256: &str) -> Result<ImportReport> {
     let _operation = process::Tracker::shared().reserve_exclusive()?;
+    anyhow::ensure!(!expected_sha256.is_empty() && profiles::archive_digest(path)? == expected_sha256, "ZIP changed; preview it again");
     let validation = validate_archive(path)?;
+    anyhow::ensure!(validation.profile_ids.is_none(), "配置 ZIP 只能合并导入，不能恢复整个工作区 / A profile ZIP cannot replace the workspace");
     let portable_cookies = read_portable_cookies(path, &validation)?;
     let config = resolve_import_root(&store::config_root()?, "config")?;
     let data = resolve_import_root(&store::data_root()?, "data")?;
@@ -877,6 +909,7 @@ pub fn import_workspace(path: &Path) -> Result<ImportReport> {
 
     let result = (|| {
         stage_archive(path, &validation, &config_stage, &data_stage)?;
+        anyhow::ensure!(profiles::archive_digest(path)? == expected_sha256, "ZIP changed; preview it again");
         let (moved, installed) = install_staged(
             &config,
             &data,
@@ -908,10 +941,11 @@ pub fn import_workspace(path: &Path) -> Result<ImportReport> {
                 bytes: validation.plans.iter().map(|plan| plan.size).sum(),
                 portable_cookie_profiles,
                 integrity_verified: validation.integrity_verified,
+                backup_path: Some(format!("{}; {}", backup_config.display(), backup_data.display())),
             })
         })();
         if let Err(error) = result {
-            rollback_import(&moved, &installed);
+            rollback_import(&moved, &installed).with_context(|| format!("{error}; backups: {}, {}", backup_config.display(), backup_data.display()))?;
             return Err(error);
         }
         Ok(result?)
@@ -919,8 +953,8 @@ pub fn import_workspace(path: &Path) -> Result<ImportReport> {
 
     let _ = fs::remove_dir_all(&config_stage);
     let _ = fs::remove_dir_all(&data_stage);
-    let _ = fs::remove_dir_all(&backup_config);
-    let _ = fs::remove_dir_all(&backup_data);
+    // Keep original data on both success and failure. A failed rollback must
+    // never destroy the only recoverable copy.
     result
 }
 
@@ -1023,7 +1057,7 @@ mod tests {
             b"imported settings"
         );
 
-        rollback_import(&moved, &installed);
+        rollback_import(&moved, &installed).unwrap();
         assert_eq!(
             fs::read(legacy.join("settings.json")).unwrap(),
             b"old settings"

@@ -50,8 +50,11 @@ export const cookiesExportToFile = (profileId: string, path: string) => invoke<n
 export const cookiesImport = (profileId: string, cookies: any[]) => invoke<number>("cookies_import", { profileId, cookies });
 export const enrichPicksForPreset = (presetId: string) => invoke<{ hardware_concurrency?: number; device_memory?: number; platform_version?: string }>("enrich_picks_for_preset", { presetId });
 export const hostPlatform = () => invoke<string>("host_platform");
-export const workspaceExport = (path: string) => invoke<number>("workspace_export", { path });
-export const workspaceImport = (path: string) => invoke<{ files: number; bytes: number; portable_cookie_profiles: number; integrity_verified: boolean }>("workspace_import", { path });
+export const workspaceExport = (path: string, profileIds: string[]) => invoke<number>("workspace_export", { path, profileIds });
+export const workspaceBackup = (path: string) => invoke<number>("workspace_backup", { path });
+type WorkspaceImportReport = { files: number; bytes: number; portable_cookie_profiles: number; integrity_verified: boolean; backup_path: string | null };
+export const workspaceImport = (path: string, overwrite: boolean, expectedSha256: string) => invoke<WorkspaceImportReport>("workspace_import", { path, overwrite, expectedSha256 });
+export const workspaceRestore = (path: string, expectedSha256: string) => invoke<WorkspaceImportReport>("workspace_restore", { path, expectedSha256 });
 export type WorkspacePreview = {
   version: number;
   files: number;
@@ -63,5 +66,8 @@ export type WorkspacePreview = {
   trash_files: number;
   portable_cookie_files: number;
   integrity_verified: boolean;
+  scope: "profiles" | "workspace";
+  profile_entries: { id: string; name: string; conflict: boolean }[];
+  archive_sha256: string;
 };
 export const workspacePreview = (path: string) => invoke<WorkspacePreview>("workspace_preview", { path });

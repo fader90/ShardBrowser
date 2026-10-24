@@ -1,0 +1,570 @@
+use super::*;
+use serde_json::json;
+
+struct Fixture {
+    root: PathBuf,
+    config: PathBuf,
+    data: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "niuniu-profile-transfer-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config = root.join("config");
+        let data = root.join("data");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        Self { root, config, data }
+    }
+    fn write(&self, data: bool, name: &str, body: &[u8]) {
+        let path = if data { &self.data } else { &self.config }.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    fn profile(&self, id: &str, dependencies: bool) {
+        let profile = json!({"name": format!("Synthetic {id}"), "navigator":{"user_agent":"synthetic-test"}, "_meta": {
+            "id":id,"proxy_id": if dependencies { Some("proxy-A") } else { None },
+            "extensions":if dependencies {vec!["extension-A"]} else {vec![]},
+            "gpu_preset_id":if dependencies {Some("fingerprint-A")} else {None}
+        }});
+        self.write(
+            true,
+            &format!("profiles/{id}.json"),
+            &serde_json::to_vec(&profile).unwrap(),
+        );
+        self.write(
+            true,
+            &format!("user-data/{id}/Default/History"),
+            format!("synthetic-history-{id}").as_bytes(),
+        );
+        self.write(
+            true,
+            &format!("user-data/{id}/Default/Local Storage/leveldb/000001.log"),
+            b"synthetic-site-data",
+        );
+        self.write(
+            true,
+            &format!("user-data/{id}/Default/Cache/data"),
+            b"synthetic-cache-excluded",
+        );
+    }
+    fn dependencies(&self) {
+        self.write(
+            false,
+            "proxies.json",
+            &serde_json::to_vec(&json!({"proxies":[
+                {"id":"proxy-A","name":"synthetic-A","kind":"http","host":"127.0.0.1","port":10001},
+                {"id":"proxy-B","name":"synthetic-B","kind":"http","host":"127.0.0.1","port":10002}
+            ]}))
+            .unwrap(),
+        );
+        self.write(
+            true,
+            "extensions/extension-A/manifest.json",
+            br#"{"name":"synthetic A","version":"1","manifest_version":3}"#,
+        );
+        self.write(
+            true,
+            "extensions/extension-B/manifest.json",
+            br#"{"name":"synthetic B","version":"1","manifest_version":3}"#,
+        );
+        self.write(
+            false,
+            "fingerprints/fingerprint-A.json",
+            br#"{"id":"fingerprint-A","payload":{"name":"synthetic-fingerprint"}}"#,
+        );
+        self.write(
+            false,
+            "fingerprints/fingerprint-B.json",
+            br#"{"name":"unrelated synthetic fingerprint"}"#,
+        );
+    }
+    fn export(&self, ids: &[&str]) -> PathBuf {
+        let zip = self.root.join("selected.zip");
+        export_at(
+            &zip,
+            &self.config,
+            &self.data,
+            &ids.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        zip
+    }
+    fn stored(&self, id: &str) -> StoredProfile {
+        serde_json::from_slice(&fs::read(self.data.join(format!("profiles/{id}.json"))).unwrap())
+            .unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn merge(zip: &Path, target: &Fixture, overwrite: bool) -> Result<ImportReport> {
+    merge_at(
+        zip,
+        &target.config,
+        &target.data,
+        overwrite,
+        &archive_digest(zip)?,
+    )
+}
+
+#[test]
+fn selected_zip_contains_exactly_one_profile_and_only_its_dependencies() {
+    let source = Fixture::new();
+    source.dependencies();
+    source.profile("profile-A", true);
+    source.profile("profile-B", false);
+    source.write(
+        false,
+        "settings.json",
+        br#"{"api_secret":"synthetic-not-for-export"}"#,
+    );
+    source.write(false, "license.json", b"synthetic-license-not-for-export");
+    source.write(
+        true,
+        "trash/profile-B.zip",
+        b"synthetic-trash-not-for-export",
+    );
+    let zip = source.export(&["profile-A"]);
+    let validated = validate_archive(&zip).unwrap();
+    assert_eq!(validated.version, 5);
+    assert_eq!(validated.profile_ids.unwrap(), ["profile-A"]);
+    let mut archive = ZipArchive::new(File::open(zip).unwrap()).unwrap();
+    let names: Vec<_> = archive.file_names().map(str::to_string).collect();
+    assert!(names.contains(&"data/profiles/profile-A.json".into()));
+    assert!(names.contains(&"data/user-data/profile-A/Default/History".into()));
+    assert!(names.contains(&"portable/cookies/profile-A.json".into()));
+    assert!(names.contains(&"data/extensions/extension-A/manifest.json".into()));
+    assert!(!names.iter().any(|n| n.contains("profile-B")
+        || n.contains("extension-B")
+        || n.contains("fingerprint-B")
+        || n.contains("Cache/")
+        || n.contains("settings")
+        || n.contains("license")
+        || n.contains("trash")));
+    let proxies: ProxyStore =
+        serde_json::from_reader(archive.by_name("config/proxies.json").unwrap()).unwrap();
+    assert_eq!(proxies.proxies.len(), 1);
+    assert_eq!(proxies.proxies[0].id, "proxy-A");
+}
+
+#[test]
+fn empty_invalid_duplicate_and_missing_selection_never_fall_back_to_all() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    for ids in [
+        vec![],
+        vec!["../escape".into()],
+        vec!["profile-A".into(), "PROFILE-A".into()],
+        vec!["missing".into()],
+    ] {
+        let path = source.root.join("invalid.zip");
+        assert!(export_at(&path, &source.config, &source.data, &ids).is_err());
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn merge_preserves_other_accounts_global_settings_trash_and_dependency_bindings() {
+    let source = Fixture::new();
+    source.dependencies();
+    source.profile("profile-A", true);
+    source.profile("profile-B", false);
+    let zip = source.export(&["profile-A"]);
+    let target = Fixture::new();
+    target.profile("profile-C", true);
+    target.dependencies();
+    target.write(false, "settings.json", b"synthetic-target-settings");
+    target.write(false, "license.json", b"synthetic-target-license");
+    target.write(true, "trash/profile-C.zip", b"synthetic-target-trash");
+    let old_profile = fs::read(target.data.join("profiles/profile-C.json")).unwrap();
+    let old_proxy = fs::read(target.config.join("proxies.json")).unwrap();
+    let report = merge(&zip, &target, false).unwrap();
+    assert!(report.backup_path.is_some());
+    assert_eq!(
+        fs::read(target.data.join("profiles/profile-C.json")).unwrap(),
+        old_profile
+    );
+    assert_eq!(
+        fs::read(target.config.join("settings.json")).unwrap(),
+        b"synthetic-target-settings"
+    );
+    assert_eq!(
+        fs::read(target.config.join("license.json")).unwrap(),
+        b"synthetic-target-license"
+    );
+    assert_eq!(
+        fs::read(target.data.join("trash/profile-C.zip")).unwrap(),
+        b"synthetic-target-trash"
+    );
+    assert!(!target.data.join("profiles/profile-B.json").exists());
+    let imported = target.stored("profile-A");
+    assert_ne!(imported.meta.proxy_id.as_deref(), Some("proxy-A"));
+    assert_ne!(imported.meta.extensions, ["extension-A"]);
+    assert_ne!(
+        imported.meta.gpu_preset_id.as_deref(),
+        Some("fingerprint-A")
+    );
+    let proxies: ProxyStore =
+        serde_json::from_slice(&fs::read(target.config.join("proxies.json")).unwrap()).unwrap();
+    let old: ProxyStore = serde_json::from_slice(&old_proxy).unwrap();
+    assert_eq!(proxies.proxies.len(), 3);
+    assert_eq!(
+        serde_json::to_value(&proxies.proxies[..2]).unwrap(),
+        serde_json::to_value(old.proxies).unwrap()
+    );
+    assert!(target
+        .data
+        .join("extensions")
+        .join(&imported.meta.extensions[0])
+        .join("manifest.json")
+        .exists());
+    let fingerprint: serde_json::Value = serde_json::from_slice(
+        &fs::read(
+            target
+                .config
+                .join("fingerprints")
+                .join(format!("{}.json", imported.meta.gpu_preset_id.unwrap())),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_ne!(fingerprint["id"], "fingerprint-A");
+    assert_eq!(
+        fs::read(target.data.join("user-data/profile-A/Default/History")).unwrap(),
+        b"synthetic-history-profile-A"
+    );
+}
+
+#[test]
+fn existing_profile_requires_consent_and_only_that_profile_is_replaced_with_backup() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    let zip = source.export(&["profile-A"]);
+    let target = Fixture::new();
+    target.profile("profile-A", false);
+    target.profile("profile-C", false);
+    target.write(
+        true,
+        "user-data/profile-A/Default/History",
+        b"synthetic-old-A",
+    );
+    assert!(merge(&zip, &target, false).is_err());
+    assert_eq!(
+        fs::read(target.data.join("user-data/profile-A/Default/History")).unwrap(),
+        b"synthetic-old-A"
+    );
+    let report = merge(&zip, &target, true).unwrap();
+    assert_eq!(
+        fs::read(target.data.join("user-data/profile-A/Default/History")).unwrap(),
+        b"synthetic-history-profile-A"
+    );
+    let backup = PathBuf::from(report.backup_path.unwrap());
+    assert_eq!(
+        fs::read(backup.join("data/user-data/profile-A/Default/History")).unwrap(),
+        b"synthetic-old-A"
+    );
+    assert_eq!(
+        fs::read(target.data.join("user-data/profile-C/Default/History")).unwrap(),
+        b"synthetic-history-profile-C"
+    );
+    let _ = fs::remove_dir_all(backup);
+}
+
+fn rewrite_archive(
+    path: &Path,
+    version: u64,
+    extra: Option<(&str, &[u8])>,
+    profile_ids: Option<Vec<String>>,
+) {
+    let mut old = ZipArchive::new(File::open(path).unwrap()).unwrap();
+    let mut entries = Vec::new();
+    for i in 0..old.len() {
+        let mut entry = old.by_index(i).unwrap();
+        if entry.name() == "manifest.json" {
+            continue;
+        }
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        entries.push((entry.name().to_string(), body));
+    }
+    drop(old);
+    if let Some((name, bytes)) = extra {
+        entries.push((name.into(), bytes.to_vec()));
+    }
+    let mut zip = ZipWriter::new(File::create(path).unwrap());
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut files = Vec::new();
+    for (name, body) in entries {
+        add_bytes(&mut zip, name, &body, opts, &mut files).unwrap();
+    }
+    let manifest = WorkspaceManifest {
+        format: "shardx-workspace".into(),
+        version,
+        compression: Some("deflate".into()),
+        files: if version >= 4 { Some(files) } else { None },
+        scope: profile_ids.as_ref().map(|_| "profiles".into()),
+        profile_ids,
+    };
+    zip.start_file("manifest.json", opts).unwrap();
+    zip.write_all(&serde_json::to_vec(&manifest).unwrap())
+        .unwrap();
+    zip.finish().unwrap();
+}
+
+#[test]
+fn scoped_zip_rejects_foreign_profiles_cookies_trash_global_settings_and_unbound_extensions() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    for path in [
+        "data/profiles/profile-B.json",
+        "data/user-data/profile-B/Default/History",
+        "portable/cookies/profile-B.json",
+        "data/trash/other.json",
+        "config/settings.json",
+        "data/extensions/unbound/manifest.json",
+    ] {
+        let zip = source.export(&["profile-A"]);
+        rewrite_archive(&zip, 5, Some((path, b"{}")), Some(vec!["profile-A".into()]));
+        assert!(validate_archive(&zip).is_err(), "accepted {path}");
+    }
+}
+
+#[test]
+fn legacy_full_archives_merge_without_restoring_global_config_or_trash() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    for version in [1, 2, 3, 4] {
+        let zip = source.export(&["profile-A"]);
+        rewrite_archive(
+            &zip,
+            version,
+            Some(("config/settings.json", b"synthetic-source-settings")),
+            None,
+        );
+        let target = Fixture::new();
+        target.profile("profile-C", false);
+        target.write(false, "settings.json", b"synthetic-target-settings");
+        merge(&zip, &target, false).unwrap();
+        assert_eq!(
+            fs::read(target.config.join("settings.json")).unwrap(),
+            b"synthetic-target-settings"
+        );
+        assert!(target.data.join("profiles/profile-A.json").exists());
+        assert!(target.data.join("profiles/profile-C.json").exists());
+    }
+}
+
+#[test]
+fn zip_changed_since_preview_is_rejected_before_destination_changes() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    let zip = source.export(&["profile-A"]);
+    let digest = archive_digest(&zip).unwrap();
+    rewrite_archive(&zip, 4, Some(("config/settings.json", b"changed")), None);
+    let target = Fixture::new();
+    target.profile("profile-C", false);
+    assert!(merge_at(&zip, &target.config, &target.data, true, &digest).is_err());
+    assert!(!target.data.join("profiles/profile-A.json").exists());
+    assert!(target.data.join("profiles/profile-C.json").exists());
+}
+
+#[test]
+fn portable_cookie_roundtrip_uses_real_sqlite_without_accessing_user_data() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    let cookie: cookies::Cookie = serde_json::from_value(json!({"domain":".synthetic.invalid","name":"session","value":"synthetic-test-cookie-only","path":"/","secure":true,"http_only":true})).unwrap();
+    cookies::import_into_dir(&source.data.join("user-data/profile-A"), &[cookie], true).unwrap();
+    let zip = source.export(&["profile-A"]);
+    let target = Fixture::new();
+    assert_eq!(
+        merge(&zip, &target, false)
+            .unwrap()
+            .portable_cookie_profiles,
+        1
+    );
+    let actual = cookies::export_from_dir(&target.data.join("user-data/profile-A")).unwrap();
+    assert_eq!(actual.len(), 1);
+    assert_eq!(actual[0].value, "synthetic-test-cookie-only");
+}
+
+#[test]
+fn failed_install_rolls_back_all_preceding_changes() {
+    let target = Fixture::new();
+    target.write(false, "one.json", b"old-one");
+    target.write(false, "two.json", b"old-two");
+    let first = target.root.join("new-one");
+    fs::write(&first, b"new-one").unwrap();
+    let backup = target.root.join("rollback-backup");
+    let installs = vec![
+        (
+            first,
+            target.config.join("one.json"),
+            backup.join("one.json"),
+        ),
+        (
+            target.root.join("missing-source"),
+            target.config.join("two.json"),
+            backup.join("two.json"),
+        ),
+    ];
+    assert!(install_merge(&installs, &target.config, &target.data).is_err());
+    assert_eq!(
+        fs::read(target.config.join("one.json")).unwrap(),
+        b"old-one"
+    );
+    assert_eq!(
+        fs::read(target.config.join("two.json")).unwrap(),
+        b"old-two"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_source_and_destination_are_rejected_without_modifying_targets() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    let zip = source.export(&["profile-A"]);
+    let target = Fixture::new();
+    let outside = target.root.join("untouched");
+    fs::write(&outside, b"untouched").unwrap();
+    fs::create_dir_all(target.data.join("profiles")).unwrap();
+    std::os::unix::fs::symlink(&outside, target.data.join("profiles/profile-A.json")).unwrap();
+    assert!(merge(&zip, &target, true).is_err());
+    assert_eq!(fs::read(outside).unwrap(), b"untouched");
+    source.write(true, "profiles/profile-B.json", b"{}");
+    fs::remove_file(source.data.join("profiles/profile-B.json")).unwrap();
+    std::os::unix::fs::symlink(
+        source.data.join("profiles/profile-A.json"),
+        source.data.join("profiles/profile-B.json"),
+    )
+    .unwrap();
+    assert!(export_at(
+        &source.root.join("bad.zip"),
+        &source.config,
+        &source.data,
+        &["profile-B".into()]
+    )
+    .is_err());
+}
+
+#[test]
+fn unicode_and_dotted_library_ids_remain_portable() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    let mut stored = source.stored("profile-A");
+    stored.meta.gpu_preset_id = Some("自定义 GPU.v1".into());
+    source.write(
+        true,
+        "profiles/profile-A.json",
+        &serde_json::to_vec(&stored).unwrap(),
+    );
+    source.write(
+        false,
+        "fingerprints/自定义 GPU.v1.json",
+        br#"{"payload":{"name":"synthetic"}}"#,
+    );
+    let zip = source.export(&["profile-A"]);
+    let target = Fixture::new();
+    merge(&zip, &target, false).unwrap();
+    assert_eq!(
+        target.stored("profile-A").meta.gpu_preset_id,
+        stored.meta.gpu_preset_id
+    );
+    assert!(target
+        .config
+        .join("fingerprints/自定义 GPU.v1.json")
+        .is_file());
+}
+
+#[test]
+fn v5_rejects_missing_cookie_and_dependency_payloads() {
+    let source = Fixture::new();
+    source.dependencies();
+    source.profile("profile-A", true);
+    for missing in [
+        "portable/cookies/profile-A.json",
+        "config/proxies.json",
+        "config/fingerprints/fingerprint-A.json",
+        "data/extensions/extension-A/manifest.json",
+    ] {
+        let zip = source.export(&["profile-A"]);
+        let mut archive = ZipArchive::new(File::open(&zip).unwrap()).unwrap();
+        let mut entries = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            if entry.name() == "manifest.json" || entry.name() == missing {
+                continue;
+            }
+            let mut body = Vec::new();
+            entry.read_to_end(&mut body).unwrap();
+            entries.push((entry.name().to_string(), body));
+        }
+        drop(archive);
+        let mut writer = ZipWriter::new(File::create(&zip).unwrap());
+        let opts = SimpleFileOptions::default();
+        let mut files = Vec::new();
+        for (name, body) in entries {
+            add_bytes(&mut writer, name, &body, opts, &mut files).unwrap();
+        }
+        write_manifest(&mut writer, files, &["profile-A".into()], opts).unwrap();
+        writer.finish().unwrap();
+        assert!(
+            validate_archive(&zip).is_err(),
+            "accepted missing {missing}"
+        );
+    }
+}
+
+#[test]
+fn empty_legacy_workspace_can_be_inspected_but_not_merge_imported() {
+    let source = Fixture::new();
+    let zip = source.root.join("empty.zip");
+    let mut writer = ZipWriter::new(File::create(&zip).unwrap());
+    writer
+        .start_file("manifest.json", SimpleFileOptions::default())
+        .unwrap();
+    writer
+        .write_all(br#"{"format":"shardx-workspace","version":1}"#)
+        .unwrap();
+    writer.finish().unwrap();
+    let validation = validate_archive(&zip).unwrap();
+    assert!(contents(&zip, &validation).unwrap().profiles.is_empty());
+    let target = Fixture::new();
+    target.profile("unchanged", false);
+    assert!(merge(&zip, &target, true).is_err());
+    assert!(target.data.join("profiles/unchanged.json").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_destination_symlink_is_not_overwritten() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    let zip = source.export(&["profile-A"]);
+    let target = Fixture::new();
+    fs::create_dir_all(target.data.join("profiles")).unwrap();
+    let destination = target.data.join("profiles/profile-A.json");
+    std::os::unix::fs::symlink(target.root.join("absent"), &destination).unwrap();
+    assert!(merge(&zip, &target, true).is_err());
+    assert!(fs::symlink_metadata(destination)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+#[test]
+fn selection_reservations_do_not_block_unselected_profiles() {
+    let tracker = process::Tracker::new();
+    let selected = tracker.reserve("profile-A").unwrap();
+    assert!(tracker.reserve("profile-A").is_err());
+    assert!(tracker.reserve("profile-B").is_ok());
+    assert!(tracker.reserve_exclusive().is_err());
+    drop(selected);
+    assert!(tracker.reserve_exclusive().is_ok());
+}

@@ -1166,13 +1166,23 @@ fn profile_set_tags(id: String, tags: Vec<String>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn workspace_export(path: String) -> Result<u64, String> {
+fn workspace_export(path: String, profile_ids: Vec<String>) -> Result<u64, String> {
+    backup::export_profiles(std::path::Path::new(&path), &profile_ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn workspace_backup(path: String) -> Result<u64, String> {
     backup::export_workspace(std::path::Path::new(&path)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn workspace_import(path: String) -> Result<backup::ImportReport, String> {
-    backup::import_workspace(std::path::Path::new(&path)).map_err(|e| e.to_string())
+fn workspace_import(path: String, overwrite: bool, expected_sha256: String) -> Result<backup::ImportReport, String> {
+    backup::import_profiles(std::path::Path::new(&path), overwrite, &expected_sha256).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn workspace_restore(path: String, expected_sha256: String) -> Result<backup::ImportReport, String> {
+    backup::import_workspace(std::path::Path::new(&path), &expected_sha256).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2288,7 +2298,9 @@ pub fn run() {
             profile_set_folder,
             profile_set_tags,
             workspace_export,
+            workspace_backup,
             workspace_import,
+            workspace_restore,
             workspace_preview,
             folder_rename,
             folder_delete,

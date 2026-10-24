@@ -2,7 +2,17 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前交付基线：程序 **2.1.12**、内置插件 **1.7.42**。每次构建仍以目标提交中的版本和 provenance 为准；分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+当前交付基线：程序 **2.1.13**、内置插件 **1.7.42**。每次构建仍以目标提交中的版本和 provenance 为准；分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+
+## 2.1.13 配置 ZIP 范围修复
+
+- 默认“导出所选 ZIP（数量）”仅导出点击时勾选的配置、浏览器持久资料、Cookie 及实际绑定的代理/扩展/指纹；空选禁止，未勾选的运行配置不停止、不导出。缓存、其他账号、回收站、全局设置和授权不进入配置 ZIP。
+- 默认“导入配置 ZIP”合并导入，保留其他配置和目标全局设置。相同配置 ID 必须明确确认覆盖；原数据保留独立备份，依赖 ID 冲突重新映射，避免修改其他账号的绑定。
+- “完整备份工具”是独立入口。完整恢复需要单独确认，会替换整个工作区；覆盖前数据保留在返回的备份目录。普通导入也支持 v1–v4 旧整包，但仅取账号与其依赖。旧整包包含的账号范围不会因当前勾选而缩小，请核对预览清单。
+- 新配置包为 v5（ZIP/Zstd），仅供 **2.1.13 及以后支持 v5 的版本** 导入；2.1.12 及更早版本不能读取。完整工作区备份仍为 v4。Windows 与 Mac 迁移需兼容浏览器内核，部分网站可能要求重新验证，系统密钥和跨系统保存的密码不能保证迁移。
+- `npm run test:profile-transfer` 执行前端选择/对话框/IPC 回归；`prebuild` 自动运行，因此本地 DMG 与 Windows 快速打包均不能跳过这项检查。Rust 全量回归覆盖隔离临时目录中的真实 ZIP、SQLite Cookie、合并和回滚。
+
+详细验收记录见 [配置 ZIP 修复说明](PROFILE-ZIP-FIX-20261025.md)。
 
 ## 2.1.1 授权与桌面流程修复
 
@@ -14,7 +24,7 @@
 
 | 分支 | 用途 | 状态 |
 | --- | --- | --- |
-| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.12 / 插件 1.7.42；日常开发、测试及发布来源 |
+| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.13 / 插件 1.7.42；日常开发、测试及发布来源 |
 | `codex/package-niuniu-2.0.4-1724` | Windows workflow 与长期 Cargo 缓存 | 固定打包基础设施分支；手动触发时传入产品分支和 SHA |
 
 整理前的九个旧分支 tip 已分别归档为 `archive/2026-10-22/<原分支名>` 标签，并保存在仓库外 Git bundle；不需要用多个活动分支维持历史。
@@ -257,6 +267,19 @@ xcode-select --install
 node --version
 rustc --version
 ```
+
+本机 Homebrew Node 如果因缺失 `libsimdjson` 无法启动，使用可用的独立 Node，不要通过跳过授权服务测试绕过。此工作站已验证可用：
+
+```bash
+export PATH=/Users/macbock/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin:/Users/macbock/.nvm/versions/node/v20.19.5/bin:$PATH
+node --version
+node -e 'require("node:sqlite")'
+npm run test:profile-transfer
+npm run check:i18n
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+```
+
+上述 Node 24 支持全量 Rust 测试启动的授权服务。Node 20 可用于前端/打包，但不能运行依赖 `node:sqlite` 的授权回归。不要为打包修改系统 Node 或全局动态库。
 
 ### 执行
 
