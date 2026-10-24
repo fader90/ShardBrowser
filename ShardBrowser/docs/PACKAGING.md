@@ -2,7 +2,11 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前交付基线：程序 **2.1.13**、内置插件 **1.7.42**。每次构建仍以目标提交中的版本和 provenance 为准；分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+当前源码版本：程序 **2.1.14**、内置插件 **1.7.42**。本次为 Windows 内核安装修复打包；macOS 当前已交付 DMG 仍为 2.1.13，不代表已重新生成双端文件。每次构建仍以目标提交中的版本和 provenance 为准；分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+
+## 2.1.14 Windows 内核安装修复
+
+兼容当前上游内核起始页的 `ShardBrowser` 标题及原有 `ShardX Browser` 标题，修复下载完成后欢迎页校验失败、回滚并反复下载的问题。保留同一 NUL 字符串范围限制、Windows 校验和更新失败回滚，不修改账号数据。真实 CDN 内核的修复前后对照与发布验收步骤见 [Windows 内核安装回归](WINDOWS-RUNTIME-REBRAND-20261025.md)。
 
 ## 2.1.13 配置 ZIP 范围修复
 
@@ -24,7 +28,7 @@
 
 | 分支 | 用途 | 状态 |
 | --- | --- | --- |
-| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.13 / 插件 1.7.42；日常开发、测试及发布来源 |
+| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.14 / 插件 1.7.42；日常开发、测试及发布来源 |
 | `codex/package-niuniu-2.0.4-1724` | Windows workflow 与长期 Cargo 缓存 | 固定打包基础设施分支；手动触发时传入产品分支和 SHA |
 
 整理前的九个旧分支 tip 已分别归档为 `archive/2026-10-22/<原分支名>` 标签，并保存在仓库外 Git bundle；不需要用多个活动分支维持历史。
@@ -184,6 +188,8 @@ gh workflow run windows-test-build.yml \
 该分支当前 HEAD 完全相同。两者都必须已推送，否则打包会在 checkout/校验阶段失败。
 
 ### Windows EXE 本地验收
+
+首次启动会单独下载 CDN 浏览器内核。EXE 编译成功不代表当前上游内核的品牌处理一定成功；修改品牌处理或上游内核更新时，还需按 [Windows 内核安装回归](WINDOWS-RUNTIME-REBRAND-20261025.md) 对当前 CDN 的真实 `chrome.dll` 临时副本执行资源补丁与校验。不能跳过校验，也不能将测试副本指向用户正在使用的内核。
 
 在 macOS 上只能检查 PE 格式和校验值，不能替代 Windows 实机运行测试：
 

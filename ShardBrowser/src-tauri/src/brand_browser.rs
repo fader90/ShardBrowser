@@ -358,7 +358,13 @@ fn replace_window_title(content: &mut [u8]) -> bool {
 
 fn replace_welcome(section: &mut [u8]) -> bool {
     let marker = b"<!doctype html>";
-    let title = b"<title>ShardX Browser</title>";
+    // The published Windows engine now calls its built-in start page
+    // ShardBrowser. Match only these known page titles, still within one
+    // complete NUL-terminated HTML literal.
+    let titles: &[&[u8]] = &[
+        b"<title>ShardX Browser</title>",
+        b"<title>ShardBrowser</title>",
+    ];
     let mut changed = false;
     // These sections contain many independent NUL-terminated constants. The
     // engine's welcome page uses a lowercase doctype; searching backwards for
@@ -382,7 +388,9 @@ fn replace_welcome(section: &mut [u8]) -> bool {
         if document.len() < WELCOME_HTML.len()
             || !document[..marker.len()].eq_ignore_ascii_case(marker)
             || !document.ends_with(b"</html>")
-            || !document.windows(title.len()).any(|window| window == title)
+            || !titles
+                .iter()
+                .any(|title| document.windows(title.len()).any(|window| window == *title))
         {
             continue;
         }
@@ -927,6 +935,42 @@ mod tests {
             .windows(14)
             .any(|window| window == b"proxyshard.com"));
         assert!(!replace_welcome(&mut section));
+    }
+
+    #[test]
+    fn welcome_replacement_accepts_shardbrowser_start_page() {
+        // The current Windows CDN archive uses this title and start-page
+        // preamble instead of the older "ShardX Browser" welcome page.
+        let prefix = b"profile.last_used\0unrelated constant\0";
+        let suffix = b"\0next startup constant\0";
+        let mut section = prefix.to_vec();
+        section.extend_from_slice(b"<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>ShardBrowser</title>\n<style>\n/* ShardX start page (chrome://shardx). */\n</style>\n</head><body>");
+        section.extend(std::iter::repeat_n(b' ', WELCOME_HTML.len()));
+        section.extend_from_slice(b"</body>\n</html>\n");
+        section.extend_from_slice(suffix);
+        let original_size = section.len();
+        let suffix_at = section.len() - suffix.len();
+
+        assert!(replace_welcome(&mut section));
+        assert_eq!(section.len(), original_size);
+        assert_eq!(&section[..prefix.len()], prefix);
+        assert_eq!(&section[suffix_at..], suffix);
+        assert_eq!(
+            &section[prefix.len()..prefix.len() + WELCOME_HTML.len()],
+            WELCOME_HTML
+        );
+        assert!(!replace_welcome(&mut section));
+    }
+
+    #[test]
+    fn welcome_replacement_rejects_unrelated_complete_html_page() {
+        let mut section = b"<!doctype html><html><title>Other Browser</title><body>".to_vec();
+        section.extend(std::iter::repeat_n(b' ', WELCOME_HTML.len()));
+        section.extend_from_slice(b"</body></html>\0");
+        let original = section.clone();
+
+        assert!(!replace_welcome(&mut section));
+        assert_eq!(section, original);
     }
 
     #[test]
