@@ -568,3 +568,30 @@ fn selection_reservations_do_not_block_unselected_profiles() {
     drop(selected);
     assert!(tracker.reserve_exclusive().is_ok());
 }
+
+#[test]
+fn single_outer_folder_extension_roundtrips_like_the_extension_library() {
+    let source = Fixture::new();
+    source.dependencies();
+    source.profile("profile-A", true);
+    let extension = source.data.join("extensions/extension-A");
+    fs::create_dir_all(extension.join("outer-folder")).unwrap();
+    fs::rename(
+        extension.join("manifest.json"),
+        extension.join("outer-folder/manifest.json"),
+    )
+    .unwrap();
+    let zip = source.export(&["profile-A"]);
+    let target = Fixture::new();
+    merge(&zip, &target, false).unwrap();
+    let imported = target.stored("profile-A");
+    let root = target
+        .data
+        .join("extensions")
+        .join(&imported.meta.extensions[0]);
+    assert_eq!(
+        crate::extensions::manifest_root(&root),
+        root.join("outer-folder")
+    );
+    assert!(root.join("outer-folder/manifest.json").is_file());
+}

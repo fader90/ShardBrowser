@@ -180,11 +180,13 @@ pub(super) fn check_scope(path: &Path, validation: &ArchiveValidation) -> Result
         );
     }
     for id in &contents.extensions {
+        let root = PathBuf::from(format!("data/extensions/{id}"));
         anyhow::ensure!(
-            validation
-                .plans
-                .iter()
-                .any(|p| p.rel == PathBuf::from(format!("data/extensions/{id}/manifest.json"))),
+            validation.plans.iter().any(|p| p.rel.starts_with(&root)
+                && p.rel
+                    .file_name()
+                    .is_some_and(|name| name == "manifest.json")
+                && p.rel.components().count() <= 5),
             "配置 ZIP 缺少绑定扩展 / Profile ZIP is missing a bound extension: {id}"
         );
     }
@@ -338,7 +340,8 @@ fn export_at(path: &Path, config: &Path, data: &Path, ids: &[String]) -> Result<
                 data.join(&rel).is_dir(),
                 "绑定的扩展不存在 / Bound extension is missing: {id}"
             );
-            read_regular(data, &rel.join("manifest.json"))?;
+            let root = crate::extensions::manifest_root(&data.join(&rel));
+            read_regular(data, root.join("manifest.json").strip_prefix(data)?)?;
             bytes += add_dir(
                 &mut zip,
                 data,
@@ -615,6 +618,12 @@ fn merge_at(
         anyhow::ensure!(
             source.is_dir(),
             "ZIP 缺少绑定的扩展 / ZIP is missing bound extension: {id}"
+        );
+        anyhow::ensure!(
+            crate::extensions::manifest_root(&source)
+                .join("manifest.json")
+                .is_file(),
+            "ZIP has no loadable bound extension: {id}"
         );
         let next = copy_dependency(
             &stage.0.join("extensions"),

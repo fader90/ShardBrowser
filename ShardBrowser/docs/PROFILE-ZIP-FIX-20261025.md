@@ -17,7 +17,7 @@
 
 ## 本机验证（2.1.13）
 
-- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：126 通过、0 失败、2 项原有外部环境测试忽略。使用独立 Node 24.22.1，授权服务真实回归通过；Node 20 缺少 `node:sqlite`，不能用于这项全量验证。
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：127 通过、0 失败、2 项原有外部环境测试忽略。包含扩展单层外包装目录迁移回归。使用独立 Node 24.22.1，授权服务真实回归通过；Node 20 缺少 `node:sqlite`，不能用于这项全量验证。
 - `node --test scripts/tests/*.test.mjs`：13 通过，含 9 项新导出/导入组件交互测试、2 项原有勾选清理测试和2 项构建缓存修复脚本测试。
 - `npm run check:i18n`：1549 个 key 全部引用且中英文齐全。
 - `npx tsc --noEmit`、`npm run build`、`git diff --check` 通过。

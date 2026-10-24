@@ -34,7 +34,7 @@ fn dir_for(id: &str) -> Result<PathBuf> {
 
 /// `--load-extension` wants the directory holding manifest.json. A .crx often
 /// unpacks with everything under one top-level folder; follow that down.
-fn manifest_root(dir: &Path) -> PathBuf {
+pub(crate) fn manifest_root(dir: &Path) -> PathBuf {
     if dir.join("manifest.json").exists() {
         return dir.to_path_buf();
     }
