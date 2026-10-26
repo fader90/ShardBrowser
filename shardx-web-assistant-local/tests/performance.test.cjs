@@ -28,15 +28,24 @@ test('missing storage preserves each caller fallback and JSON null stays null',(
 test('message text cache releases between scans so edits and reused nodes are read again',()=>{
   const dom=new JSDOM('<div id="message"><span data-testid="selectable-text">SAMPLE <button>UI</button> original</span></div>');
   try{
-    const c=vm.createContext({});vm.runInContext(fn('messageText'),c);
+    const c=vm.createContext({});vm.runInContext(fn('messageTextElement')+'\n'+fn('messageText'),c);
     const node=dom.window.document.querySelector('#message');c.messageText.scanCache=new WeakMap();
     assert.equal(c.messageText(node),'SAMPLE original');
     node.querySelector('span').textContent='SAMPLE edited';assert.equal(c.messageText(node),'SAMPLE original');
     c.messageText.scanCache=null;assert.equal(c.messageText(node),'SAMPLE edited');
   }finally{dom.window.close();}
 });
+test('message text extraction ignores quoted messages and translates only the sender body',()=>{
+  const dom=new JSDOM('<div id="message"><div data-testid="quoted-message"><span data-testid="selectable-text">Hola, esta es la prueba de función de traducción</span></div><span data-testid="selectable-text">Problemas de traducción de referencias de prueba</span></div>');
+  try{
+    const c=vm.createContext({});vm.runInContext(fn('messageTextElement')+'\n'+fn('messageText'),c);
+    const node=dom.window.document.querySelector('#message');
+    assert.equal(c.messageText(node),'Problemas de traducción de referencias de prueba');
+    assert.equal(c.messageTextElement(node).textContent,'Problemas de traducción de referencias de prueba');
+  }finally{dom.window.close();}
+});
 test('failed scan releases both transient caches',()=>{
-  const c=vm.createContext({runtimeState:{invalidated:false},document:{querySelector:()=>({})},readJson(){},messageText(){},renderTranslationFloatingClock(){},normalizeTranslationDisplays(){throw Error('SAMPLE failure');}});
+  const c=vm.createContext({runtimeState:{invalidated:false},document:{querySelector:()=>({})},readJson(){},messageText(){},renderTranslationFloatingClock(){},renderQuickScrollControls(){},normalizeTranslationDisplays(){throw Error('SAMPLE failure');}});
   vm.runInContext(fn('scanMessages'),c);assert.throws(()=>c.scanMessages(),/SAMPLE failure/);
   assert.equal(c.readJson.scanCache,null);assert.equal(c.messageText.scanCache,null);
 });

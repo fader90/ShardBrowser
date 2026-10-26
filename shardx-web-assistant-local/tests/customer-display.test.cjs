@@ -19,6 +19,7 @@ function fixture() {
     personal,personalSettings:()=>JSON.parse(JSON.stringify(personal)),savePersonalFields(){ },
     DEFAULT_CONTACT_DISPLAY_CONFIG: defaults,
     TAG_COLORS: ['#1677ff'], CONTACT_STAGES: ['新客户'], CONTACT_INTENTS: ['未评估'],
+    CONTACT_STATUS_CLASSES: { stage: { '新客户': 'stage-new', '已联系': 'stage-contacted', '跟进中': 'stage-follow-up', '已成交': 'stage-won', '已流失': 'stage-lost' }, intent: { '未评估': 'intent-unassessed', '低意向': 'intent-low', '中意向': 'intent-medium', '高意向': 'intent-high' } },
     copy: { note: '联系人备注', stage: '阶段', intent: '意向', source: '来源', important: '重点' },
     remoteSync: { enabled: false, ready: true, accountId: 'account', managed: {} },
     runtimeState: { invalidated: false }, contactDisplayConfig: { ...defaults },
@@ -30,12 +31,23 @@ function fixture() {
     function customerConversation() { return { key: selectedKey }; }
     function customerProfile() { return contactProfiles[selectedKey]; }
     function persistContactStore() { writes.push(JSON.parse(JSON.stringify({ profiles: contactProfiles, tags: tagCatalog }))); }
-    ${['cleanConversationTitle', 'normalizeContactKeyPart', 'normalizeContactDisplayConfig', 'personalCustomerFields', 'normalizeContactProfiles', 'contactDisplayConfigForProfile', 'saveCustomerDisplaySetting', 'normalizeDeletedTagIds', 'normalizeTagCatalog', 'customerTagId', 'customerTagCatalog', 'migrateCustomerTagOwnership', 'moveTagCatalog', 'escapeHtml', 'contactTitleForProfile', 'contactMetaMarkup', 'profileForKey'].map(functionSource).join('\n')}
+    ${['cleanConversationTitle', 'normalizeContactKeyPart', 'normalizeContactDisplayConfig', 'personalCustomerFields', 'normalizeContactProfiles', 'contactDisplayConfigForProfile', 'saveCustomerDisplaySetting', 'normalizeDeletedTagIds', 'normalizeTagCatalog', 'customerTagId', 'customerTagCatalog', 'migrateCustomerTagOwnership', 'moveTagCatalog', 'escapeHtml', 'contactTitleForProfile', 'contactStatusClass', 'contactMetaMarkup', 'profileForKey'].map(functionSource).join('\n')}
     contactProfiles = normalizeContactProfiles({a:{note:'客户甲'},b:{note:'客户乙'}}, contactDisplayConfig);
   `, context);
   return context;
 }
 const plain = value => JSON.parse(JSON.stringify(value));
+
+test('阶段与意向状态颜色类互不混淆，已成交使用绿色状态类', () => {
+  const c = fixture();
+  assert.deepEqual(plain(['新客户', '已联系', '跟进中', '已成交', '已流失'].map(value => c.contactStatusClass('stage', value))), ['stage-new', 'stage-contacted', 'stage-follow-up', 'stage-won', 'stage-lost']);
+  assert.deepEqual(plain(['未评估', '低意向', '中意向', '高意向'].map(value => c.contactStatusClass('intent', value))), ['intent-unassessed', 'intent-low', 'intent-medium', 'intent-high']);
+  c.contactProfiles.a.stage = '已成交';
+  c.contactProfiles.a.intent = '高意向';
+  const markup = c.contactMetaMarkup(c.contactProfiles.a);
+  assert.match(markup, /shardx-contact-profile-item stage stage-won/);
+  assert.match(markup, /shardx-contact-profile-item intent intent-high/);
+});
 
 test('关闭甲的标签、备注和悬浮球仅影响甲，乙及默认配置保持开启', () => {
   const c = fixture();

@@ -54,6 +54,7 @@ const html = `<!doctype html><meta charset="utf-8"><title>SAMPLE 联系人位置
       const profiles={a:{note:'SAMPLE 联系人备注（自己）',stage:'新客户',intent:'未评估',source:'广告',messageCount:19,tagIds:['t']},b:{note:'',stage:'新客户',intent:'未评估',source:'转介绍',messageCount:1,tagIds:[]}};
       const tagCatalog=[{id:'t',name:'SAMPLE 已同步标签',color:'#8068c7'}];
       const copy={stage:'客户阶段',intent:'意向',source:'来源',important:'重点客户'};
+      const CONTACT_STATUS_CLASSES={stage:{'新客户':'stage-new','已联系':'stage-contacted','跟进中':'stage-follow-up','已成交':'stage-won','已流失':'stage-lost'},intent:{'未评估':'intent-unassessed','低意向':'intent-low','中意向':'intent-medium','高意向':'intent-high'}};
       const contactListLayouts=new WeakMap(),contactLayoutObservedNodes=new Set(),contactMetaRenderStates=new WeakMap();
       let contactLayoutUpdating=false;
       let contactStoreModeReady=false;
@@ -74,6 +75,9 @@ const html = `<!doctype html><meta charset="utf-8"><title>SAMPLE 联系人位置
     assert.equal(await page.locator('[data-shardx-contact-meta], [data-shardx-contact-avatar-meta]').count(),0,'startup must not paint legacy local profiles before choosing data source');
     await page.evaluate(()=>fixture.selectDataSource());
     assert.equal(await page.locator('.shardx-contact-profile').first().evaluate(el=>getComputedStyle(el.parentElement.parentElement).visibility),'visible','first mount must not hide fields until a later frame');
+    assert.equal(await page.locator('[data-id="a"] .stage').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(23, 105, 194)','新客户阶段应应用高反差蓝色');
+    await page.evaluate(()=>{fixture.profiles.a.stage='已成交';fixture.scanContactList();});
+    assert.equal(await page.locator('[data-id="a"] .stage').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(22, 125, 61)','已成交阶段应应用高反差绿色');
     };
     await mountFixture();
     const row = page.locator('[data-id="a"]');
@@ -203,7 +207,30 @@ const html = `<!doctype html><meta charset="utf-8"><title>SAMPLE 联系人位置
       await mountFixture();
       await verify(320);
     }
+    await page.evaluate(()=>{
+      fixture.profiles.c={note:'',stage:'新客户',intent:'未评估',source:'',messageCount:0,tagIds:[]};
+      fixture.profiles.a.stage='已成交';fixture.profiles.a.intent='高意向';
+      fixture.profiles.b.stage='已联系';fixture.profiles.b.intent='低意向';
+      fixture.profiles.c.stage='已流失';fixture.profiles.c.intent='中意向';
+      fixture.scanContactList();
+    });
+    const palette=await page.evaluate(()=>{
+      const classes=['stage-new','stage-contacted','stage-follow-up','stage-won','stage-lost','intent-unassessed','intent-low','intent-medium','intent-high'];
+      const probes=classes.map(statusClass=>{const el=document.createElement('span');el.className=`shardx-contact-profile-item ${statusClass.startsWith('stage-')?'stage':'intent'} ${statusClass}`;document.body.append(el);return el;});
+      const colors=probes.map(el=>getComputedStyle(el).backgroundColor);
+      probes.forEach(el=>el.remove());
+      return Object.fromEntries(classes.map((statusClass,index)=>[statusClass,colors[index]]));
+    });
+    assert.equal(new Set(Object.values(palette)).size,9,'全部阶段和意向状态应使用互不相同的背景色');
+    assert.notEqual(palette['stage-contacted'],palette['stage-won'],'已联系不得与已成交共用绿色');
+    assert.equal(palette['stage-won'],'rgb(22, 125, 61)','已成交阶段继续使用绿色');
+    const whiteContrast=color=>{
+      const [r,g,b]=color.match(/\d+/g).map(Number).map(channel=>{const value=channel/255;return value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4;});
+      return 1.05/(0.2126*r+0.7152*g+0.0722*b+0.05);
+    };
+    assert.ok(Object.values(palette).every(color=>whiteContrast(color)>=4.5),'所有状态底色与白字的对比度应达到 4.5:1');
+    await page.screenshot({path:path.join(out,'contact-status-colors.png')});
     assert.deepEqual(errors,[]);
-    console.log('Chrome SAMPLE contact layout passed: geometry, long fields, row reuse, startup source selection, repeated mount, zero DOM writes in 30 unchanged scans, stable nodes for live updates, no observer feedback or hidden frames. Screenshot: '+path.join(out,'contact-list.png'));
+    console.log('Chrome SAMPLE contact layout passed: geometry, long fields, row reuse, startup source selection, repeated mount, zero DOM writes in 30 unchanged scans, stable nodes for live updates, no observer feedback or hidden frames. Screenshots: '+path.join(out,'contact-list.png')+' and '+path.join(out,'contact-status-colors.png'));
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

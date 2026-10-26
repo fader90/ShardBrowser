@@ -13,9 +13,12 @@ function contentCache(values = {}) {
   const end = source.indexOf('\n  function findOutgoingOriginal(', start);
   assert.ok(start >= 0 && end > start);
   const storage = { ...values };
+  const timers = [];
   const context = vm.createContext({
+    window: { setTimeout(callback, delay) { timers.push({ callback, delay }); return timers.length; } },
     STORAGE: { translationCache: 'translation-cache' },
     translationConfig: { cacheEnabled: true, cacheTtlDays: 15 },
+    LANGUAGES: [['auto'], ['zh-CN'], ['zh-TW'], ['en'], ['es'], ['pt'], ['fr'], ['de'], ['it'], ['ja'], ['ko'], ['ru'], ['ar'], ['hi'], ['id'], ['vi'], ['th'], ['tr']],
     translationServiceConfig: {
       requestMode: 'docker', dockerUrl: 'https://cache.example', provider: 'google',
       fallbackOrder: ['gemini', 'groq', 'zhipu'], googleService: 'google-free',
@@ -32,7 +35,7 @@ function contentCache(values = {}) {
     writeJson: (_key, value) => { storage['translation-cache'] = value; },
   });
   vm.runInContext(source.slice(start, end), context);
-  return { context, storage };
+  return { context, storage, timers };
 }
 
 function worker(values = {}, request = async () => ({ ok: true, json: async () => ({ text: 'translated' }) })) {
@@ -154,6 +157,86 @@ test('模型或远程配置版本变化会生成新的缓存键', () => {
   const runtimeChanged = context.stableTranslationCacheKey('es', 'zh-CN', 'Hola');
   assert.notEqual(modelChanged, original);
   assert.notEqual(runtimeChanged, modelChanged);
+});
+
+test('当前稳定键命中不枚举整个缓存表', () => {
+  const { context } = contentCache();
+  const key = context.stableTranslationCacheKey('es', 'zh-CN', 'Hola');
+  const entries = new Proxy({ [key]: { createdAt: Date.now(), persistent: true, value: '你好' } }, {
+    ownKeys() { throw new Error('当前键命中时不应枚举缓存'); },
+  });
+  context.readJson = () => entries;
+  assert.equal(context.readTranslationCache('es', 'zh-CN', 'Hola'), '你好');
+});
+
+test('页面缓存拒绝过期译文，并允许新结果替换过期项', () => {
+  const text = 'Hola antiguo';
+  const initial = contentCache();
+  const key = initial.context.stableTranslationCacheKey('es', 'zh-CN', text);
+  const { context, storage } = contentCache({ 'translation-cache': {
+    [key]: { createdAt: Date.now() - 16 * 86400000, persistent: true, value: '过期译文' },
+  } });
+  assert.equal(context.readTranslationCache('es', 'zh-CN', text), '');
+  assert.equal(storage['translation-cache'][key].value, '过期译文');
+  context.writeTranslationCache('es', 'zh-CN', text, '新译文');
+  assert.equal(storage['translation-cache'][key].value, '新译文');
+});
+
+test('页面缓存写入限制为最新 500 条有效译文', () => {
+  const entries = Object.fromEntries(Array.from({ length: 505 }, (_, index) => [
+    `old-${index}`, { createdAt: Date.now() - (505 - index), persistent: true, value: `译文 ${index}` },
+  ]));
+  const { context, storage } = contentCache({ 'translation-cache': entries });
+  const text = 'Hola nuevo';
+  const key = context.stableTranslationCacheKey('es', 'zh-CN', text);
+  context.writeTranslationCache('es', 'zh-CN', text, '新译文');
+  assert.equal(Object.keys(storage['translation-cache']).length, 500);
+  assert.equal(storage['translation-cache'][key].value, '新译文');
+  assert.equal(storage['translation-cache']['old-0'], undefined);
+});
+
+test('现有超大缓存先即时命中，随后异步收敛到 500 条', () => {
+  const text = 'Hola cacheada';
+  const initial = contentCache();
+  const key = initial.context.stableTranslationCacheKey('es', 'zh-CN', text);
+  const entries = Object.fromEntries(Array.from({ length: 505 }, (_, index) => [
+    `old-${index}`, { createdAt: Date.now() - (505 - index), persistent: true, value: `译文 ${index}` },
+  ]));
+  entries[key] = { createdAt: Date.now(), persistent: true, value: '立即显示' };
+  const { context, storage, timers } = contentCache({ 'translation-cache': entries });
+  assert.equal(context.readTranslationCache('es', 'zh-CN', text), '立即显示');
+  assert.equal(Object.keys(storage['translation-cache']).length, 506);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].delay, 1000);
+  timers[0].callback();
+  assert.equal(Object.keys(storage['translation-cache']).length, 500);
+  assert.equal(storage['translation-cache'][key].value, '立即显示');
+});
+
+test('缓存恢复将已读取译文传给渲染流程，避免重复查缓存', () => {
+  const source = read('content.js');
+  const start = source.indexOf('  function restoreTranslationResult(');
+  const end = source.indexOf('\n  function mountMessageTranslation(', start);
+  let readCount = 0;
+  let translationArgs;
+  const context = vm.createContext({
+    autoTranslationConversationGeneration: 4,
+    currentConversation: () => ({ key: 'chat-1' }),
+    messageText: () => 'Hola',
+    isOutgoingMessage: () => false,
+    targetForMessage: () => 'zh-CN',
+    incomingSourceForText: () => 'es',
+    findOutgoingOriginal: () => '',
+    readTranslationCache: () => { readCount += 1; return '你好'; },
+    translationCacheKey: () => 'cache-key',
+    translateMessage: (...args) => { translationArgs = args; },
+  });
+  vm.runInContext(source.slice(start, end), context);
+  const result = context.restoreTranslationResult({}, 'chat-1', 4);
+  assert.equal(result, true);
+  assert.equal(readCount, 1);
+  assert.equal(translationArgs[3].key, 'cache-key');
+  assert.equal(translationArgs[3].value, '你好');
 });
 
 test('同步模式尚无配置版本时直发翻译，复用连接且不缓存未知版本',async()=>{

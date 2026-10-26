@@ -5,7 +5,7 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.7.42";
+  const ASSISTANT_VERSION = "1.7.54";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
@@ -16,6 +16,7 @@
     outgoingOriginals: "shardx.webAssistant.outgoingOriginals",
     translationCache: "shardx.webAssistant.translationCache.v2",
     translationFloatingPosition: "shardx.webAssistant.translationFloatingClockPosition.v2",
+    quickScrollPosition: "shardx.webAssistant.quickScrollPosition.v1",
     voiceResults: "shardx.webAssistant.voiceResults.v1",
     aiResults: "shardx.webAssistant.aiResults.v1",
     aiConfig: "shardx.webAssistant.aiConfig",
@@ -88,6 +89,10 @@
   const TAG_COLORS = ["#1677ff", "#eb2f96", "#722ed1", "#13c2c2", "#fa8c16", "#52c41a", "#d4380d", "#595959"];
   const CONTACT_STAGES = ["新客户", "已联系", "跟进中", "已成交", "已流失"];
   const CONTACT_INTENTS = ["未评估", "低意向", "中意向", "高意向"];
+  const CONTACT_STATUS_CLASSES = {
+    stage: { "新客户": "stage-new", "已联系": "stage-contacted", "跟进中": "stage-follow-up", "已成交": "stage-won", "已流失": "stage-lost" },
+    intent: { "未评估": "intent-unassessed", "低意向": "intent-low", "中意向": "intent-medium", "高意向": "intent-high" },
+  };
   const LANGUAGES = [
     ["auto", "自动检测"],
     ["zh-CN", "简体中文"],
@@ -735,11 +740,16 @@
   const autoTranslationQueued = new WeakSet();
   const autoTranslationQueue = [];
   const autoTranslationRetries = new WeakMap();
+  const AUTO_TRANSLATION_SETTLE_MS = 180;
+  const AUTO_TRANSLATION_CONCURRENCY = 4;
+  let autoTranslationConversationKey = "";
+  let autoTranslationConversationGeneration = 0;
+  let autoTranslationConversationChangedAt = 0;
   const senderDirections = new Map();
   const sendingComposers = new WeakSet();
   const allowNextSendClick = new WeakSet();
   const composerInputStates = new WeakMap();
-  let processingAutoTranslations = false;
+  const activeAutoTranslationCounts = new Map();
 
   function normalizeDeletedTagIds(value) {
     return [...new Set((Array.isArray(value) ? value : []).map(String).filter(id => /^[a-zA-Z0-9._-]{1,100}$/.test(id)))];
@@ -923,6 +933,17 @@
     .shardx-message-inline .message-language::after {
       content: "" !important; flex: 1 1 0 !important; border-top: 2px solid currentColor !important;
     }
+    #shardx-quick-scroll-controls { position: fixed !important; z-index: 2147483646 !important; width: 40px !important; height: 40px !important; }
+    #shardx-quick-scroll-controls[data-expanded="true"] { width: 88px !important; height: 88px !important; }
+    #shardx-quick-scroll-controls .shardx-quick-scroll-button { position: absolute !important; display: grid !important; place-items: center !important; width: 40px !important; height: 40px !important; min-width: 40px !important; min-height: 40px !important; padding: 0 3px !important; border: 1px solid rgba(84, 101, 111, .25) !important; border-radius: 50% !important; background: #fff !important; color: #465660 !important; box-shadow: 0 2px 6px rgba(0, 0, 0, .18) !important; cursor: pointer !important; font: 700 11px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; }
+    #shardx-quick-scroll-controls .shardx-quick-scroll-button[data-action="up"] { right: 0 !important; bottom: 0 !important; font-size: 18px !important; }
+    #shardx-quick-scroll-controls .shardx-quick-scroll-button[data-count="10"] { right: 48px !important; bottom: 48px !important; }
+    #shardx-quick-scroll-controls .shardx-quick-scroll-button[data-count="20"] { right: 0 !important; bottom: 48px !important; }
+    #shardx-quick-scroll-controls .shardx-quick-scroll-button[data-count="30"] { right: 48px !important; bottom: 0 !important; }
+    #shardx-quick-scroll-controls:not([data-expanded="true"]) .shardx-quick-scroll-button[data-count] { display: none !important; }
+    #shardx-quick-scroll-controls .shardx-quick-scroll-button:hover,
+    #shardx-quick-scroll-controls .shardx-quick-scroll-button:focus-visible { background: #e8f0f5 !important; color: #1f3948 !important; outline: 2px solid #536f80 !important; outline-offset: 1px !important; }
+    #shardx-quick-scroll-controls .shardx-quick-scroll-button svg { width: 18px !important; height: 18px !important; transform: rotate(180deg) !important; }
     .shardx-composer-status { font: 11px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; padding: 2px 8px !important; }
     .shardx-composer-translation-panel { display: grid !important; gap: 3px !important; max-width: min(100%, 560px) !important; margin: 2px 6px !important; padding: 4px 6px !important; border: 1px solid #bfe9d6 !important; border-inline-start: 3px solid #168c68 !important; border-radius: 7px !important; background: #f4fcf8 !important; color: #21483b !important; font: 11px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; }
     .shardx-composer-translation-panel[hidden] { display: none !important; }
@@ -980,8 +1001,16 @@
     .shardx-contact-profile { display: flex !important; flex-direction: column !important; align-items: flex-start !important; align-content: flex-start !important; gap: 3px !important; min-width: 0 !important; max-width: 100% !important; }
     .shardx-contact-profile-item { display: block !important; width: fit-content !important; min-width: 0 !important; max-width: min(100%, 18rem) !important; box-sizing: border-box !important; padding: 2px 5px !important; border-radius: 4px !important; background: #f3f7f5 !important; color: #45675b !important; font-weight: 500 !important; line-height: 1.25 !important; white-space: normal !important; overflow-wrap: anywhere !important; word-break: break-word !important; }
     .shardx-contact-profile-item.note { flex-basis: 100% !important; padding: 0 !important; background: transparent !important; color: var(--primary, #233c32) !important; font-size: 12px !important; font-weight: 700 !important; white-space: pre-wrap !important; }
-    .shardx-contact-profile-item.stage { border-inline-start: 2px solid #6c9fd5 !important; background: #f0f6fc !important; color: #3c6188 !important; }
-    .shardx-contact-profile-item.intent { border-inline-start: 2px solid #c294d8 !important; background: #f8f1fb !important; color: #735184 !important; }
+    .shardx-contact-profile-item.stage-new, .customer-status-select.stage-new, .customer-summary .stage-new, .customer-status-select option.stage-new { border-inline-start: 3px solid #fff !important; background: #1769c2 !important; color: #fff !important; font-weight: 750 !important; }
+    .shardx-contact-profile-item.stage-contacted, .customer-status-select.stage-contacted, .customer-summary .stage-contacted, .customer-status-select option.stage-contacted { border-inline-start: 3px solid #fff !important; background: #6d28d9 !important; color: #fff !important; font-weight: 750 !important; }
+    .shardx-contact-profile-item.stage-follow-up, .customer-status-select.stage-follow-up, .customer-summary .stage-follow-up, .customer-status-select option.stage-follow-up { border-inline-start: 3px solid #c2410c !important; background: #c2410c !important; color: #fff !important; font-weight: 750 !important; }
+    .shardx-contact-profile-item.stage-won, .customer-status-select.stage-won, .customer-summary .stage-won, .customer-status-select option.stage-won { border-inline-start: 3px solid #fff !important; background: #167d3d !important; color: #fff !important; font-weight: 750 !important; }
+    .shardx-contact-profile-item.stage-lost, .customer-status-select.stage-lost, .customer-summary .stage-lost, .customer-status-select option.stage-lost { border-inline-start: 3px solid #fff !important; background: #b42318 !important; color: #fff !important; font-weight: 750 !important; }
+    .shardx-contact-profile-item.intent-unassessed, .customer-status-select.intent-unassessed, .customer-summary .intent-unassessed, .customer-status-select option.intent-unassessed { border-inline-start: 3px solid #fff !important; background: #475569 !important; color: #fff !important; font-weight: 750 !important; }
+    .shardx-contact-profile-item.intent-low, .customer-status-select.intent-low, .customer-summary .intent-low, .customer-status-select option.intent-low { border-inline-start: 3px solid #fff !important; background: #a16207 !important; color: #fff !important; font-weight: 750 !important; }
+    .shardx-contact-profile-item.intent-medium, .customer-status-select.intent-medium, .customer-summary .intent-medium, .customer-status-select option.intent-medium { border-inline-start: 3px solid #fff !important; background: #0e7490 !important; color: #fff !important; font-weight: 750 !important; }
+    .shardx-contact-profile-item.intent-high, .customer-status-select.intent-high, .customer-summary .intent-high, .customer-status-select option.intent-high { border-inline-start: 3px solid #fff !important; background: #be185d !important; color: #fff !important; font-weight: 750 !important; }
+    .customer-status-select { border-inline-start-width: 3px !important; }
     .shardx-contact-profile-item.source { border-inline-start: 2px solid #d2a46c !important; background: #fff7ed !important; color: #805c32 !important; }
     .shardx-contact-stats { display: block !important; flex: 0 1 auto !important; max-width: 100% !important; color: #64786e !important; font-size: 10px !important; font-weight: 400 !important; overflow-wrap: anywhere !important; white-space: normal !important; }
     #pane-side :is([data-testid="cell-frame-container"], [data-testid="message-yourself-row"]):has([data-shardx-contact-meta], [data-shardx-contact-avatar-meta]),
@@ -1948,6 +1977,10 @@
     return matchesQuery && matchesTag;
   }
 
+  function contactStatusClass(field, value) {
+    return CONTACT_STATUS_CLASSES[field]?.[value] || "";
+  }
+
   function contactMetaMarkup(profile, area = "all") {
     if (!profile) return "";
     const displayConfig = contactDisplayConfigForProfile(profile);
@@ -1962,7 +1995,7 @@
       ["showIntent", "intent", copy.intent],
       ["showSource", "source", copy.source],
     ].filter(([option, field]) => displayConfig[option] && profile[field])
-      .map(([, field, label]) => `<span class="shardx-contact-profile-item ${field}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}：${escapeHtml(profile[field])}">${escapeHtml(profile[field])}</span>`).join("");
+      .map(([, field, label]) => `<span class="shardx-contact-profile-item ${field} ${CONTACT_STATUS_CLASSES[field]?.[profile[field]] || ""}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}：${escapeHtml(profile[field])}">${escapeHtml(profile[field])}</span>`).join("");
     const allTags = `${important}${tagMarkup}`;
     if (!allTags && !profileFields && !stats) return "";
     const layoutClass = profileFields && allTags ? "has-profile has-tags" : profileFields ? "only-profile" : "only-tags";
@@ -2411,14 +2444,14 @@
   }
 
   function contactProfileForm(profile) {
-    const stageOptions = CONTACT_STAGES.map((stage) => `<option value="${escapeHtml(stage)}" ${profile.stage === stage ? "selected" : ""}>${escapeHtml(stage)}</option>`).join("");
-    const intentOptions = CONTACT_INTENTS.map((intent) => `<option value="${escapeHtml(intent)}" ${profile.intent === intent ? "selected" : ""}>${escapeHtml(intent)}</option>`).join("");
+    const stageOptions = CONTACT_STAGES.map((stage) => `<option value="${escapeHtml(stage)}" class="${contactStatusClass("stage", stage)}" ${profile.stage === stage ? "selected" : ""}>${escapeHtml(stage)}</option>`).join("");
+    const intentOptions = CONTACT_INTENTS.map((intent) => `<option value="${escapeHtml(intent)}" class="${contactStatusClass("intent", intent)}" ${profile.intent === intent ? "selected" : ""}>${escapeHtml(intent)}</option>`).join("");
     return customerSection("profile","客户资料",`
       <section class="settings-card">
         <label class="label">${copy.note}<textarea data-profile-field="note" rows="3" maxlength="1000" placeholder="${copy.notePlaceholder}">${escapeHtml(profile.note)}</textarea></label>
         <div class="translation-language-grid">
-          <label class="label">${copy.stage}<select data-profile-field="stage">${stageOptions}</select></label>
-          <label class="label">${copy.intent}<select data-profile-field="intent">${intentOptions}</select></label>
+          <label class="label">${copy.stage}<select class="customer-status-select ${contactStatusClass("stage", profile.stage)}" data-profile-field="stage">${stageOptions}</select></label>
+          <label class="label">${copy.intent}<select class="customer-status-select ${contactStatusClass("intent", profile.intent)}" data-profile-field="intent">${intentOptions}</select></label>
         </div>
         <label class="label">${copy.source}<input data-profile-field="source" value="${escapeHtml(profile.source)}" maxlength="120" placeholder="${copy.sourcePlaceholder}" /></label>
         <label class="check-row"><input type="checkbox" data-profile-field="important" ${profile.important ? "checked" : ""} />${copy.important}</label>
@@ -2552,11 +2585,11 @@
         </div></section>
         <div class="tag-cloud">${customerTagCatalog(binding.key).map(tag=>`<span class="tag-item"><button type="button" class="tag-chip ${profile.tagIds?.includes(tag.id)?"selected":""}" data-quick-tag="${escapeHtml(tag.id)}" style="${tagStyle(tag.color)}" aria-pressed="${!!profile.tagIds?.includes(tag.id)}" ${lock}>${escapeHtml(tag.name)}</button><button type="button" class="quick-delete-tag" data-quick-delete-tag="${escapeHtml(tag.id)}" aria-label="删除标签：${escapeHtml(tag.name)}" title="仅删除当前客户的标签" ${lock}>×</button></span>`).join("")}</div>
         <p class="hint">标签为当前客户独立保存；× 仅删除当前客户的标签，不影响其他客户。</p>
-        <label class="label">客户阶段<select data-quick-stage ${lock}>${CONTACT_STAGES.map(stage=>`<option ${profile.stage===stage?"selected":""}>${escapeHtml(stage)}</option>`).join("")}</select></label>
+        <label class="label">客户阶段<select class="customer-status-select ${contactStatusClass("stage", profile.stage)}" data-quick-stage ${lock}>${CONTACT_STAGES.map(stage=>`<option class="${contactStatusClass("stage", stage)}" ${profile.stage===stage?"selected":""}>${escapeHtml(stage)}</option>`).join("")}</select></label>
         <button type="button" class="button secondary" data-quick-important aria-pressed="${!!profile.important}" ${lock}>${profile.important?"★ 已标记重点客户":"☆ 标记重点客户"}</button>
         <details class="quick-section" data-quick-section="profile" ${openSections.has("profile")?"open":""}><summary>快速填写客户资料</summary><div class="quick-section-body">
           <label class="label">联系人备注<textarea data-quick-field="note" rows="3" maxlength="1000" ${lock}>${escapeHtml(form.note || "")}</textarea></label>
-          <label class="label">客户意向<select data-quick-field="intent" ${lock}>${CONTACT_INTENTS.map(intent=>`<option ${form.intent===intent?"selected":""}>${escapeHtml(intent)}</option>`).join("")}</select></label>
+          <label class="label">客户意向<select class="customer-status-select ${contactStatusClass("intent", form.intent)}" data-quick-field="intent" ${lock}>${CONTACT_INTENTS.map(intent=>`<option class="${contactStatusClass("intent", intent)}" ${form.intent===intent?"selected":""}>${escapeHtml(intent)}</option>`).join("")}</select></label>
           <label class="label">客户来源<input data-quick-field="source" value="${escapeHtml(form.source || "")}" maxlength="120" ${lock}></label>
           <button type="button" class="button primary" data-quick-save ${lock}>保存当前客户资料</button>
         </div></details>
@@ -2568,7 +2601,7 @@
       const updateColor=color=>{draft.color=color;popover.querySelector("[data-quick-color]").value=color;popover.querySelectorAll("[data-quick-swatch]").forEach(button=>button.setAttribute("aria-pressed",String(button.dataset.quickSwatch.toLowerCase()===color.toLowerCase())));};
       popover.querySelector("[data-quick-color]").addEventListener("input",event=>updateColor(event.target.value));
       popover.querySelectorAll("[data-quick-swatch]").forEach(button=>button.addEventListener("click",()=>updateColor(button.dataset.quickSwatch)));
-      popover.querySelectorAll("[data-quick-field]").forEach(field=>{const remember=()=>{(draft.profile ||= {})[field.dataset.quickField]=field.value;};field.addEventListener("input",remember);field.addEventListener("change",remember);});
+      popover.querySelectorAll("[data-quick-field]").forEach(field=>{const remember=()=>{(draft.profile ||= {})[field.dataset.quickField]=field.value;if(field.dataset.quickField==="intent")field.className=`customer-status-select ${contactStatusClass("intent",field.value)}`;};field.addEventListener("input",remember);field.addEventListener("change",remember);});
       const apply=change=>{
         if(!applyCustomerQuickChange(binding,change)){
           renderPopover();popover.querySelector('[role="status"]').textContent="客户或账号已切换，未修改原客户，请重新操作。";return false;
@@ -2599,7 +2632,7 @@
         if(tag) apply({type:"delete-tag",id});
       }));
       popover.querySelectorAll("[data-quick-tag]").forEach(button=>button.addEventListener("click",()=>apply({type:"tag",id:button.dataset.quickTag})));
-      popover.querySelector("[data-quick-stage]").addEventListener("change",event=>apply({type:"stage",value:event.target.value}));
+      popover.querySelector("[data-quick-stage]").addEventListener("change",event=>{event.target.className=`customer-status-select ${contactStatusClass("stage",event.target.value)}`;apply({type:"stage",value:event.target.value});});
       popover.querySelector("[data-quick-important]").addEventListener("click",()=>apply({type:"important"}));
       popover.querySelector("[data-quick-profile]").addEventListener("click",()=>openCustomer(binding,"profile"));
       popover.querySelector("[data-quick-manage]").addEventListener("click",()=>openCustomer(binding,"tags"));
@@ -2661,7 +2694,7 @@
       <div class="section-kicker">${customerSelection.key?"正在编辑已保存客户":"当前聊天客户"}</div>
       <div class="customer-name">${escapeHtml(conversation.name || "请先打开客户会话")}</div>
       <div class="muted">${escapeHtml(conversation.key || "尚未识别客户")}</div>
-      <div class="customer-summary">${profile.important?'<span class="summary-important">★ 重点客户</span>':""}<span>${escapeHtml(profile.stage)}</span><span>${escapeHtml(profile.intent)}</span>${profile.source?`<span>${escapeHtml(profile.source)}</span>`:""}</div>
+      <div class="customer-summary">${profile.important?'<span class="summary-important">★ 重点客户</span>':""}<span class="${contactStatusClass("stage", profile.stage)}">${escapeHtml(profile.stage)}</span><span class="${contactStatusClass("intent", profile.intent)}">${escapeHtml(profile.intent)}</span>${profile.source?`<span>${escapeHtml(profile.source)}</span>`:""}</div>
       ${profile.note?`<p class="customer-note-preview">${escapeHtml(profile.note)}</p>`:""}
       <div class="tag-cloud">${selected.length?selected.map(tag=>`<span class="tag-chip selected" style="${tagStyle(tag.color)}">${escapeHtml(tag.name)}</span>`).join(""):'<span class="hint">尚未设置标签</span>'}</div>
       <div class="customer-actions"><button type="button" class="button primary" data-open-customer-section="tags">设置标签</button><button type="button" class="button secondary" data-open-customer-section="profile">编辑资料</button><button type="button" class="button secondary" data-locate-customer>定位联系人</button>${customerSelection.key?'<button type="button" class="button secondary" data-follow-current>返回当前聊天客户</button>':""}</div>
@@ -3109,6 +3142,7 @@
         if(!editorValid())return;
         const draft=customerDrafts.get(draftKey) || {};
         draft[field.dataset.profileField]=field.type==="checkbox"?field.checked:field.value;
+        if(field.dataset.profileField==="stage"||field.dataset.profileField==="intent")field.className=`customer-status-select ${contactStatusClass(field.dataset.profileField,field.value)}`;
         customerDrafts.set(draftKey,draft);
         if(customerDrafts.size>50)customerDrafts.delete(customerDrafts.keys().next().value);
       };
@@ -4024,14 +4058,22 @@
 
   function messageText(node) {
     if (messageText.scanCache?.has(node)) return messageText.scanCache.get(node);
-    const textNode = node.querySelector('[data-testid="selectable-text"], .selectable-text')
-      || node.querySelector("[data-pre-plain-text]");
+    const textNode = messageTextElement(node);
     if (!textNode) return "";
     const clone = textNode.cloneNode(true);
-    clone.querySelectorAll("button, .shardx-message-action, .shardx-voice-action, .shardx-translation, .shardx-ai-result, .shardx-voice-result, [aria-hidden=\"true\"]").forEach((el) => el.remove());
+    clone.querySelectorAll('button, .shardx-message-action, .shardx-voice-action, .shardx-translation, .shardx-ai-result, .shardx-voice-result, [aria-hidden="true"], [data-testid="quoted-message"], [data-testid="quoted-message-container"], .quoted-message, .quoted-mention').forEach((el) => el.remove());
     const text = (clone.innerText || clone.textContent || "").replace(/\s+/g, " ").trim();
     messageText.scanCache?.set(node, text);
     return text;
+  }
+
+  function messageTextElement(node) {
+    const quotedSelector = '[data-testid="quoted-message"], [data-testid="quoted-message-container"], .quoted-message, .quoted-mention';
+    const selectableText = [...node.querySelectorAll('[data-testid="selectable-text"], .selectable-text')]
+      .find((element) => !element.closest(quotedSelector));
+    if (selectableText) return selectableText;
+    return [...node.querySelectorAll("[data-pre-plain-text]")]
+      .find((element) => !element.closest(quotedSelector)) || null;
   }
 
   function aiResultStorageKey(node, text) {
@@ -4916,26 +4958,72 @@
     return ["v4", identity, legacyTranslationCacheKey(source, target, text)].join("|");
   }
 
+  const TRANSLATION_CACHE_LIMIT = 500;
+  const translationCacheLegacyIndexes = new WeakMap();
+  let translationCacheMaintenanceScheduled = false;
+
+  function scheduleTranslationCacheMaintenance() {
+    if (translationCacheMaintenanceScheduled) return;
+    translationCacheMaintenanceScheduled = true;
+    window.setTimeout(() => {
+      const entries = readJson(STORAGE.translationCache, {});
+      const ttlMs = Math.max(1, Math.min(365, Number(translationConfig.cacheTtlDays) || 15)) * 86400000;
+      const keys = Object.keys(entries);
+      const retained = keys.map((key) => [key, entries[key]])
+        .filter(([, item]) => item?.value && Date.now() - Number(item.createdAt || 0) <= ttlMs)
+        .sort(([, left], [, right]) => Number(right?.createdAt || 0) - Number(left?.createdAt || 0))
+        .slice(0, TRANSLATION_CACHE_LIMIT);
+      if (retained.length === keys.length) return;
+      for (const key of keys) delete entries[key];
+      for (const [key, item] of retained) entries[key] = item;
+      writeJson(STORAGE.translationCache, entries);
+    }, 1000);
+  }
+
+  function translationCacheLegacyIndex(entries) {
+    let index = translationCacheLegacyIndexes.get(entries);
+    if (index) return index;
+    index = new Map();
+    for (const key of Object.keys(entries)) {
+      if (!key.startsWith("v5|") && !key.startsWith("v4|") && !key.startsWith("v3|") && !key.startsWith("docker|")) continue;
+      const parts = key.toLocaleLowerCase().split("|");
+      for (let offset = 1; offset < parts.length - 2; offset += 1) {
+        if (!LANGUAGES.some(([code]) => code.toLocaleLowerCase() === parts[offset])
+          || !LANGUAGES.some(([code]) => code.toLocaleLowerCase() === parts[offset + 1])) continue;
+        const suffix = parts.slice(offset).join("|");
+        if (!index.has(suffix)) index.set(suffix, key);
+        break;
+      }
+    }
+    translationCacheLegacyIndexes.set(entries, index);
+    return index;
+  }
+
   function translationCacheItem(entries, source, target, text, node = null) {
     const stableKey = stableTranslationCacheKey(source, target, text, node);
     const currentKey = translationCacheKey(source, target, text, node);
     const legacyStableKey = legacyStableTranslationCacheKey(source, target, text, node);
     const legacyKey = legacyTranslationCacheKey(source, target, text);
-    const message = String(messageId(node) || "").trim();
     const normalized = String(text).replace(/\s+/g, " ").trim().toLocaleLowerCase();
     const suffix = `|${source}|${target}|${normalized}`.toLocaleLowerCase();
-    const legacyMatch = Object.keys(entries).find((key) =>
-      (key.startsWith("v5|") || key.startsWith("v4|") || key.startsWith("v3|") || key.startsWith("docker|"))
-      && key.toLocaleLowerCase().endsWith(suffix));
-    return entries[stableKey] || entries[currentKey] || entries[legacyStableKey] || entries[legacyKey]
-      || (legacyMatch ? entries[legacyMatch] : null);
+    const candidates = [...new Set([stableKey, currentKey, legacyStableKey, legacyKey])];
+    for (const key of candidates) {
+      if (entries[key]) return { key, item: entries[key] };
+    }
+    const legacyIndex = translationCacheLegacyIndex(entries);
+    const legacyMatch = legacyIndex.get(suffix.slice(1));
+    return legacyMatch ? { key: legacyMatch, item: entries[legacyMatch] } : null;
   }
 
   function readTranslationCache(source, target, text, node = null) {
     if (!translationConfig.cacheEnabled) return "";
+    scheduleTranslationCacheMaintenance();
     const entries = readJson(STORAGE.translationCache, {});
-    const item = translationCacheItem(entries, source, target, text, node);
-    if (!item || !item.value) return "";
+    const found = translationCacheItem(entries, source, target, text, node);
+    if (!found?.item?.value) return "";
+    const item = found.item;
+    const ttlMs = Math.max(1, Math.min(365, Number(translationConfig.cacheTtlDays) || 15)) * 86400000;
+    if (Date.now() - Number(item.createdAt || 0) > ttlMs) return "";
     if (!item.persistent || !entries[stableTranslationCacheKey(source, target, text, node)]) {
       writeTranslationCache(source, target, text, item.value, node);
     }
@@ -4946,8 +5034,15 @@
     if (!translationConfig.cacheEnabled || !value) return;
     const entries = readJson(STORAGE.translationCache, {});
     const previous = entries[storageKey];
-    if (previous?.persistent && previous.value) return;
-    entries[storageKey] = { createdAt: Date.now(), persistent: true, value: String(previous?.value || value) };
+    const ttlMs = Math.max(1, Math.min(365, Number(translationConfig.cacheTtlDays) || 15)) * 86400000;
+    if (previous?.persistent && previous.value && Date.now() - Number(previous.createdAt || 0) <= ttlMs) return;
+    entries[storageKey] = { createdAt: Date.now(), persistent: true, value: String(value) };
+    const retained = Object.entries(entries)
+      .filter(([, item]) => item?.value && Date.now() - Number(item.createdAt || 0) <= ttlMs)
+      .sort(([, left], [, right]) => Number(right?.createdAt || 0) - Number(left?.createdAt || 0))
+      .slice(0, TRANSLATION_CACHE_LIMIT);
+    for (const key of Object.keys(entries)) delete entries[key];
+    for (const [key, item] of retained) entries[key] = item;
     writeJson(STORAGE.translationCache, entries);
   }
 
@@ -4992,7 +5087,8 @@
     return translationCacheKey(source, targetForMessage(node), text, node);
   }
 
-  function restoreTranslationResult(node) {
+  function restoreTranslationResult(node, conversationKey = currentConversation().key, conversationGeneration = autoTranslationConversationGeneration) {
+    if (!conversationKey || conversationGeneration !== autoTranslationConversationGeneration) return false;
     const text = messageText(node);
     const outgoing = isOutgoingMessage(node);
     const original = outgoing ? findOutgoingOriginal(node, text) : "";
@@ -5002,15 +5098,29 @@
     }
     const target = targetForMessage(node);
     const source = outgoing ? translationConfig.outgoingTarget : incomingSourceForText(text);
-    if (!target || !readTranslationCache(source, target, text, node)) return false;
+    if (!target) return false;
+    const cachedTranslation = readTranslationCache(source, target, text, node);
+    if (!cachedTranslation) return false;
     // Cached rendering runs synchronously, before the network queue is started.
-    void translateMessage(node);
+    void translateMessage(node, conversationKey, conversationGeneration, {
+      key: translationCacheKey(source, target, text, node),
+      value: cachedTranslation,
+    });
     return true;
   }
 
+  function restoreCachedTranslations(messages, conversationKey, conversationGeneration) {
+    messages.forEach((node) => {
+      restoreAiMessageResult(node);
+      if (restoreTranslationResult(node, conversationKey, conversationGeneration)) {
+        autoTranslatedNodes.set(node, messageTranslationKey(node));
+        autoTranslationRetries.delete(node);
+      }
+    });
+  }
+
   function mountMessageTranslation(node, bubble, labelText) {
-    const text = [...node.querySelectorAll('[data-testid="selectable-text"], .selectable-text')]
-      .find((element) => !element.closest('.shardx-translation, .shardx-ai-result, [data-testid="quoted-message"]'));
+    const text = messageTextElement(node);
     if (!text) return;
     // Use the shared native container of the message text and its timestamp.
     // The outer msg-container also holds assistant results outside the bubble.
@@ -5028,7 +5138,8 @@
     if (bubble.parentElement !== mount) mount.appendChild(bubble);
   }
 
-  async function translateMessage(node) {
+  async function translateMessage(node, expectedConversationKey = currentConversation().key, expectedConversationGeneration = autoTranslationConversationGeneration, cacheResult = null) {
+    if (!expectedConversationKey || expectedConversationGeneration !== autoTranslationConversationGeneration) return false;
     const text = messageText(node);
     if (!text) return false;
     const outgoing = isOutgoingMessage(node);
@@ -5042,49 +5153,63 @@
     }
     const key = text.toLowerCase().replace(/[.!?]+$/, "");
     const localTranslation = key in FALLBACKS && target === "zh-CN";
-    const cachedTranslation = readTranslationCache(source, target, text, node) || (localTranslation ? FALLBACKS[key] : "");
     const cacheKey = translationCacheKey(source, target, text, node);
-    const existing = node.querySelector(".shardx-translation");
-    if (existing?.dataset.cacheKey === cacheKey && existing.dataset.translationState === "ready") {
-      mountMessageTranslation(node, existing, "译");
-      const existingOutput = existing.querySelector(".shardx-translation-output");
+    const cachedTranslation = (cacheResult?.key === cacheKey ? cacheResult.value : readTranslationCache(source, target, text, node))
+      || (localTranslation ? FALLBACKS[key] : "");
+    let bubble = node.querySelector(".shardx-translation");
+    if (bubble?.dataset.cacheKey === cacheKey && bubble.dataset.translationState === "ready") {
+      mountMessageTranslation(node, bubble, "译");
+      const existingOutput = bubble.querySelector(".shardx-translation-output");
       return Boolean(existingOutput?.textContent);
     }
-    node.querySelectorAll(".shardx-translation").forEach((el) => el.remove());
-    const bubble = document.createElement("div");
-    bubble.className = `shardx-translation ${outgoing ? "shardx-outgoing-translation" : "shardx-incoming-translation"}`;
-    bubble.dataset.cacheKey = cacheKey;
-    bubble.dataset.translationState = cachedTranslation ? "ready" : "pending";
-    bubble.setAttribute("dir", "auto");
-    bubble.setAttribute("role", "status");
-    const header = document.createElement("div");
-    header.className = "shardx-translation-header";
-    const label = document.createElement("span");
-    label.className = "message-language";
-    label.textContent = "译：";
-    const body = document.createElement("div");
-    body.className = "shardx-translation-body";
-    const output = document.createElement("span");
-    output.className = "shardx-translation-output";
-    output.textContent = cachedTranslation || copy.translating;
-    header.append(label);
-    body.append(output);
-    bubble.append(header, body);
-    mountMessageTranslation(node, bubble, "译");
-    if (!bubble.parentElement) node.appendChild(bubble);
+    if (bubble?.dataset.cacheKey !== cacheKey || bubble.dataset.translationState !== "pending") {
+      node.querySelectorAll(".shardx-translation").forEach((el) => el.remove());
+      bubble = document.createElement("div");
+      bubble.className = `shardx-translation ${outgoing ? "shardx-outgoing-translation" : "shardx-incoming-translation"}`;
+      bubble.dataset.cacheKey = cacheKey;
+      bubble.dataset.translationState = cachedTranslation ? "ready" : "pending";
+      bubble.setAttribute("dir", "auto");
+      bubble.setAttribute("role", "status");
+      const header = document.createElement("div");
+      header.className = "shardx-translation-header";
+      const label = document.createElement("span");
+      label.className = "message-language";
+      label.textContent = "译：";
+      const body = document.createElement("div");
+      body.className = "shardx-translation-body";
+      const output = document.createElement("span");
+      output.className = "shardx-translation-output";
+      output.textContent = cachedTranslation || copy.translating;
+      header.append(label);
+      body.append(output);
+      bubble.append(header, body);
+      mountMessageTranslation(node, bubble, "译");
+      if (!bubble.parentElement) node.appendChild(bubble);
+    }
+    const output = bubble.querySelector(".shardx-translation-output");
     if (cachedTranslation) {
+      output.textContent = cachedTranslation;
+      bubble.dataset.translationState = "ready";
       writeTranslationCache(source, target, text, cachedTranslation, node, cacheKey);
       return true;
     }
+    const main = document.querySelector("#main");
     try {
       const result = localTranslation
         ? FALLBACKS[key]
         : await fetchTranslation(text, target, source, node);
-      if (!node.isConnected || messageTranslationKey(node) !== cacheKey) return false;
+      if (!node.isConnected || main !== document.querySelector("#main") || !main?.contains(node)
+        || currentConversation().key !== expectedConversationKey
+        || expectedConversationGeneration !== autoTranslationConversationGeneration
+        || messageTranslationKey(node) !== cacheKey || !bubble.isConnected) return false;
       output.textContent = result || copy.serviceUnavailable;
       bubble.dataset.translationState = result ? "ready" : "error";
       return Boolean(result);
     } catch (_) {
+      if (!node.isConnected || main !== document.querySelector("#main") || !main?.contains(node)
+        || currentConversation().key !== expectedConversationKey
+        || expectedConversationGeneration !== autoTranslationConversationGeneration
+        || messageTranslationKey(node) !== cacheKey || !bubble.isConnected) return false;
       output.textContent = copy.serviceUnavailable;
       bubble.dataset.translationState = "error";
       return false;
@@ -5233,6 +5358,402 @@
   function composerText(composer) {
     return String(composer?.value ?? composer?.innerText ?? composer?.textContent ?? "")
       .replace(/\r\n?/g, "\n").trim();
+  }
+
+  let quickScrollControls = null;
+  let quickScrollNativeButton = null;
+  let quickScrollMessageScroller = null;
+  let quickScrollFrame = 0;
+  let quickScrollLongPressTimer = 0;
+  let quickScrollSuppressClick = false;
+  let quickScrollOutsideClickInstalled = false;
+  let quickScrollPositionLoadStarted = false;
+  let quickScrollSavedPosition = null;
+  let quickScrollAnchorPosition = null;
+  let quickScrollDrag = null;
+  let quickScrollObservedMain = null;
+  let quickScrollObservedNativeButton = null;
+  let quickScrollPositionObserver = null;
+  let quickScrollNativeResizeObserver = null;
+  let quickScrollLayoutResizeObserver = null;
+  let quickScrollObservedLayoutMain = null;
+  let quickScrollObservedLayoutScroller = null;
+
+  function findNativeScrollBottomButton(main = document.querySelector("#main")) {
+    if (!main) return null;
+    const labelPattern = /滚动到底部|scroll\s+to\s+bottom|go\s+to\s+bottom/i;
+    const buttons = [...main.querySelectorAll("button")];
+    const labeledButton = buttons.find((button) => {
+      const nestedLabels = [...button.querySelectorAll("[aria-label], [title]")].flatMap((element) => [element.getAttribute("aria-label") || "", element.getAttribute("title") || ""]);
+      const label = [button.getAttribute("aria-label") || "", button.getAttribute("title") || "", ...nestedLabels].join(" ");
+      return labelPattern.test(label);
+    });
+    if (labeledButton) return labeledButton;
+
+    const scroller = conversationMessageScroller();
+    if (!scroller) return null;
+    const pane = scroller.getBoundingClientRect();
+    return buttons.map((button) => ({ button, rect: button.getBoundingClientRect() }))
+      .filter(({ button, rect }) => {
+        if (rect.width < 28 || rect.width > 60 || rect.height < 28 || rect.height > 60) return false;
+        if (rect.right < pane.right - 100 || rect.left > pane.right + 8) return false;
+        if (rect.bottom > pane.bottom + 4 || rect.top < pane.bottom - 140) return false;
+        const style = getComputedStyle(button);
+        return style.display !== "none" && style.visibility !== "hidden";
+      })
+      .sort((a, b) => Math.abs(pane.right - a.rect.right) + Math.abs(pane.bottom - a.rect.bottom)
+        - Math.abs(pane.right - b.rect.right) - Math.abs(pane.bottom - b.rect.bottom))[0]?.button || null;
+  }
+
+  function setQuickScrollAnchorPosition(left, top) {
+    if (!quickScrollControls?.isConnected) return;
+    const minLeft = Math.min(56, Math.max(8, window.innerWidth - 48));
+    const minTop = Math.min(56, Math.max(8, window.innerHeight - 48));
+    const maxLeft = Math.max(minLeft, window.innerWidth - 48);
+    const maxTop = Math.max(minTop, window.innerHeight - 48);
+    quickScrollAnchorPosition = {
+      left: Math.max(minLeft, Math.min(maxLeft, left)),
+      top: Math.max(minTop, Math.min(maxTop, top)),
+    };
+    const expandedOffset = quickScrollControls.dataset.expanded === "true" ? 48 : 0;
+    quickScrollControls.style.right = "auto";
+    quickScrollControls.style.bottom = "auto";
+    quickScrollControls.style.left = `${quickScrollAnchorPosition.left - expandedOffset}px`;
+    quickScrollControls.style.top = `${quickScrollAnchorPosition.top - expandedOffset}px`;
+  }
+
+  function setQuickScrollExpanded(expanded) {
+    if (!quickScrollControls) return;
+    quickScrollControls.dataset.expanded = String(expanded);
+    if (quickScrollAnchorPosition) {
+      setQuickScrollAnchorPosition(quickScrollAnchorPosition.left, quickScrollAnchorPosition.top);
+    }
+  }
+
+  function loadQuickScrollPosition() {
+    if (quickScrollPositionLoadStarted) return;
+    quickScrollPositionLoadStarted = true;
+    let request;
+    try {
+      request = globalThis.chrome?.storage?.local?.get?.({ [STORAGE.quickScrollPosition]: null });
+    } catch (_) {
+      return;
+    }
+    Promise.resolve(request).then((values) => {
+      const saved = values?.[STORAGE.quickScrollPosition];
+      if (quickScrollSavedPosition || !Number.isFinite(saved?.left) || !Number.isFinite(saved?.top)) return;
+      quickScrollSavedPosition = { left: saved.left, top: saved.top };
+      setQuickScrollAnchorPosition(saved.left, saved.top);
+    }).catch(() => {});
+  }
+
+  function saveQuickScrollPosition() {
+    if (!quickScrollAnchorPosition) return;
+    quickScrollSavedPosition = { ...quickScrollAnchorPosition };
+    try {
+      globalThis.chrome?.storage?.local?.set?.({ [STORAGE.quickScrollPosition]: quickScrollSavedPosition })?.catch?.(() => {});
+    } catch (_) {}
+  }
+
+  function moveQuickScrollControl(event) {
+    const drag = quickScrollDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const deltaX = event.clientX - drag.startX;
+    const deltaY = event.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(deltaX, deltaY) < 4) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      window.clearTimeout(quickScrollLongPressTimer);
+      quickScrollLongPressTimer = 0;
+      quickScrollSuppressClick = true;
+      setQuickScrollExpanded(false);
+      quickScrollControls.dataset.dragging = "true";
+    }
+    event.preventDefault();
+    setQuickScrollAnchorPosition(drag.left + deltaX, drag.top + deltaY);
+  }
+
+  function finishQuickScrollDrag(event) {
+    const drag = quickScrollDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    window.clearTimeout(quickScrollLongPressTimer);
+    quickScrollLongPressTimer = 0;
+    if (drag.moved && event.type === "pointerup") {
+      saveQuickScrollPosition();
+      window.setTimeout(() => { quickScrollSuppressClick = false; }, 0);
+    } else if (drag.moved) {
+      setQuickScrollAnchorPosition(drag.left, drag.top);
+      quickScrollSuppressClick = false;
+    } else if (event.type === "pointercancel") {
+      quickScrollSuppressClick = false;
+    }
+    quickScrollDrag = null;
+    delete quickScrollControls.dataset.dragging;
+    try {
+      if (drag.button.hasPointerCapture?.(event.pointerId)) drag.button.releasePointerCapture(event.pointerId);
+    } catch (_) {}
+  }
+
+  function updateQuickScrollControlPosition() {
+    if (!quickScrollControls?.isConnected) return;
+    if (quickScrollSavedPosition) {
+      setQuickScrollAnchorPosition(quickScrollSavedPosition.left, quickScrollSavedPosition.top);
+      return;
+    }
+    if (quickScrollNativeButton?.isConnected) {
+      const rect = quickScrollNativeButton.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && getComputedStyle(quickScrollNativeButton).visibility !== "hidden") {
+        setQuickScrollAnchorPosition(rect.left, rect.top - 48);
+        return;
+      }
+    }
+    const scroller = conversationMessageScroller();
+    if (!scroller) return;
+    const rect = scroller.getBoundingClientRect();
+    setQuickScrollAnchorPosition(rect.right - 48, rect.bottom - 96);
+  }
+
+  function observeQuickScrollPositionChanges(main, nativeButton) {
+    if (main !== quickScrollObservedMain) {
+      quickScrollPositionObserver?.disconnect();
+      quickScrollObservedMain = main;
+      quickScrollPositionObserver = new MutationObserver((records) => {
+        const nativeChanged = records.some((record) => {
+          if (record.type === "attributes") {
+            const button = record.target instanceof Element ? record.target.closest("button") : null;
+            return button === quickScrollNativeButton;
+          }
+          const nodes = [...record.addedNodes, ...record.removedNodes].filter((node) => node instanceof Element);
+          return nodes.some((node) => node === quickScrollNativeButton
+            || node.contains(quickScrollNativeButton)
+            || node.matches("button")
+            || node.querySelector('button[aria-label*="滚动到底部"], button[aria-label*="scroll to bottom" i], button[title*="滚动到底部"], button[title*="scroll to bottom" i]'));
+        });
+        if (nativeChanged) scheduleQuickScrollControls();
+      });
+      quickScrollPositionObserver.observe(main, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+        attributeFilter: ["aria-label", "title", "style", "hidden"],
+      });
+    }
+    if (nativeButton !== quickScrollObservedNativeButton) {
+      quickScrollNativeResizeObserver?.disconnect();
+      quickScrollObservedNativeButton = nativeButton;
+      if (nativeButton && typeof ResizeObserver === "function") {
+        quickScrollNativeResizeObserver = new ResizeObserver(() => scheduleQuickScrollControls());
+        quickScrollNativeResizeObserver.observe(nativeButton);
+      }
+    }
+    if (typeof ResizeObserver === "function") {
+      if (!quickScrollLayoutResizeObserver) {
+        quickScrollLayoutResizeObserver = new ResizeObserver(() => scheduleQuickScrollControls());
+      }
+      if (main !== quickScrollObservedLayoutMain) {
+        if (quickScrollObservedLayoutMain) quickScrollLayoutResizeObserver.unobserve(quickScrollObservedLayoutMain);
+        quickScrollObservedLayoutMain = main;
+        if (main) quickScrollLayoutResizeObserver.observe(main);
+      }
+      if (quickScrollMessageScroller !== quickScrollObservedLayoutScroller) {
+        if (quickScrollObservedLayoutScroller) quickScrollLayoutResizeObserver.unobserve(quickScrollObservedLayoutScroller);
+        quickScrollObservedLayoutScroller = quickScrollMessageScroller;
+        if (quickScrollMessageScroller?.isConnected) quickScrollLayoutResizeObserver.observe(quickScrollMessageScroller);
+      }
+    }
+  }
+
+  function conversationMessageScroller() {
+    const main = document.querySelector("#main");
+    if (!main) return null;
+    const isScrollableMessagePane = (node) => {
+      const style = getComputedStyle(node);
+      return node.querySelector('[data-testid="msg-container"]')
+        && (style.overflowY === "auto" || style.overflowY === "scroll");
+    };
+    const preferred = main.querySelector('[data-testid="conversation-panel-messages"]');
+    if (preferred && isScrollableMessagePane(preferred)) return preferred;
+    return [main, ...main.querySelectorAll("*")]
+      .filter(isScrollableMessagePane)
+      .sort((a, b) => a.clientHeight - b.clientHeight)[0] || null;
+  }
+
+  function scrollConversationUp(messageCount) {
+    const scroller = conversationMessageScroller();
+    if (!scroller) return false;
+    const viewport = scroller.getBoundingClientRect();
+    const messages = scroller.querySelectorAll('[data-testid="msg-container"]');
+    if (!messages.length) return false;
+    const threshold = viewport.top + 8;
+    const pointY = Math.max(viewport.top + 1, Math.min(viewport.bottom - 1, threshold));
+    const candidates = [0.25, 0.5, 0.75].map((ratio) =>
+      document.elementFromPoint(viewport.left + viewport.width * ratio, pointY)?.closest?.('[data-testid="msg-container"]')
+    );
+    let anchor = candidates.find((node) => node && scroller.contains(node) && node.getBoundingClientRect().bottom > threshold) || null;
+    let anchorIndex = anchor ? Array.prototype.indexOf.call(messages, anchor) : -1;
+    let anchorRect = anchor?.getBoundingClientRect();
+    if (anchorIndex < 0) {
+      for (let index = 0; index < messages.length; index += 1) {
+        const rect = messages[index].getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > threshold) {
+          anchor = messages[index];
+          anchorIndex = index;
+          anchorRect = rect;
+          break;
+        }
+      }
+    }
+    if (anchorIndex < 0 || !anchorRect) return false;
+
+    const targetIndex = anchorIndex - messageCount;
+    const targetTop = targetIndex >= 0
+      ? scroller.scrollTop + messages[targetIndex].getBoundingClientRect().top - viewport.top - 8
+      : scroller.scrollTop - (anchorRect.height + 8) * messageCount;
+    const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const nextTop = Math.max(0, Math.min(maxTop, targetTop));
+    if (typeof scroller.scrollTo === "function") scroller.scrollTo({ top: nextTop, behavior: "smooth" });
+    else scroller.scrollTop = nextTop;
+    return true;
+  }
+
+  function renderQuickScrollControls(refreshPosition = false) {
+    const scroller = conversationMessageScroller();
+    if (!scroller) {
+      quickScrollControls?.remove();
+      quickScrollControls = null;
+      quickScrollNativeButton = null;
+      quickScrollMessageScroller = null;
+      quickScrollPositionObserver?.disconnect();
+      quickScrollNativeResizeObserver?.disconnect();
+      quickScrollLayoutResizeObserver?.disconnect();
+      quickScrollObservedMain = null;
+      quickScrollObservedNativeButton = null;
+      quickScrollObservedLayoutMain = null;
+      quickScrollObservedLayoutScroller = null;
+      return;
+    }
+    if (scroller !== quickScrollMessageScroller) {
+      quickScrollMessageScroller = scroller;
+      refreshPosition = true;
+    }
+    if (!quickScrollControls) {
+      quickScrollControls = document.createElement("div");
+      quickScrollControls.id = "shardx-quick-scroll-controls";
+      quickScrollControls.setAttribute("aria-label", "快速向上滚动消息");
+      quickScrollControls.setAttribute("role", "group");
+      const upButton = document.createElement("button");
+      upButton.setAttribute("type", "button");
+      upButton.dataset.action = "up";
+      upButton.setAttribute("aria-label", "向上滚动 5 条消息；双击或长按选择滚动数量");
+      upButton.title = "向上滚动 5 条消息；双击或长按选择 10/20/30 条";
+      upButton.classList.add("shardx-quick-scroll-button");
+      upButton.style.touchAction = "none";
+      upButton.style.cursor = "grab";
+      upButton.textContent = "↑";
+      upButton.addEventListener("pointerdown", (event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        const rect = upButton.getBoundingClientRect();
+        quickScrollDrag = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          left: rect.left,
+          top: rect.top,
+          button: upButton,
+          moved: false,
+        };
+        try {
+          upButton.setPointerCapture?.(event.pointerId);
+        } catch (_) {}
+        quickScrollLongPressTimer = window.setTimeout(() => {
+          setQuickScrollExpanded(true);
+          quickScrollSuppressClick = true;
+        }, 450);
+      });
+      const cancelLongPress = () => {
+        window.clearTimeout(quickScrollLongPressTimer);
+        quickScrollLongPressTimer = 0;
+      };
+      upButton.addEventListener("pointermove", moveQuickScrollControl);
+      upButton.addEventListener("pointerup", finishQuickScrollDrag);
+      upButton.addEventListener("pointercancel", finishQuickScrollDrag);
+      upButton.addEventListener("lostpointercapture", (event) => {
+        if (quickScrollDrag?.pointerId === event.pointerId) {
+          finishQuickScrollDrag({ pointerId: event.pointerId, type: "pointercancel" });
+        }
+      });
+      upButton.addEventListener("click", (event) => {
+        if (quickScrollSuppressClick) {
+          event.preventDefault();
+          quickScrollSuppressClick = false;
+          return;
+        }
+        if (event.detail > 1) return;
+        scrollConversationUp(5);
+      });
+      upButton.addEventListener("dblclick", (event) => {
+        event.preventDefault();
+        cancelLongPress();
+        setQuickScrollExpanded(true);
+      });
+      upButton.addEventListener("keydown", (event) => {
+        if (event.key !== "ArrowDown") return;
+        event.preventDefault();
+        setQuickScrollExpanded(true);
+        quickScrollControls.querySelector('[data-count="10"]').focus();
+      });
+      quickScrollControls.append(upButton);
+      for (const count of [10, 20, 30]) {
+        const button = document.createElement("button");
+        button.setAttribute("type", "button");
+        button.dataset.count = String(count);
+        button.setAttribute("aria-label", `向上滚动 ${count} 条消息`);
+        button.title = `向上滚动 ${count} 条消息`;
+        button.classList.add("shardx-quick-scroll-button");
+        button.textContent = String(count);
+        button.addEventListener("click", () => {
+          setQuickScrollExpanded(false);
+          scrollConversationUp(count);
+        });
+        quickScrollControls.append(button);
+      }
+      if (!quickScrollOutsideClickInstalled) {
+        document.addEventListener("click", (event) => {
+          if (!quickScrollControls?.contains(event.target)) setQuickScrollExpanded(false);
+        });
+        quickScrollOutsideClickInstalled = true;
+      }
+      quickScrollControls.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          setQuickScrollExpanded(false);
+          upButton.focus();
+        }
+      });
+      document.body.append(quickScrollControls);
+      loadQuickScrollPosition();
+    }
+    if (!quickScrollControls.isConnected) document.body.append(quickScrollControls);
+    if (refreshPosition || !quickScrollNativeButton?.isConnected) {
+      const nativeButton = findNativeScrollBottomButton();
+      quickScrollNativeButton = nativeButton?.isConnected ? nativeButton : null;
+    }
+    observeQuickScrollPositionChanges(document.querySelector("#main"), quickScrollNativeButton);
+    if (refreshPosition || !quickScrollAnchorPosition) updateQuickScrollControlPosition();
+  }
+
+  function scheduleQuickScrollControls() {
+    if (quickScrollFrame) return;
+    if (typeof window.requestAnimationFrame === "function") {
+      quickScrollFrame = window.requestAnimationFrame(() => {
+        quickScrollFrame = 0;
+        renderQuickScrollControls(true);
+      });
+    } else {
+      quickScrollFrame = window.setTimeout(() => {
+        quickScrollFrame = 0;
+        renderQuickScrollControls(true);
+      }, 0);
+    }
   }
 
   function keepConversationBottomVisible() {
@@ -5711,45 +6232,81 @@
     if (!event.repeat) translateOutgoingAndSend(composer);
   }, true);
 
-  async function processAutoTranslationQueue() {
-    if (processingAutoTranslations) return;
-    processingAutoTranslations = true;
-    try {
-      while (autoTranslationQueue.length) {
-        if (runtimeState.invalidated) { autoTranslationQueue.length = 0; break; }
-        const { node, conversationKey } = autoTranslationQueue.shift();
-        const conversation = currentConversation();
-        if (!node.isConnected || (conversationKey && conversation.key !== conversationKey)) {
-          autoTranslationQueued.delete(node);
-          continue;
-        }
-        if (translationUsesSyncConnection()
-          && (!remoteSync.ready || !conversation.key)) {
-          autoTranslationRetries.set(node, { attempts: 0, nextAt: Date.now() + 1200 });
-          autoTranslationQueue.unshift({ node, conversationKey });
-          scheduleScan(1200);
-          break;
-        }
-        const identity = messageTranslationKey(node);
-        let translated;
-        try { translated = await translateMessage(node); }
-        finally { autoTranslationQueued.delete(node); }
-        if (!node.isConnected || messageTranslationKey(node) !== identity) continue;
-        if (translated) {
-          autoTranslatedNodes.set(node, identity);
-          autoTranslationRetries.delete(node);
-        } else {
-          const previous = autoTranslationRetries.get(node) || { attempts: 0, nextAt: 0 };
-          const attempts = previous.attempts + 1;
-          autoTranslationRetries.set(node, {
-            attempts,
-            nextAt: Date.now() + Math.min(30000, 1000 * (2 ** Math.min(attempts, 5))),
-          });
-        }
+  function updateAutoTranslationConversation(conversationKey) {
+    if (conversationKey !== autoTranslationConversationKey) {
+      autoTranslationConversationKey = conversationKey;
+      autoTranslationConversationGeneration += 1;
+      autoTranslationConversationChangedAt = Date.now();
+      for (let index = autoTranslationQueue.length - 1; index >= 0; index -= 1) {
+        const queued = autoTranslationQueue[index];
+        if (queued.conversationKey === conversationKey) continue;
+        autoTranslationQueued.delete(queued.node);
+        autoTranslationQueue.splice(index, 1);
       }
-    } finally {
-      processingAutoTranslations = false;
     }
+    return Boolean(conversationKey)
+      && Date.now() - autoTranslationConversationChangedAt >= AUTO_TRANSLATION_SETTLE_MS;
+  }
+
+  function processAutoTranslationQueue() {
+    if (runtimeState.invalidated) {
+      while (autoTranslationQueue.length) autoTranslationQueued.delete(autoTranslationQueue.shift().node);
+      return;
+    }
+    while (autoTranslationQueue.length) {
+      const entry = autoTranslationQueue.shift();
+      const { node, conversationKey, conversationGeneration } = entry;
+      const conversation = currentConversation();
+      if (!node.isConnected || conversation.key !== conversationKey
+        || conversationGeneration !== autoTranslationConversationGeneration) {
+        autoTranslationQueued.delete(node);
+        continue;
+      }
+      if (translationUsesSyncConnection() && (!remoteSync.ready || !conversation.key)) {
+        autoTranslationRetries.set(node, { attempts: 0, nextAt: Date.now() + 1200 });
+        autoTranslationQueue.unshift(entry);
+        scheduleScan(1200);
+        return;
+      }
+      const activeCount = activeAutoTranslationCounts.get(conversationGeneration) || 0;
+      if (activeCount >= AUTO_TRANSLATION_CONCURRENCY) {
+        autoTranslationQueue.unshift(entry);
+        return;
+      }
+      activeAutoTranslationCounts.set(conversationGeneration, activeCount + 1);
+      processAutoTranslationEntry(entry)
+        .catch(() => {})
+        .finally(() => {
+          const nextCount = (activeAutoTranslationCounts.get(conversationGeneration) || 1) - 1;
+          if (nextCount > 0) activeAutoTranslationCounts.set(conversationGeneration, nextCount);
+          else activeAutoTranslationCounts.delete(conversationGeneration);
+          processAutoTranslationQueue();
+        });
+    }
+  }
+
+  async function processAutoTranslationEntry(entry) {
+    const { node, conversationKey, conversationGeneration } = entry;
+    const identity = messageTranslationKey(node);
+    let translated = false;
+    try {
+      translated = await translateMessage(node, conversationKey, conversationGeneration);
+    } finally {
+      autoTranslationQueued.delete(node);
+    }
+    if (!node.isConnected || currentConversation().key !== conversationKey
+      || conversationGeneration !== autoTranslationConversationGeneration
+      || messageTranslationKey(node) !== identity) return;
+    if (translated) {
+      autoTranslatedNodes.set(node, identity);
+      autoTranslationRetries.delete(node);
+      return;
+    }
+    const previous = autoTranslationRetries.get(node) || { attempts: 0, nextAt: 0 };
+    const attempts = previous.attempts + 1;
+    const nextAt = Date.now() + Math.min(30000, 1000 * (2 ** Math.min(attempts, 5)));
+    autoTranslationRetries.set(node, { attempts, nextAt });
+    scheduleScan(nextAt - Date.now());
   }
 
   function normalizeTranslationDisplays() {
@@ -5772,20 +6329,17 @@
     messageText.scanCache = new WeakMap();
     try {
     renderTranslationFloatingClock();
+    renderQuickScrollControls();
     normalizeTranslationDisplays();
     scanComposerInputControls();
+    const conversationKey = currentConversation().key;
+    const translationContextReady = updateAutoTranslationConversation(conversationKey);
+    if (!translationContextReady) scheduleScan(AUTO_TRANSLATION_SETTLE_MS);
     const messages = findMessageNodes();
-    messages.forEach((node) => {
-      restoreAiMessageResult(node);
-      if (restoreTranslationResult(node)) {
-        autoTranslatedNodes.set(node, messageTranslationKey(node));
-        autoTranslationRetries.delete(node);
-      }
-    });
+    restoreCachedTranslations(messages, conversationKey, autoTranslationConversationGeneration);
     messages.forEach(addMessageAction);
     scanAutoAi(messages);
     scanVoiceMessages();
-    const conversationKey = currentConversation().key;
     const conversationChanged = conversationKey !== lastConversationKey;
     if (conversationChanged) {
       lastConversationKey = conversationKey;
@@ -5794,9 +6348,9 @@
     scanContactList();
     const autoIncoming = translationEnabled("autoIncoming");
     const autoOutgoing = translationEnabled("translateOnSend");
-    if (autoIncoming || autoOutgoing) {
+    if (translationContextReady && (autoIncoming || autoOutgoing)) {
       const now = Date.now();
-      const queued = messages
+      const queued = messages.slice().reverse()
         .filter((node) => {
           const text = messageText(node);
           if (isOutgoingMessage(node)) {
@@ -5811,7 +6365,7 @@
         });
       queued.forEach((node) => {
         autoTranslationQueued.add(node);
-        autoTranslationQueue.push({ node, conversationKey });
+        autoTranslationQueue.push({ node, conversationKey, conversationGeneration: autoTranslationConversationGeneration });
       });
       processAutoTranslationQueue();
     }
@@ -5861,7 +6415,7 @@
     if (!(node instanceof Element)) return false;
     // Native rows/columns also carry layout classes. They must still report
     // new messages, title changes and drafts; only injected UI is excluded.
-    return Boolean(node.closest("#shardx-web-assistant, #shardx-translation-floating-clock, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status"));
+    return Boolean(node.closest("#shardx-web-assistant, #shardx-translation-floating-clock, #shardx-quick-scroll-controls, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status"));
   }
 
   function isAssistantMutation(record) {
@@ -5912,6 +6466,7 @@
   }
 
   observeWhatsAppRoots();
+  window.addEventListener("resize", scheduleQuickScrollControls, { passive: true });
   // Let WhatsApp finish mounting its chat shell before the first full message scan.
   scheduleScan(250);
   hydrateContactStore();
