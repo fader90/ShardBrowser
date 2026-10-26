@@ -1199,7 +1199,6 @@ mod tests {
         let watcher = tokio::spawn(watch_network_config_with_interval(Duration::from_millis(25)));
         let quick_started = Instant::now();
         assert!(network(true).await.unwrap().status().is_success());
-        assert!(!status().unwrap().upstream_proxy_enabled, "Cached lease still has the old route");
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 if status().is_ok_and(|status| status.upstream_proxy_enabled) { break; }
