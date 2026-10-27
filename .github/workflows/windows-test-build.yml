@@ -218,7 +218,7 @@ jobs:
             ShardBrowser/staging/SHA256SUMS.txt
             ShardBrowser/staging/BUILD-PROVENANCE.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
       # Snapshot the normal executable build before the test-only manifest
       # setting dirties the niuniu build-script fingerprint.

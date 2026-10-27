@@ -357,14 +357,33 @@ Windows 构建使用 Cargo registry、Git checkout 和 `src-tauri/target` 缓存
 每次修改 Rust 依赖、`Cargo.lock`、Tauri 配置或内置插件资源后，仍可能触发较长的
 链接或重新编译。EXE 下载通常只需要几秒到几十秒，不是主要耗时来源。
 
-## 6. 产物清理
+## 6. GitHub Actions 存储配额
+
+GitHub Free 私有仓库当前包含 500 MB Actions artifact/Packages 存储和每仓库 10 GB Actions
+cache 存储；两类额度独立计算。不要把每次 Windows 测试包长期留在 Actions artifacts 中。
+
+- Windows 测试 EXE artifact 保留 3 天，需在测试窗口内下载；正式留存的交付包放入本地归档。
+- Windows 构建始终在固定分支 `codex/package-niuniu-2.0.4-1724` 运行，禁止按功能分支另建 Cargo 缓存。
+- Cargo 缓存保留当前可复用的最新 `win-x64-cargo-v3-*` 快照；npm 只保留最新依赖锁文件缓存。
+- 每月或缓存用量超过 7 GB 时检查 Actions > Caches，删除非固定打包分支缓存、旧版 `win-x64-cargo-v2-*`
+  和不再命中的旧锁文件快照。不要为减少占用清空当前热 Cargo target 缓存。
+- 变更依赖锁文件会产生新的按锁文件哈希命名的快照；GitHub 按最近访问顺序淘汰超出仓库缓存上限的内容，
+  但应主动审计，避免超过免费额度或失去热缓存后增加构建时间。
+
+2026-10-27 清理前 Actions cache 为 687 项、10,485,289,988 字节；artifacts 为 37 项、
+1,363,454,315 字节。清理后缓存明细为 3 项、1,460,071,380 字节（最新 Cargo、npm 和 sccache
+标记），artifact 为 1 项、50,518,106 字节（最新成功 Windows 2.1.15 包）；旧分支缓存及旧测试包已删除。
+Cache usage 汇总接口仍短暂返回旧统计值，缓存明细接口已确认只剩这 3 项。仓库 Git 本体约 71 MB，
+无 Git LFS 文件、GitHub Packages 或 Release assets。
+
+## 7. 产物清理
 
 `artifacts/` 只放本地下载结果。确认新文件校验通过后，可以删除旧归档、中间 ZIP、
 `.DS_Store` 和空目录；保留当前 EXE、`SHA256SUMS.txt` 以及需要留存的最新 DMG。
 
 不要删除源码目录、`src-tauri/target` 或用户 workspace 数据目录。
 
-## 7. 常见错误
+## 8. 常见错误
 
 ### 远程分支未包含当前提交
 
