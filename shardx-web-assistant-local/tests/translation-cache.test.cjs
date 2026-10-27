@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
 
 const root = path.resolve(__dirname, '..');
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
@@ -15,6 +16,7 @@ function contentCache(values = {}) {
   const storage = { ...values };
   const timers = [];
   const context = vm.createContext({
+    URL,
     window: { setTimeout(callback, delay) { timers.push({ callback, delay }); return timers.length; } },
     STORAGE: { translationCache: 'translation-cache' },
     translationConfig: { cacheEnabled: true, cacheTtlDays: 15 },
@@ -61,6 +63,32 @@ function worker(values = {}, request = async () => ({ ok: true, json: async () =
   return { context, values };
 }
 
+test('audio AI cache keys hash the full payload when audio shares the same prefix', async () => {
+  const source = read('background.js');
+  const start = source.indexOf('async function stableAiKey(');
+  const end = source.indexOf('\n}', start) + 2;
+  assert.ok(start >= 0 && end > start);
+  const context = vm.createContext({ crypto: webcrypto, TextEncoder });
+  vm.runInContext(source.slice(start, end), context);
+
+  const firstBytes = Buffer.alloc(256, 0x41);
+  const secondBytes = Buffer.from(firstBytes);
+  secondBytes[secondBytes.length - 1] = 0x42;
+  const firstAudio = firstBytes.toString('base64');
+  const secondAudio = secondBytes.toString('base64');
+  assert.equal(firstAudio.slice(0, 160), secondAudio.slice(0, 160));
+
+  const config = {
+    accountId: 'account-a', runtimeConfigVersion: 'runtime-1', requestMode: 'direct',
+    apiFormat: 'openai', baseUrl: 'https://api.example/v1', aiDockerUrl: '',
+    model: 'model-a', voiceModel: 'voice-a', sourceLanguage: 'es', targetLanguage: 'zh-CN',
+    thinkingMode: '', maxOutputTokens: 0, temperature: 0,
+  };
+  const firstKey = await context.stableAiKey(config, 'audio', 'voice prompt', '', { base64: firstAudio, mimeType: 'audio/ogg' });
+  const secondKey = await context.stableAiKey(config, 'audio', 'voice prompt', '', { base64: secondAudio, mimeType: 'audio/ogg' });
+  assert.notEqual(firstKey, secondKey);
+});
+
 test('成功译文跨账号和刷新仍命中新缓存，旧版账号键自动迁移', () => {
   const { context, storage } = contentCache();
   const text = '  Hola   mundo  ';
@@ -76,6 +104,49 @@ test('成功译文跨账号和刷新仍命中新缓存，旧版账号键自动�
   const migratedKey = old.context.stableTranslationCacheKey('es', 'zh-CN', 'Hola mundo');
   assert.equal(old.storage['translation-cache'][migratedKey].value, '你好，世界');
   assert.ok(storage['translation-cache'][key]);
+});
+
+test('远程配置版本加载前立即恢复 v6 译文且不迁移成无版本缓存', () => {
+  const seeded = contentCache();
+  const text = 'Hola persistente';
+  const versionedKey = seeded.context.stableTranslationCacheKey('es', 'zh-CN', text);
+  const cached = { createdAt: Date.now(), persistent: true, value: '持久显示' };
+  const restored = contentCache({ 'translation-cache': { [versionedKey]: cached } });
+  restored.context.remoteSync.configVersion = '';
+  restored.context.remoteSync.ready = false;
+
+  assert.equal(restored.context.readTranslationCache('es', 'zh-CN', text), '持久显示');
+  assert.deepEqual(Object.keys(restored.storage['translation-cache']), [versionedKey]);
+
+  restored.context.remoteSync.configVersion = 'runtime-1';
+  restored.context.remoteSync.ready = true;
+  assert.equal(restored.context.readTranslationCache('es', 'zh-CN', text), '持久显示');
+});
+
+test('远程配置版本已知时不复用其他 v6 版本的译文', () => {
+  const seeded = contentCache();
+  const text = 'Hola versión';
+  const versionedKey = seeded.context.stableTranslationCacheKey('es', 'zh-CN', text);
+  const restored = contentCache({ 'translation-cache': {
+    [versionedKey]: { createdAt: Date.now(), persistent: true, value: '旧配置译文' },
+  } });
+  restored.context.remoteSync.configVersion = 'runtime-2';
+
+  assert.equal(restored.context.readTranslationCache('es', 'zh-CN', text), '');
+});
+
+test('启动配置版本未就绪时不跨独立翻译服务复用 v6 译文', () => {
+  const seeded = contentCache();
+  const text = 'Hola servicio independiente';
+  const versionedKey = seeded.context.stableTranslationCacheKey('es', 'zh-CN', text);
+  const restored = contentCache({ 'translation-cache': {
+    [versionedKey]: { createdAt: Date.now(), persistent: true, value: '其他服务的译文' },
+  } });
+  restored.context.remoteSync.ready = false;
+  restored.context.remoteSync.configVersion = '';
+  restored.context.translationServiceConfig.dockerUrl = 'https://translation.example';
+
+  assert.equal(restored.context.readTranslationCache('es', 'zh-CN', text), '');
 });
 
 test('切换账号不会让 Docker 后台再次请求普通翻译接口', async () => {
@@ -237,6 +308,46 @@ test('缓存恢复将已读取译文传给渲染流程，避免重复查缓存',
   assert.equal(readCount, 1);
   assert.equal(translationArgs[3].key, 'cache-key');
   assert.equal(translationArgs[3].value, '你好');
+});
+
+test('切换会话后 WhatsApp 重建消息节点仍立即恢复原有译文', () => {
+  const source = read('content.js');
+  const start = source.indexOf('  function restoreTranslationResult(');
+  const end = source.indexOf('\n  let translationScrollRestoreSnapshot', start);
+  assert.ok(start >= 0 && end > start);
+  const cached = new Map([['Hola persistente', '持久显示']]);
+  const active = { conversationKey: 'chat-a', generation: 1 };
+  const rendered = [];
+  const context = vm.createContext({
+    autoTranslationConversationGeneration: active.generation,
+    currentConversation: () => ({ key: active.conversationKey }),
+    messageText: node => node.text,
+    isOutgoingMessage: () => false,
+    targetForMessage: () => 'zh-CN',
+    incomingSourceForText: () => 'es',
+    findOutgoingOriginal: () => '',
+    readTranslationCache: (_source, _target, text) => cached.get(text) || '',
+    translationCacheKey: (_source, _target, text) => text,
+    messageTranslationKey: node => node.text,
+    translateMessage: (...args) => rendered.push(args),
+    restoreAiMessageResult: () => false,
+    autoTranslatedNodes: new WeakMap(),
+    autoTranslationRetries: new WeakMap(),
+  });
+  vm.runInContext(source.slice(start, end), context);
+
+  const firstNode = { text: 'Hola persistente' };
+  context.restoreCachedTranslations([firstNode], active.conversationKey, active.generation);
+  assert.equal(rendered[0][3].value, '持久显示');
+
+  active.conversationKey = 'chat-b';
+  active.generation += 1;
+  context.autoTranslationConversationGeneration = active.generation;
+  const refreshedNode = { text: 'Hola persistente' };
+  context.restoreCachedTranslations([refreshedNode], active.conversationKey, active.generation);
+  assert.equal(rendered.length, 2, 'restoration reuses the cache without requesting a new translation');
+  assert.equal(rendered[1][0], refreshedNode, 'the replacement message node receives its own stable rendering');
+  assert.equal(rendered[1][3].value, '持久显示');
 });
 
 test('同步模式尚无配置版本时直发翻译，复用连接且不缓存未知版本',async()=>{

@@ -84,6 +84,22 @@ test('AI 共享缓存与生成请求使用同一套 AI Docker 连接',async()=>{
   assert.ok(calls.every(call=>call.auth==='Bearer SAMPLE-ai-token'));
 });
 
+test('语音 AI 缓存对完整音频内容生成指纹，不复用相同前缀录音的译文',async()=>{
+  const calls=[];
+  const w=worker('background.js',{},async(url,options)=>{
+    const body=JSON.parse(options.body);calls.push({url,body});
+    return {ok:true,status:200,json:async()=>({result:`语音结果${calls.length}`})};
+  });
+  const config={requestMode:'docker',aiDockerUrl:'http://10.0.0.21:8999',aiDockerToken:'SAMPLE-ai-token',accountId:'account-a',cacheEnabled:true,remoteCacheEnabled:false,model:'SAMPLE-model',voiceModel:'SAMPLE-voice-model'};
+  const commonPrefix='A'.repeat(160);
+  const first=await w.context.runAiOperation(config,'audio','voice prompt','',{mimeType:'audio/ogg',base64:commonPrefix+'AAAA1111'},'voice',{targetLanguage:'zh-CN'});
+  const second=await w.context.runAiOperation(config,'audio','voice prompt','',{mimeType:'audio/ogg',base64:commonPrefix+'BBBB2222'},'voice',{targetLanguage:'zh-CN'});
+  assert.equal(first,'语音结果1');
+  assert.equal(second,'语音结果2');
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls.map(call=>new URL(call.url).pathname),['/v1/ai/audio','/v1/ai/audio']);
+});
+
 test('本地缓存关闭时仍可单独使用AI Docker共享缓存',async()=>{
  const calls=[];const w=worker('background.js',{},async(url,options)=>{calls.push(url);if(url.endsWith('/v1/cache/get'))return {ok:true,json:async()=>({ok:true,entries:{}})};if(url.endsWith('/v1/ai/generate'))return {ok:true,json:async()=>({ok:true,text:'SAMPLE result'})};return {ok:true,json:async()=>({ok:true})};});
  await w.context.runAiOperation({requestMode:'docker',aiDockerUrl:'http://10.0.0.20:8999',aiDockerToken:'SAMPLE-token',cacheEnabled:false,remoteCacheEnabled:true},'generate','prompt','input');

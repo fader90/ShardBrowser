@@ -13,14 +13,49 @@
   let stagingAudio = false;
   const AUDIO_MIMES = new Set(["audio/mpeg", "audio/wav", "audio/ogg", "audio/webm"]);
   const capturedAudioBlobs = new Map();
+  const messageAudioUrls = new Map();
+  const messageAudioFiles = new Map();
+  const audioBlobHashCache = new WeakMap();
+  let pendingVoicePlayback = null;
 
-  function announceAudioBlob(url, mimeType) {
+  function rememberMessageAudio(messageId, blob) {
+    const id = String(messageId || "").trim();
+    if (!id || !isBlobLike(blob) || !blob.size || blob.size > 15 * 1024 * 1024) return;
+    if (messageAudioFiles.has(id)) return;
+    messageAudioFiles.set(id, blob);
+    while (messageAudioFiles.size > 40) messageAudioFiles.delete(messageAudioFiles.keys().next().value);
+  }
+
+  function trackVoicePlayback(event) {
+    const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+    const play = target?.closest?.('button[aria-label*="播放语音消息"], button[aria-label*="Play voice message"], button[data-testid*="ptt-play"]');
+    if (!play) return;
+    const root = play.closest('[data-testid="msg-container"]') || play.closest("[data-id]") || play.closest('[role="row"]');
+    const id = root?.getAttribute("data-id") || root?.closest?.("[data-id]")?.getAttribute("data-id")
+      || root?.querySelector?.("[data-id]")?.getAttribute("data-id") || "";
+    pendingVoicePlayback = id ? { messageId: String(id), expiresAt: Date.now() + 30000 } : null;
+  }
+
+  document.addEventListener("click", trackVoicePlayback, true);
+
+  function announceAudioBlob(url, mimeType, blob) {
     const normalizedMime = String(mimeType || "").split(";")[0].toLowerCase();
     if (!/^blob:https?:\/\//i.test(url) || !normalizedMime.startsWith("audio/")) return;
-    const entry = { url, mimeType: normalizedMime, createdAt: Date.now() };
+    const now = Date.now();
+    const messageId = pendingVoicePlayback?.expiresAt >= now ? pendingVoicePlayback.messageId : "";
+    const entry = { url, mimeType: normalizedMime, createdAt: now, messageId, size: Number(blob?.size) || 0, blob };
+    if (messageId) {
+      messageAudioUrls.set(messageId, url);
+    } else if (pendingVoicePlayback && pendingVoicePlayback.expiresAt < now) {
+      pendingVoicePlayback = null;
+    }
     capturedAudioBlobs.set(url, entry);
-    while (capturedAudioBlobs.size > 80) capturedAudioBlobs.delete(capturedAudioBlobs.keys().next().value);
-    window.postMessage({ channel: VOICE_BLOB_CHANNEL, type: "audio-blob", ...entry }, "*");
+    window.postMessage({ channel: VOICE_BLOB_CHANNEL, type: "audio-blob", url, mimeType: normalizedMime, createdAt: now, messageId, size: entry.size }, "*");
+    while (capturedAudioBlobs.size > 80) {
+      const [oldUrl, oldEntry] = capturedAudioBlobs.entries().next().value;
+      capturedAudioBlobs.delete(oldUrl);
+      if (oldEntry.messageId && messageAudioUrls.get(oldEntry.messageId) === oldUrl) messageAudioUrls.delete(oldEntry.messageId);
+    }
   }
 
   window.addEventListener("message", (event) => {
@@ -28,7 +63,7 @@
     window.postMessage({
       channel: VOICE_BLOB_CHANNEL,
       type: "audio-blob-list",
-      items: Array.from(capturedAudioBlobs.values()),
+      items: Array.from(capturedAudioBlobs.values(), ({ url, mimeType, createdAt, messageId, size }) => ({ url, mimeType, createdAt, messageId, size })),
     }, "*");
   }, true);
 
@@ -38,11 +73,27 @@
       URL.__shardxVoiceCreateObjectURL = true;
       URL.createObjectURL = function (object) {
         const url = originalCreateObjectURL(object);
-        announceAudioBlob(url, object?.type);
+        announceAudioBlob(url, object?.type, object);
         return url;
       };
     } catch (_) {
       // 某些页面会冻结 URL 对象；此时仍保留其它桥接能力。
+    }
+  }
+
+  const originalRevokeObjectURL = URL.revokeObjectURL?.bind(URL);
+  if (originalRevokeObjectURL && !URL.__shardxVoiceRevokeObjectURL) {
+    try {
+      URL.__shardxVoiceRevokeObjectURL = true;
+      URL.revokeObjectURL = function (url) {
+        const entry = capturedAudioBlobs.get(url);
+        capturedAudioBlobs.delete(url);
+        if (entry?.messageId && messageAudioUrls.get(entry.messageId) === url) messageAudioUrls.delete(entry.messageId);
+        if (entry) window.postMessage({ channel: VOICE_BLOB_CHANNEL, type: "audio-blob-revoked", url }, "*");
+        return originalRevokeObjectURL(url);
+      };
+    } catch (_) {
+      // 页面冻结 URL 对象时，已捕获的音频索引仍可正常读取。
     }
   }
 
@@ -68,6 +119,132 @@
     return bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
   }
 
+  function audioMimeForBytes(value) {
+    const bytes = toUint8Array(value);
+    if (!bytes || bytes.length < 4 || bytes.length > 15 * 1024 * 1024) return "";
+    for (const mime of AUDIO_MIMES) {
+      if (isAudioBytes(bytes, mime)) return mime;
+    }
+    return "";
+  }
+
+  function isWhatsAppMediaUrl(value) {
+    const url = typeof value === "string" ? value : String(value?.url || "");
+    return /^https:\/\/(?:[a-z0-9-]+\.)*whatsapp\.net\/v\/t\d+[./-]/i.test(url);
+  }
+
+  async function audioResponseBytes(response) {
+    const copy = response.clone();
+    const reader = copy.body?.getReader?.();
+    if (!reader) {
+      const buffer = await copy.arrayBuffer();
+      return buffer.byteLength <= 15 * 1024 * 1024 ? buffer : null;
+    }
+    const chunks = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 15 * 1024 * 1024) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes.buffer;
+  }
+
+  function captureAudioBytes(value, messageId = pendingVoicePlayback?.expiresAt >= Date.now() ? pendingVoicePlayback.messageId : "") {
+    const id = String(messageId || "").trim();
+    const bytes = toUint8Array(value);
+    const mimeType = audioMimeForBytes(bytes);
+    if (!id || !mimeType) return false;
+    rememberMessageAudio(id, new Blob([bytes.slice()], { type: mimeType }));
+    return true;
+  }
+
+  function installAudioCaptureHooks() {
+    const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+    const decode = AudioContextConstructor?.prototype?.decodeAudioData;
+    if (typeof decode === "function" && !decode.__shardxVoiceCapture) {
+      const wrapped = function (audioData) {
+        try { captureAudioBytes(audioData); } catch (_) { /* Keep WhatsApp playback unaffected. */ }
+        return decode.apply(this, arguments);
+      };
+      wrapped.__shardxVoiceCapture = true;
+      try { AudioContextConstructor.prototype.decodeAudioData = wrapped; } catch (_) { /* The browser may expose a read-only prototype. */ }
+    }
+
+    const originalFetch = window.fetch;
+    if (typeof originalFetch === "function" && !originalFetch.__shardxVoiceCapture) {
+      const wrapped = function () {
+        const messageId = pendingVoicePlayback?.expiresAt >= Date.now() ? pendingVoicePlayback.messageId : "";
+        const request = arguments[0];
+        const requestUrl = typeof request === "string" ? request : String(request?.url || "");
+        const mediaRequest = isWhatsAppMediaUrl(requestUrl);
+        const result = originalFetch.apply(this, arguments);
+        if (messageId && (mediaRequest || /audio\//i.test(String(arguments[1]?.headers?.accept || "")))) {
+          result.then((response) => {
+            if (!response?.ok || (!mediaRequest && !/^audio\//i.test(response.headers?.get?.("content-type") || ""))) return;
+            const size = Number(response.headers?.get?.("content-length") || 0);
+            if (size > 15 * 1024 * 1024) return;
+            audioResponseBytes(response).then((buffer) => captureAudioBytes(buffer, messageId)).catch(() => {});
+          }).catch(() => {});
+        }
+        return result;
+      };
+      wrapped.__shardxVoiceCapture = true;
+      try { window.fetch = wrapped; } catch (_) { /* The browser may expose a read-only fetch function. */ }
+    }
+
+    const Xhr = window.XMLHttpRequest;
+    if (Xhr?.prototype && !Xhr.prototype.__shardxVoiceCapture) {
+      const originalOpen = Xhr.prototype.open;
+      if (typeof originalOpen === "function") {
+        const wrappedOpen = function () {
+          this.__shardxVoiceRequestUrl = String(arguments[1] || "");
+          return originalOpen.apply(this, arguments);
+        };
+        try { Xhr.prototype.open = wrappedOpen; } catch (_) { /* The browser may expose a read-only XMLHttpRequest prototype. */ }
+      }
+      const originalSend = Xhr.prototype.send;
+      if (typeof originalSend === "function") {
+        const wrapped = function () {
+          const xhr = this;
+          const messageId = pendingVoicePlayback?.expiresAt >= Date.now() ? pendingVoicePlayback.messageId : "";
+          const mediaRequest = isWhatsAppMediaUrl(xhr.__shardxVoiceRequestUrl);
+          if (messageId && mediaRequest) {
+            xhr.addEventListener("load", () => {
+              try {
+                if (!mediaRequest && !isWhatsAppMediaUrl(xhr.responseURL) && !/^audio\//i.test(xhr.getResponseHeader("content-type") || "")) return;
+                const size = Number(xhr.getResponseHeader("content-length") || 0);
+                if (size > 15 * 1024 * 1024) return;
+                const response = xhr.responseType === "blob" ? xhr.response : xhr.responseType === "arraybuffer" ? xhr.response : null;
+                if (isBlobLike(response)) response.arrayBuffer().then((buffer) => captureAudioBytes(buffer, messageId)).catch(() => {});
+                else if (response) captureAudioBytes(response, messageId);
+              } catch (_) { /* Ignore response types that cannot be inspected as audio bytes. */ }
+            }, { once: true });
+          }
+          return originalSend.apply(this, arguments);
+        };
+        wrapped.__shardxVoiceCapture = true;
+        try {
+          Xhr.prototype.send = wrapped;
+          Xhr.prototype.__shardxVoiceCapture = true;
+        } catch (_) { /* The browser may expose a read-only XMLHttpRequest prototype. */ }
+      }
+    }
+  }
+
+  installAudioCaptureHooks();
+
   function extensionForMime(mime) {
     return mime === "audio/wav" ? "wav" : mime === "audio/ogg" ? "ogg" : mime === "audio/webm" ? "webm" : "mp3";
   }
@@ -82,19 +259,274 @@
     return btoa(output);
   }
 
-  async function readAudioBlob(payload) {
-    const url = String(payload?.url || "").trim();
-    const captured = capturedAudioBlobs.get(url);
-    if (!captured) throw new Error("页面尚未捕获到该语音的 Blob 地址，请先播放一次语音。");
+  function isBlobLike(value) {
+    return Boolean(value && typeof value.size === "number" && typeof value.arrayBuffer === "function");
+  }
+
+  function collectMessageMediaData(value, output, seen, budget, depth = 0) {
+    if (!value || typeof value !== "object" || seen.has(value) || depth > 7 || budget.remaining <= 0 || isBlobLike(value)) return;
+    seen.add(value);
+    budget.remaining -= 1;
+    let keys;
+    try { keys = Object.keys(value); } catch (_) { return; }
+    for (const key of keys) {
+      let item;
+      try { item = value[key]; } catch (_) { continue; }
+      if (/^_?mediaData$/i.test(key) && item && typeof item === "object") output.add(item);
+      if (item && typeof item === "object" && !isBlobLike(item)) {
+        collectMessageMediaData(item, output, seen, budget, depth + 1);
+      }
+    }
+  }
+
+  function messageMediaData(messageId) {
+    const output = new Set();
+    const budget = { remaining: 1200 };
+    const seen = new WeakSet();
+    const require = getRequire();
+    if (require) {
+      const collections = tryRequire(require, "WAWebCollections");
+      const message = collections?.Msg?.get?.(messageId)
+        || collections?.Message?.get?.(messageId)
+        || collections?.getMessage?.(messageId);
+      const direct = message?.mediaData || message?._mediaData;
+      if (direct && typeof direct === "object") output.add(direct);
+    }
+
+    const roots = Array.from(document.querySelectorAll('[data-testid="msg-container"]'));
+    const root = roots.find((node) => {
+      const owner = node.getAttribute("data-id") ? node : node.closest?.("[data-id]");
+      return owner?.getAttribute("data-id") === messageId;
+    });
+    if (!root) return Array.from(output);
+
+    const nodes = [root, ...root.querySelectorAll("*")];
+    for (const node of nodes) {
+      let keys;
+      try { keys = Object.keys(node); } catch (_) { continue; }
+      for (const key of keys) {
+        let value;
+        try { value = node[key]; } catch (_) { continue; }
+        if (key.startsWith("__reactProps$") || key.startsWith("__reactInternalInstance$")) {
+          collectMessageMediaData(value, output, seen, budget);
+        }
+        if (!key.startsWith("__reactFiber$")) continue;
+        for (let fiber = value, depth = 0; fiber && depth < 24; fiber = fiber.return, depth += 1) {
+          collectMessageMediaData(fiber.memoizedProps, output, seen, budget);
+          collectMessageMediaData(fiber.pendingProps, output, seen, budget);
+          collectMessageMediaData(fiber.memoizedState, output, seen, budget);
+          if (fiber.stateNode && typeof fiber.stateNode === "object" && !fiber.stateNode.nodeType) {
+            collectMessageMediaData(fiber.stateNode, output, seen, budget);
+          }
+        }
+      }
+    }
+    return Array.from(output);
+  }
+
+  function audioBlobInMediaData(mediaData) {
+    for (const key of ["mediaBlob", "audioBlob", "blob"]) {
+      let direct;
+      try { direct = mediaData?.[key]; } catch (_) { continue; }
+      if (isBlobLike(direct)) return direct;
+    }
+    const seen = new WeakSet();
+    const pending = [{ value: mediaData, depth: 0 }];
+    let visited = 0;
+    while (pending.length && visited < 256) {
+      const { value, depth } = pending.shift();
+      if (!value || typeof value !== "object" || seen.has(value) || depth > 5) continue;
+      if (isBlobLike(value)) return value;
+      seen.add(value);
+      visited += 1;
+      let keys;
+      try { keys = Object.keys(value); } catch (_) { continue; }
+      for (const key of keys) {
+        if (!/blob|audio|file|data/i.test(key)) continue;
+        let item;
+        try { item = value[key]; } catch (_) { continue; }
+        if (isBlobLike(item)) return item;
+        if (item && typeof item === "object") pending.push({ value: item, depth: depth + 1 });
+      }
+    }
+    return null;
+  }
+
+  function audioUrlInMediaData(mediaData) {
+    for (const key of ["blobUrl", "objectUrl", "url", "src", "currentSrc", "renderableUrl", "staticUrl"]) {
+      const value = String(mediaData?.[key] || "").trim();
+      if (/^(?:blob:|https?:\/\/)/i.test(value)) return value;
+    }
+    return "";
+  }
+
+  function messageVoiceDuration(root) {
+    const value = String(root?.innerText || "").match(/\b(\d{1,2}):(\d{2})\b/);
+    return value ? Number(value[1]) * 60 + Number(value[2]) : NaN;
+  }
+
+  function durationMatches(mediaData, expectedDuration) {
+    if (!Number.isFinite(expectedDuration)) return false;
+    const duration = Number(mediaData?.duration);
+    if (!Number.isFinite(duration) || duration <= 0) return false;
+    return Math.abs(duration - expectedDuration) <= 1 || Math.abs(duration / 1000 - expectedDuration) <= 1;
+  }
+
+  function messageAudioCandidate(messageId) {
+    const candidates = [];
+    for (const mediaData of messageMediaData(messageId)) {
+      const blob = audioBlobInMediaData(mediaData);
+      const url = blob ? "" : audioUrlInMediaData(mediaData);
+      if (!blob && !url) continue;
+      const existing = candidates.find((candidate) => candidate.blob === blob && candidate.url === url);
+      if (!existing) candidates.push({ blob, url, mediaData });
+    }
+    if (candidates.length <= 1) return candidates[0] || null;
+    const root = Array.from(document.querySelectorAll('[data-testid="msg-container"]'))
+      .find((node) => (node.getAttribute("data-id") ? node : node.closest?.("[data-id]"))?.getAttribute("data-id") === messageId);
+    const expectedDuration = messageVoiceDuration(root);
+    const matching = candidates.filter((candidate) => durationMatches(candidate.mediaData, expectedDuration));
+    return matching.length === 1 ? matching[0] : null;
+  }
+
+  function messageAudioMetadata(messageId) {
+    const root = Array.from(document.querySelectorAll('[data-testid="msg-container"]'))
+      .find((node) => (node.getAttribute("data-id") ? node : node.closest?.("[data-id]"))?.getAttribute("data-id") === messageId);
+    const expectedDuration = messageVoiceDuration(root);
+    const unique = new Map();
+    for (const mediaData of messageMediaData(messageId)) {
+      let size = 0;
+      let mimeType = "";
+      let duration = NaN;
+      let filehash = "";
+      try { size = Number(mediaData?.size || mediaData?.fileLength || mediaData?.__x_size || 0); } catch (_) {}
+      try { mimeType = String(mediaData?.mimetype || mediaData?.mimeType || mediaData?.__x_mimetype || "").split(";")[0].trim().toLowerCase(); } catch (_) {}
+      try { duration = Number(mediaData?.duration || mediaData?.__x_duration); } catch (_) {}
+      try { filehash = String(mediaData?.filehash || mediaData?.__x_filehash || "").trim(); } catch (_) {}
+      if (!Number.isFinite(size) || size <= 0 || !mimeType.startsWith("audio/")) continue;
+      const item = { size, mimeType, duration, filehash };
+      unique.set([size, mimeType, duration, filehash].join("|"), item);
+    }
+    const items = Array.from(unique.values());
+    if (Number.isFinite(expectedDuration)) {
+      const matching = items.filter((item) => durationMatches(item, expectedDuration));
+      if (matching.length) return matching;
+    }
+    return items;
+  }
+
+  function normalizeAudioHash(value) {
+    return String(value || "").trim().replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
+  }
+
+  function audioBlobFilehash(blob) {
+    if (!isBlobLike(blob) || !window.crypto?.subtle) return Promise.resolve("");
+    let pending = audioBlobHashCache.get(blob);
+    if (!pending) {
+      pending = blob.arrayBuffer()
+        .then((buffer) => window.crypto.subtle.digest("SHA-256", buffer))
+        .then((digest) => base64FromBuffer(digest))
+        .catch(() => "");
+      audioBlobHashCache.set(blob, pending);
+    }
+    return pending;
+  }
+
+  async function audioBlobMatchesMetadata(blob, metadata, requireFilehash = false) {
+    if (!isBlobLike(blob)) return false;
+    if (!metadata.length) return !requireFilehash;
+    const mimeType = String(blob.type || "").split(";")[0].trim().toLowerCase();
+    const matching = metadata.filter((item) => item.size === Number(blob.size)
+      && (!item.mimeType || item.mimeType === mimeType));
+    if (!matching.length) return false;
+    const hashes = matching.map((item) => normalizeAudioHash(item.filehash)).filter(Boolean);
+    if (!hashes.length) return !requireFilehash;
+    return hashes.includes(normalizeAudioHash(await audioBlobFilehash(blob)));
+  }
+
+  function bindCapturedAudioToMessage(url, messageId) {
+    const entry = capturedAudioBlobs.get(url);
+    if (!entry || (entry.messageId && entry.messageId !== messageId)) return false;
+    if (!entry.messageId) {
+      entry.messageId = messageId;
+      messageAudioUrls.set(messageId, url);
+      window.postMessage({ channel: VOICE_BLOB_CHANNEL, type: "audio-blob", url, mimeType: entry.mimeType, createdAt: entry.createdAt, messageId, size: entry.size }, "*");
+    }
+    return true;
+  }
+
+  async function readAudioSource(url, mimeType = "audio/ogg", messageId = "", metadata = []) {
     const response = await fetch(url, { credentials: "include" });
-    if (!response.ok) throw new Error(`语音 Blob 读取失败（HTTP ${response.status}）`);
+    if (!response.ok) throw new Error(`语音读取失败（HTTP ${response.status}）`);
     const blob = await response.blob();
     if (blob.size > 15 * 1024 * 1024) throw new Error("语音文件超过 15 MB");
-    const buffer = await blob.arrayBuffer();
+    if (messageId && !(await audioBlobMatchesMetadata(blob, metadata))) {
+      throw new Error("语音文件指纹与当前消息不匹配，拒绝跨消息读取。");
+    }
     return {
-      base64: base64FromBuffer(buffer),
-      mimeType: String(blob.type || captured.mimeType || "audio/ogg").split(";")[0],
+      base64: base64FromBuffer(await blob.arrayBuffer()),
+      mimeType: String(blob.type || mimeType || response.headers.get("content-type") || "audio/ogg").split(";")[0],
     };
+  }
+
+  async function readAudioBlob(payload) {
+    const messageId = String(payload?.messageId || "").trim();
+    const requestedUrl = String(payload?.url || "").trim();
+    if (!messageId) throw new Error("缺少语音消息标识。");
+
+    const metadata = messageAudioMetadata(messageId);
+    const candidate = messageAudioCandidate(messageId);
+    if (candidate?.blob) {
+      if (candidate.blob.size > 15 * 1024 * 1024) throw new Error("语音文件超过 15 MB");
+      if (await audioBlobMatchesMetadata(candidate.blob, metadata)) {
+        return { base64: base64FromBuffer(await candidate.blob.arrayBuffer()), mimeType: String(candidate.blob.type || candidate.mediaData?.mimeType || candidate.mediaData?.mimetype || "audio/ogg").split(";")[0] };
+      }
+    }
+    if (candidate?.url) {
+      try { return await readAudioSource(candidate.url, candidate.mediaData?.mimeType || candidate.mediaData?.mimetype, messageId, metadata); }
+      catch (error) { if (!/指纹与当前消息不匹配/.test(error?.message || "")) throw error; }
+    }
+
+    const capturedFile = messageAudioFiles.get(messageId);
+    if (capturedFile && capturedFile.size <= 15 * 1024 * 1024 && await audioBlobMatchesMetadata(capturedFile, metadata)) {
+      return {
+        base64: base64FromBuffer(await capturedFile.arrayBuffer()),
+        mimeType: String(capturedFile.type || "audio/ogg").split(";")[0],
+      };
+    }
+
+    const messageUrl = messageAudioUrls.get(messageId) || "";
+    const messageUrlEntry = capturedAudioBlobs.get(messageUrl);
+    if (messageUrlEntry?.messageId === messageId && messageUrlEntry.blob
+      && await audioBlobMatchesMetadata(messageUrlEntry.blob, metadata)) {
+      return { base64: base64FromBuffer(await messageUrlEntry.blob.arrayBuffer()), mimeType: messageUrlEntry.mimeType };
+    }
+
+    if (requestedUrl) {
+      const captured = capturedAudioBlobs.get(requestedUrl);
+      if (!captured) throw new Error("页面尚未捕获到该语音的 Blob 地址，请先播放一次语音。");
+      if (captured.messageId && captured.messageId !== messageId) {
+        throw new Error("该语音文件已绑定到另一条消息，拒绝跨消息读取。");
+      }
+      if (captured.blob && captured.blob.size <= 15 * 1024 * 1024
+        && await audioBlobMatchesMetadata(captured.blob, metadata, true)) {
+        bindCapturedAudioToMessage(requestedUrl, messageId);
+        return { base64: base64FromBuffer(await captured.blob.arrayBuffer()), mimeType: captured.mimeType };
+      }
+      if (captured.messageId === messageId) {
+        return readAudioSource(requestedUrl, captured.mimeType, messageId, metadata);
+      }
+      throw new Error("无法验证这条语音与当前消息一致，拒绝跨消息读取。");
+    }
+
+    for (const [url, entry] of capturedAudioBlobs) {
+      if (entry.messageId || !entry.blob || entry.size > 15 * 1024 * 1024) continue;
+      if (!await audioBlobMatchesMetadata(entry.blob, metadata, true)) continue;
+      bindCapturedAudioToMessage(url, messageId);
+      return { base64: base64FromBuffer(await entry.blob.arrayBuffer()), mimeType: entry.mimeType };
+    }
+
+    throw new Error("尚未捕获到与这条消息指纹匹配的语音文件，请先播放这条语音。");
   }
 
   function toUint8Array(value) {

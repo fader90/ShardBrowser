@@ -2,7 +2,13 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前源码版本：程序 **2.1.15**、内置插件 **1.7.54**。本次同步重建 macOS DMG 与 Windows EXE；实际交付源码和插件版本以各包 provenance 为准。分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+当前源码版本：程序 **2.1.16**、内置插件 **1.7.65**。本次同步重建 macOS DMG 与 Windows EXE；实际交付源码和插件版本以各包 provenance 为准。分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+
+## 2.1.16 插件 1.7.65
+
+- 升级桌面内置浏览器插件至 1.7.65，覆盖翻译缓存恢复与布局/滚动锚点、语音消息来源绑定及默认值回归。
+- 插件运行时文件由本地源目录同步至 Tauri 内嵌目录；本地插件 Node 测试和桌面配置传输测试须通过后构建。
+- macOS DMG 在 Apple Silicon 本机打包；Windows x64 EXE 在 Windows Actions runner 构建，两个包的 provenance 均记录插件版本和源码提交。
 
 ## 2.1.15 插件 1.7.54
 
@@ -34,7 +40,7 @@
 
 | 分支 | 用途 | 状态 |
 | --- | --- | --- |
-| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.15 / 插件 1.7.54；日常开发、测试及发布来源 |
+| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.16 / 插件 1.7.65；日常开发、测试及发布来源 |
 | `codex/package-niuniu-2.0.4-1724` | Windows workflow 与长期 Cargo 缓存 | 固定打包基础设施分支；手动触发时传入产品分支和 SHA |
 
 整理前的九个旧分支 tip 已分别归档为 `archive/2026-10-22/<原分支名>` 标签，并保存在仓库外 Git bundle；不需要用多个活动分支维持历史。

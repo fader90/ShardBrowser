@@ -5,7 +5,7 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.7.54";
+  const ASSISTANT_VERSION = "1.7.65";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
@@ -146,6 +146,7 @@
       url,
       mimeType: String(entry?.mimeType || "audio/ogg").split(";")[0],
       createdAt: Number(entry?.createdAt) || Date.now(),
+      messageId: String(entry?.messageId || ""),
     });
     while (voiceBlobUrls.size > 80) voiceBlobUrls.delete(voiceBlobUrls.keys().next().value);
   }
@@ -156,6 +157,7 @@
     if (event.data.type === "audio-blob-list" && Array.isArray(event.data.items)) {
       event.data.items.forEach(rememberVoiceBlob);
     }
+    if (event.data.type === "audio-blob-revoked") voiceBlobUrls.delete(String(event.data.url || ""));
   }, true);
   window.postMessage({ channel: VOICE_BLOB_CHANNEL, type: "request-audio-blobs" }, "*");
 
@@ -852,7 +854,8 @@
     }
     .shardx-incoming-translation .message-language { color: #4f7ecb !important; }
     .shardx-ai-result {
-      display: grid !important; gap: 7px !important; margin: 7px 0 1px !important; padding: 8px 9px !important;
+      display: grid !important; gap: 7px !important; width: 100% !important; min-width: 0 !important;
+      max-width: 100% !important; box-sizing: border-box !important; margin: 7px 0 1px !important; padding: 8px 9px !important;
       border: 1px solid #bfe9d6 !important; border-inline-start: 3px solid #168c68 !important;
       border-radius: 8px !important; background: #f4fcf8 !important; color: #185c49 !important;
       font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
@@ -877,7 +880,7 @@
     .shardx-ai-section-content { white-space: pre-wrap !important; }
     .shardx-ai-result-body { display: grid !important; gap: 7px !important; }
     .shardx-ai-result [hidden] { display: none !important; }
-    .shardx-ai-result-tools { display: flex !important; flex-wrap: wrap !important; gap: 6px !important; }
+    .shardx-ai-result-tools { display: flex !important; flex-wrap: wrap !important; max-width: 100% !important; gap: 6px !important; }
     .shardx-ai-result-tool {
       min-height: 26px !important; padding: 4px 8px !important; border: 1px solid #bfe9d6 !important;
       border-radius: 6px !important; background: #eaf7f1 !important; color: #168c68 !important;
@@ -912,7 +915,7 @@
     .shardx-outgoing-translation .message-language { color: #a36d12 !important; font-size: 9px !important; }
     .shardx-translation.shardx-message-inline {
       display: block !important; flex: 0 0 100% !important; clear: both !important;
-      box-sizing: border-box !important; min-width: 120px !important; max-width: 100% !important;
+      box-sizing: border-box !important; width: 100% !important; min-width: 0 !important; max-width: 100% !important;
       margin: 6px 0 0 !important; padding: 5px 8px 16px !important;
       border: 0 !important; border-radius: 0 !important; background: transparent !important; color: inherit !important;
       font-size: 12px !important;
@@ -970,7 +973,12 @@
     .shardx-voice-action { display: inline-flex !important; align-items: center !important; justify-content: center !important; vertical-align: middle !important; margin: 0 !important; min-height: 24px !important; padding: 3px 8px !important; border: 1px solid #d4c9f4 !important; border-radius: 7px !important; background: #f2efff !important; color: #6f58b5 !important; font: 700 11px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; cursor: pointer !important; }
     .shardx-voice-action:hover, .shardx-voice-action:focus-visible { background: #e8e1ff !important; color: #56409d !important; outline: 2px solid #8d78d5 !important; outline-offset: 1px !important; }
     .shardx-voice-action:disabled { cursor: wait !important; opacity: .65 !important; }
-    .shardx-voice-result { margin-top: 7px !important; padding: 8px 9px !important; border: 1px solid #d4c9f4 !important; border-inline-start: 3px solid #8068c7 !important; border-radius: 8px !important; background: #f8f5ff !important; color: #493b78 !important; white-space: pre-wrap !important; font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; }
+    .shardx-voice-result { width: 100% !important; max-width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; margin-top: 6px !important; padding: 7px 8px !important; border: 1px solid #d4c9f4 !important; border-inline-start: 3px solid #8068c7 !important; border-radius: 8px !important; background: #f8f5ff !important; color: #493b78 !important; white-space: pre-wrap !important; font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; }
+    .shardx-voice-result-outgoing { align-self: flex-end !important; margin-inline-start: auto !important; }
+    .shardx-voice-result-incoming { align-self: flex-start !important; margin-inline-end: auto !important; }
+    .shardx-voice-message { width: 50% !important; max-width: 50% !important; min-width: 0 !important; box-sizing: border-box !important; }
+    .shardx-voice-message-outgoing { margin-inline-start: auto !important; margin-inline-end: 0 !important; }
+    .shardx-voice-message-incoming { margin-inline-start: 0 !important; margin-inline-end: auto !important; }
     .shardx-voice-actions-outgoing .shardx-voice-action { border-color: #e1bd7f !important; background: #fff5df !important; color: #80520c !important; }
     .shardx-voice-actions-incoming .shardx-voice-action { border-color: #b9d5ff !important; background: #edf4ff !important; color: #315d96 !important; }
     .shardx-voice-actions-outgoing .shardx-voice-action:hover,
@@ -4193,8 +4201,11 @@
         if (value) return value;
       }
     }
-    return Array.from(voiceBlobUrls.values())
-      .sort((left, right) => right.createdAt - left.createdAt)[0]?.url || "";
+    const id = messageId(root);
+    const matching = Array.from(voiceBlobUrls.values())
+      .filter((entry) => entry.messageId && entry.messageId === id)
+      .sort((left, right) => right.createdAt - left.createdAt)[0];
+    return matching?.url || "";
   }
 
   function base64FromBuffer(buffer) {
@@ -4205,16 +4216,24 @@
     return btoa(output);
   }
 
-  async function readVoiceAudio(audio) {
+  async function readVoiceAudio(audio, root) {
+    const id = messageId(root);
+    if (!id) throw new Error("未找到当前语音消息标识，请刷新页面后重试。");
     const source = voiceSource(audio);
-    if (!source) throw new Error("未找到语音地址，请先播放一次语音后重试。");
     if (/^blob:https?:\/\//i.test(source)) {
+      const staged = await callComposeBridge("read-audio-blob", { url: source, messageId: id }, 5000);
+      if (staged?.base64) return staged;
+      throw new Error("语音文件未能与当前消息完成校验，请刷新页面后重试。");
+    }
+    if (!source) {
+      if (!id) throw new Error("未找到当前语音消息标识，请刷新页面后重试。");
       try {
-        const staged = await callComposeBridge("read-audio-blob", { url: source }, 5000);
+        const staged = await callComposeBridge("read-audio-blob", { messageId: id }, 8000);
         if (staged?.base64) return staged;
       } catch (_) {
-        // 某些旧页面桥接没有该动作时，继续尝试直接读取 Blob URL。
+        throw new Error("尚未捕获到这条语音的文件，请先播放这条语音后重试。");
       }
+      throw new Error("尚未捕获到这条语音的文件，请先播放这条语音后重试。");
     }
     const response = await fetch(source, { credentials: "include" });
     if (!response.ok) throw new Error(`语音下载失败（HTTP ${response.status}）`);
@@ -4342,7 +4361,7 @@
       .join("|");
     const identity = id || fallback;
     if (!identity) return "";
-    return ["v2", remoteSync.enabled ? remoteSync.accountId : "local", identity]
+    return ["v4", remoteSync.enabled ? remoteSync.accountId : "local", identity]
       .map((value) => String(value || "").trim())
       .join("|");
   }
@@ -4351,11 +4370,7 @@
     const key = voiceResultStorageKey(root);
     if (!key) return "";
     const entries = readJson(STORAGE.voiceResults, {});
-    const id = messageId(root);
-    const legacyKey = id
-      ? Object.keys(entries).find((storedKey) => storedKey.includes("|" + id + "|"))
-      : "";
-    const item = entries[key] || (legacyKey ? entries[legacyKey] : null);
+    const item = entries[key];
     if (!item || !item.value) return "";
     if (item.persistent !== true && item.createdAt
       && Date.now() - Number(item.createdAt) > 30 * 86400000) return "";
@@ -4386,7 +4401,7 @@
         renderVoiceResult(root, cached);
         return;
       }
-      const voice = await readVoiceAudio(audio);
+      const voice = await readVoiceAudio(audio, root);
       const response = await extensionRequest({
         type: "shardx-ai",
         operation: "audio",
@@ -4421,6 +4436,8 @@
     if (!aiConfig.voiceEnabled) return;
     const root = voiceMessageRoot(sourceNode);
     if (!(root instanceof HTMLElement) || root.closest("header, footer, #shardx-web-assistant")) return;
+    root.classList.add("shardx-voice-message");
+    updateVoiceDirectionStyle(root, root, "shardx-voice-message");
     root.querySelectorAll(":scope > .shardx-voice-result").forEach((result) => {
       updateVoiceDirectionStyle(root, result, "shardx-voice-result");
     });
@@ -4454,6 +4471,7 @@
   function scanVoiceMessages() {
     if (!aiConfig.voiceEnabled) {
       document.querySelectorAll(".shardx-voice-action").forEach((el) => el.remove());
+      document.querySelectorAll(".shardx-voice-message").forEach((el) => el.classList.remove("shardx-voice-message", "shardx-voice-message-incoming", "shardx-voice-message-outgoing"));
       return;
     }
     const candidates = new Set();
@@ -4668,6 +4686,7 @@
     const previous = node.querySelector(":scope > .shardx-ai-result");
     if (previous?.dataset.resultKey === resultKey
       && previous.dataset.resultState === "ready") return;
+    const scrollSnapshot = options.scrollSnapshot || captureTranslationScrollSnapshot(node);
     node.querySelectorAll(":scope > .shardx-ai-result").forEach((el) => el.remove());
     const result = document.createElement("section");
     result.dataset.resultKey = resultKey;
@@ -4742,6 +4761,7 @@
       finally { suggest.disabled = false; suggest.textContent = "回复建议"; }
     });
     node.appendChild(result);
+    scheduleTranslationScrollRestore(node, scrollSnapshot);
     if (options.persist !== false) writeAiMessageResult(node, currentText, parsed);
   }
 
@@ -4753,6 +4773,7 @@
     if (aiConfig.requestMode !== "docker" && remoteSync.enabled && (!remoteSync.ready || !remoteSync.accountId)) return false;
     if (restoreAiMessageResult(node)) return true;
     if (node.dataset.shardxAiTranslating === identity) return;
+    const scrollSnapshot = captureTranslationScrollSnapshot(node);
     node.dataset.shardxAiTranslating = identity;
     const previous = button.textContent;
     button.disabled = true;
@@ -4775,11 +4796,11 @@
       }
       const parsed = await pending;
       if(!aiMessageIsCurrent(node,identity,main))return false;
-      renderAiMessageResult(node, parsed, currentText, { persist: false });
+      renderAiMessageResult(node, parsed, currentText, { persist: false, scrollSnapshot });
       return true;
     } catch (error) {
       if(!aiMessageIsCurrent(node,identity,main))return false;
-      renderAiMessageResult(node, { normalized: currentText, translated: `翻译失败：${error?.message || String(error)}`, context: "请在 AI 翻译设置中检查 API 地址、模型和密钥。" }, currentText, { persist: false, error: true });
+      renderAiMessageResult(node, { normalized: currentText, translated: `翻译失败：${error?.message || String(error)}`, context: "请在 AI 翻译设置中检查 API 地址、模型和密钥。" }, currentText, { persist: false, error: true, scrollSnapshot });
       return false;
     } finally {
       if (node.dataset.shardxAiTranslating === identity) {
@@ -4999,6 +5020,17 @@
     return index;
   }
 
+  function translationCacheVersionPending() {
+    if (remoteSync.ready || remoteSync.configVersion || translationServiceConfig.requestMode !== "docker") return false;
+    if (translationUsesSyncConnection()) return true;
+    if (!remoteSync.enabled || !translationServiceConfig.dockerUrl || !remoteSync.url) return false;
+    try {
+      return new URL(translationServiceConfig.dockerUrl).origin === new URL(remoteSync.url).origin;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function translationCacheItem(entries, source, target, text, node = null) {
     const stableKey = stableTranslationCacheKey(source, target, text, node);
     const currentKey = translationCacheKey(source, target, text, node);
@@ -5009,6 +5041,24 @@
     const candidates = [...new Set([stableKey, currentKey, legacyStableKey, legacyKey])];
     for (const key of candidates) {
       if (entries[key]) return { key, item: entries[key] };
+    }
+    if (translationCacheVersionPending()) {
+      const currentParts = stableKey.split("|");
+      const expectedSuffix = currentParts.slice(5).join("|").toLocaleLowerCase();
+      let versionedMatch = null;
+      for (const key of Object.keys(entries)) {
+        const parts = key.split("|");
+        if (parts.length < 8 || parts[0] !== "v6" || !parts[3]
+          || parts[1] !== currentParts[1] || parts[2] !== currentParts[2]
+          || parts[4] !== currentParts[4]
+          || parts.slice(5).join("|").toLocaleLowerCase() !== expectedSuffix) continue;
+        const item = entries[key];
+        if (!item?.value) continue;
+        if (!versionedMatch || Number(item.createdAt || 0) > Number(versionedMatch.item.createdAt || 0)) {
+          versionedMatch = { key, item };
+        }
+      }
+      if (versionedMatch) return versionedMatch;
     }
     const legacyIndex = translationCacheLegacyIndex(entries);
     const legacyMatch = legacyIndex.get(suffix.slice(1));
@@ -5024,7 +5074,10 @@
     const item = found.item;
     const ttlMs = Math.max(1, Math.min(365, Number(translationConfig.cacheTtlDays) || 15)) * 86400000;
     if (Date.now() - Number(item.createdAt || 0) > ttlMs) return "";
-    if (!item.persistent || !entries[stableTranslationCacheKey(source, target, text, node)]) {
+    const currentKey = stableTranslationCacheKey(source, target, text, node);
+    const versionPending = translationCacheVersionPending();
+    const deferVersionedMigration = versionPending && found.key.startsWith("v6|") && found.key !== currentKey;
+    if (!deferVersionedMigration && (!item.persistent || !entries[currentKey])) {
       writeTranslationCache(source, target, text, item.value, node);
     }
     return String(item.value || "");
@@ -5119,6 +5172,57 @@
     });
   }
 
+  let translationScrollRestoreSnapshot = null;
+  let translationScrollRestoreFrame = 0;
+
+  function captureTranslationScrollSnapshot(node) {
+    const main = document.querySelector("#main");
+    for (let scroller = node?.parentElement; scroller && main?.contains(scroller); scroller = scroller.parentElement) {
+      const style = getComputedStyle(scroller);
+      if ((style.overflowY !== "auto" && style.overflowY !== "scroll")
+        || scroller.scrollHeight <= scroller.clientHeight + 1) continue;
+      const viewport = scroller.getBoundingClientRect();
+      const anchor = [...main.querySelectorAll('[data-testid="msg-container"]')].find((message) => {
+        const rect = message.getBoundingClientRect();
+        return rect.bottom > viewport.top && rect.top < viewport.bottom;
+      });
+      return {
+        scroller,
+        anchor: anchor || null,
+        anchorTop: anchor?.getBoundingClientRect().top,
+        scrollTop: scroller.scrollTop,
+      };
+    }
+    return null;
+  }
+
+  function restoreTranslationScrollSnapshot(snapshot) {
+    const scroller = snapshot?.scroller;
+    if (!scroller?.isConnected) return;
+    if (snapshot.anchor?.isConnected) {
+      const drift = snapshot.anchor.getBoundingClientRect().top - snapshot.anchorTop;
+      if (Math.abs(drift) > 0.5) scroller.scrollTop += drift;
+      return;
+    }
+    if (Number.isFinite(snapshot.scrollTop)) scroller.scrollTop = snapshot.scrollTop;
+  }
+
+  function scheduleTranslationScrollRestore(node, snapshot = null) {
+    if (!translationScrollRestoreSnapshot) translationScrollRestoreSnapshot = snapshot || captureTranslationScrollSnapshot(node);
+    if (!translationScrollRestoreSnapshot || translationScrollRestoreFrame) return;
+    const restore = () => {
+      translationScrollRestoreFrame = 0;
+      const snapshot = translationScrollRestoreSnapshot;
+      translationScrollRestoreSnapshot = null;
+      restoreTranslationScrollSnapshot(snapshot);
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      translationScrollRestoreFrame = window.requestAnimationFrame(restore);
+    } else {
+      translationScrollRestoreFrame = window.setTimeout(restore, 0);
+    }
+  }
+
   function mountMessageTranslation(node, bubble, labelText) {
     const text = messageTextElement(node);
     if (!text) return;
@@ -5135,7 +5239,10 @@
     bubble.classList.add("shardx-message-inline");
     const label = bubble.querySelector(".message-language");
     if (label && label.textContent !== labelText) label.textContent = labelText;
-    if (bubble.parentElement !== mount) mount.appendChild(bubble);
+    if (bubble.parentElement !== mount) {
+      scheduleTranslationScrollRestore(node);
+      mount.appendChild(bubble);
+    }
   }
 
   async function translateMessage(node, expectedConversationKey = currentConversation().key, expectedConversationGeneration = autoTranslationConversationGeneration, cacheResult = null) {
@@ -5188,7 +5295,10 @@
     }
     const output = bubble.querySelector(".shardx-translation-output");
     if (cachedTranslation) {
-      output.textContent = cachedTranslation;
+      if (output.textContent !== cachedTranslation) {
+        scheduleTranslationScrollRestore(node);
+        output.textContent = cachedTranslation;
+      }
       bubble.dataset.translationState = "ready";
       writeTranslationCache(source, target, text, cachedTranslation, node, cacheKey);
       return true;
@@ -5202,7 +5312,11 @@
         || currentConversation().key !== expectedConversationKey
         || expectedConversationGeneration !== autoTranslationConversationGeneration
         || messageTranslationKey(node) !== cacheKey || !bubble.isConnected) return false;
-      output.textContent = result || copy.serviceUnavailable;
+      const resultText = result || copy.serviceUnavailable;
+      if (output.textContent !== resultText) {
+        scheduleTranslationScrollRestore(node);
+        output.textContent = resultText;
+      }
       bubble.dataset.translationState = result ? "ready" : "error";
       return Boolean(result);
     } catch (_) {
@@ -5210,7 +5324,10 @@
         || currentConversation().key !== expectedConversationKey
         || expectedConversationGeneration !== autoTranslationConversationGeneration
         || messageTranslationKey(node) !== cacheKey || !bubble.isConnected) return false;
-      output.textContent = copy.serviceUnavailable;
+      if (output.textContent !== copy.serviceUnavailable) {
+        scheduleTranslationScrollRestore(node);
+        output.textContent = copy.serviceUnavailable;
+      }
       bubble.dataset.translationState = "error";
       return false;
     }
