@@ -328,6 +328,25 @@ hdiutil verify "$dmg"
 shasum -a 256 "$dmg" > "$dmg.sha256"
 ```
 
+如果 `.app` 已成功生成，但 Tauri 的 `bundle_dmg.sh` 在 Finder 外观/卸载阶段失败，可先把唯一目标 `.app` 复制到隔离 staging 目录，再生成标准 DMG。该方式不依赖 Finder AppleScript；映像根目录包含 `niuniu.app`，用户可将其拖入“应用程序”。
+
+```bash
+cd /Users/macbock/Downloads/ShardX/ShardBrowser
+version="$(node -p 'require("./package.json").version')"
+macos_dir="../artifacts/archive/current/packages/desktop/macos"
+dmg="$macos_dir/niuniu_${version}_aarch64.dmg"
+stage="$(mktemp -d /tmp/niuniu-dmg-stage.XXXXXX)"
+ditto "src-tauri/target/aarch64-apple-darwin/release/bundle/macos/niuniu.app" "$stage/niuniu.app"
+hdiutil create -srcfolder "$stage" \
+  -volname "niuniu $version" \
+  -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "$dmg"
+hdiutil verify "$dmg"
+(cd "$macos_dir" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+node -e 'require("node:fs").rmSync(process.argv[1], { recursive: true, force: true })' "$stage"
+```
+
+不要直接把 `bundle/macos/` 作为 DMG 源目录，因为失败的 Tauri bundler 可能留下 `rw.*.dmg` 中间映像。
+
 ## 5. 构建缓存和耗时
 
 Windows 构建使用 Cargo registry、Git checkout 和 `src-tauri/target` 缓存，
