@@ -3,7 +3,7 @@ use crate::proxy::ProxyEntry;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-#[cfg(any(windows, test))]
+#[cfg(any(all(windows, target_env = "msvc"), test))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -121,12 +121,12 @@ fn engine_path() -> Result<PathBuf> {
             include_bytes!("../resources/sing-box/COPYING"),
         )?;
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, target_env = "msvc"))]
     install_packaged_vc_runtime(&root)?;
     Ok(binary)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(all(windows, target_env = "msvc"), test))]
 fn install_vc_runtime_files(
     package_dir: &Path,
     target_dir: &Path,
@@ -190,7 +190,7 @@ fn install_vc_runtime_files(
     Ok(installed)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, target_env = "msvc"))]
 fn install_packaged_vc_runtime(target_dir: &Path) -> Result<()> {
     let package_dir = std::env::current_exe()?
         .parent()

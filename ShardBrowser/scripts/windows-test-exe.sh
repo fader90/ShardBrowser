@@ -204,6 +204,10 @@ unzip -j "$partial_zip" -d "$payload_dir" >/dev/null
   echo "Windows artifact is missing app-local MSVC runtime DLLs (msvcp140.dll / vcruntime140.dll)." >&2
   exit 1
 }
+[[ -f "$payload_dir/WebView2Loader.dll" ]] || {
+  echo "Windows artifact is missing WebView2Loader.dll." >&2
+  exit 1
+}
 package_sidecars=()
 for file in "$payload_dir"/*.dll "$payload_dir"/*.manifest; do
   package_sidecars+=("$(basename "$file")")
@@ -251,8 +255,10 @@ for file in directory.iterdir():
     digest = hashlib.sha256(file.read_bytes()).hexdigest()
     if entries.get(file.name) != digest:
         raise SystemExit(f'Missing or incorrect package checksum for {file.name}')
-    if file.suffix.lower() in ('.dll', '.manifest') and runtime.get(file.name) != digest:
+    if file.name in runtime and runtime.get(file.name) != digest:
         raise SystemExit(f'Missing or incorrect runtime provenance for {file.name}')
+    if file.suffix.lower() in ('.dll', '.manifest') and file.name not in runtime and file.name != 'WebView2Loader.dll':
+        raise SystemExit(f'Untracked package runtime dependency {file.name}')
 entries['BUILD-PROVENANCE.json'] = hashlib.sha256((directory / 'BUILD-PROVENANCE.json').read_bytes()).hexdigest()
 temporary = directory / 'SHA256SUMS.txt.part'
 temporary.write_text(''.join(f'{digest}  {name}\n' for name, digest in sorted(entries.items())))

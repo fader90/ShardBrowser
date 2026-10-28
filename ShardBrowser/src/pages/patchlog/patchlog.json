@@ -3,6 +3,52 @@
   "repoUrl": "https://github.com/ProxyShard/ShardBrowser",
   "releases": [
     {
+      "version": "2.1.18",
+      "date": "2026-10-28",
+      "entries": [
+        {
+          "id": "proxy-location-timezone-fallback-warning",
+          "title": "The automatic timezone fallback is now explicit",
+          "lead": "When proxy location is unavailable, the warning explains the Asia/Shanghai fallback and how to resolve it.",
+          "tag": "fix",
+          "scope": "proxy",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "If a profile uses automatic timezone and its proxy location cannot be read, the warning now says that Asia/Shanghai is used instead of this computer's timezone. It also suggests retesting the proxy or setting the timezone manually."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "2.1.17",
+      "date": "2026-10-28",
+      "entries": [
+        {
+          "id": "browser-launch-network-waits",
+          "title": "A proxy could hold the browser at launch",
+          "lead": "Independent network checks now run together, and addresses are only looked up when WebRTC needs one.",
+          "tag": "fix",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "A browser launch waited for a SOCKS5 UDP check to finish before resolving automatic location. The checks do not depend on each other, so they now run at the same time and a slow relay no longer adds its wait to a slow location service."
+            },
+            {
+              "type": "p",
+              "text": "Automatic location already provided the public IP, but WebRTC made a second request for it even when the selected mode never used that address. The launch now reuses the result, and block, native-direct and verified-relay modes skip the extra lookup."
+            },
+            {
+              "type": "note",
+              "text": "Launch logs include timings for authorization, profile and proxy setup, UDP and location checks, browser preparation and process creation."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.0.3",
       "date": "2026-09-12",
       "entries": [

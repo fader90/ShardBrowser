@@ -11,6 +11,44 @@ use std::process::Stdio;
 static EMBEDDED_EXTENSION: Dir<'_> =
     include_dir!("$CARGO_MANIFEST_DIR/browser-extension/shardx-web-assistant");
 
+const LAUNCH_GEO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const LAUNCH_UDP_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const LAUNCH_DIRECT_UDP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Default)]
+struct AutoGeoResult {
+    lookup_attempted: bool,
+    public_ip: Option<String>,
+}
+
+async fn geo_check_for_launch(
+    proxy_opt: Option<&proxy::ProxyEntry>,
+    chained_proxy: Option<&str>,
+) -> Result<proxy::GeoInfo> {
+    let lookup = async {
+        if let Some(chained_proxy) = chained_proxy {
+            proxy::geo_check_through_local_proxy(chained_proxy, None).await
+        } else {
+            proxy::geo_check_via(proxy_opt, None).await
+        }
+    };
+    tokio::time::timeout(LAUNCH_GEO_TIMEOUT, lookup)
+        .await
+        .map_err(|_| anyhow::anyhow!("geo lookup exceeded the 5s launch budget"))?
+}
+
+async fn probe_udp_for_launch(entry: &proxy::ProxyEntry) -> Result<u128> {
+    tokio::time::timeout(LAUNCH_UDP_PROBE_TIMEOUT, proxy::probe_udp(entry))
+        .await
+        .map_err(|_| anyhow::anyhow!("UDP relay probe exceeded the 5s launch budget"))?
+}
+
+async fn can_send_udp_for_launch() -> bool {
+    tokio::time::timeout(LAUNCH_DIRECT_UDP_TIMEOUT, proxy::can_send_udp_directly())
+        .await
+        .unwrap_or(false)
+}
+
 /// Launch result: OS pid plus CDP endpoint when remote-debugging is on.
 pub struct LaunchOutcome {
     pub pid: u32,
@@ -232,19 +270,32 @@ pub async fn launch_profile_synced(
     bus_port: u16,
     bus_token: &str,
 ) -> Result<LaunchOutcome> {
+    let launch_started = std::time::Instant::now();
+    let phase_started = std::time::Instant::now();
     let _launch_guard = Tracker::shared().reserve(profile_id)?;
     // A cached expired/revoked lease can have been renewed on the server.
     // Refresh first, then enforce the current verified launch decision.
     crate::licensing::refresh_for_launch().await?;
+    eprintln!(
+        "[launcher] launch phase=license_gate elapsed_ms={}",
+        phase_started.elapsed().as_millis()
+    );
+
+    let phase_started = std::time::Instant::now();
     let bin = resolve_binary()?;
     let stored = profile::load_raw(profile_id)?;
     let udd = profile::user_data_dir(profile_id)?;
 
     // Stored proxy by id, else ephemeral inline (quick profiles, not in store).
     let bound_proxy = resolve_bound_proxy(&stored.meta, proxy::get)?;
+    eprintln!(
+        "[launcher] launch phase=profile_setup elapsed_ms={}",
+        phase_started.elapsed().as_millis()
+    );
 
     let upstream = crate::licensing::next_upstream_proxy()?;
     let mut proxy_shutdown = None;
+    let phase_started = std::time::Instant::now();
     let browser_proxy = if let Some(upstream) = upstream.clone() {
         let relay = crate::proxy_engine::ProxyEngine::start(upstream, bound_proxy.clone()).await?;
         let address = relay.address;
@@ -253,50 +304,10 @@ pub async fn launch_profile_synced(
     } else {
         bound_proxy.as_ref().map(proxy::ProxyEntry::to_proxy_server_arg)
     };
-
-    // Live UDP probe; QUIC/WebRTC gating uses current capability not stale cache.
-    let proxy_udp_ok = if upstream.is_some() {
-        false
-    } else if let Some(p) = bound_proxy.as_ref() {
-        if matches!(p.kind, proxy::ProxyKind::Socks5) {
-            match proxy::probe_udp(p).await {
-                Ok(ms) => {
-                    eprintln!("[launcher] UDP relay OK ({ms} ms) for proxy {}", p.host);
-                    true
-                }
-                Err(e) => {
-                    // A failed probe does not mean the proxy has no relay. Some
-                    // VPNs pass UDP for one application and drop it for another,
-                    // and the launcher can be on the losing side while the
-                    // browser it starts is not — measured on a Mac where the
-                    // browser got STUN replies and a plain binary got none.
-                    // Treating that as "no UDP" took QUIC and proxied WebRTC
-                    // away from a browser that could have used both.
-                    if !proxy::can_send_udp_directly().await {
-                        crate::notify_warning("launcherWarning.udpProbeUnavailable");
-                        eprintln!(
-                            "[launcher] UDP probe failed for proxy {} ({e}), and this \
-                             process cannot send UDP at all — leaving UDP enabled",
-                            p.host
-                        );
-                        true
-                    } else {
-                        let cached = proxy::latest_test(&p.id).and_then(|s| s.udp_ms).is_some();
-                        eprintln!(
-                            "[launcher] UDP probe failed for proxy {} ({e}) while this \
-                             process CAN send UDP, so the proxy has no relay; cached={cached}",
-                            p.host
-                        );
-                        cached
-                    }
-                }
-            }
-        } else {
-            false
-        }
-    } else {
-        false
-    };
+    eprintln!(
+        "[launcher] launch phase=proxy_setup elapsed_ms={}",
+        phase_started.elapsed().as_millis()
+    );
 
     // Strip `_meta` wrapper and resolve "auto" sentinels before serialising.
     let mut raw = stored.config.clone();
@@ -304,7 +315,67 @@ pub async fn launch_profile_synced(
     // Profiles created before timezone was part of the default form keep a
     // stable zone on launch rather than inheriting the computer's timezone.
     crate::ensure_default_timezone(&mut raw);
-    resolve_auto_fields(&mut raw, bound_proxy.as_ref(), browser_proxy.as_deref()).await;
+
+    // These network checks are independent. Running them together prevents a
+    // slow SOCKS UDP relay probe from serially delaying auto-location lookup.
+    let udp_check = async {
+        let started = std::time::Instant::now();
+        let result = if upstream.is_some() {
+            false
+        } else if let Some(p) = bound_proxy.as_ref() {
+            if matches!(p.kind, proxy::ProxyKind::Socks5) {
+                match probe_udp_for_launch(p).await {
+                    Ok(ms) => {
+                        eprintln!("[launcher] UDP relay OK ({ms} ms) for proxy {}", p.host);
+                        true
+                    }
+                    Err(e) => {
+                        // A failed probe does not mean the proxy has no relay. Some
+                        // VPNs pass UDP for one application and drop it for another,
+                        // and the launcher can be on the losing side while the
+                        // browser it starts is not — measured on a Mac where the
+                        // browser got STUN replies and a plain binary got none.
+                        // Treating that as "no UDP" took QUIC and proxied WebRTC
+                        // away from a browser that could have used both.
+                        if !can_send_udp_for_launch().await {
+                            crate::notify_warning("launcherWarning.udpProbeUnavailable");
+                            eprintln!(
+                                "[launcher] UDP probe failed for proxy {} ({e}), and this \
+                                 process cannot send UDP at all — leaving UDP enabled",
+                                p.host
+                            );
+                            true
+                        } else {
+                            let cached = proxy::latest_test(&p.id).and_then(|s| s.udp_ms).is_some();
+                            eprintln!(
+                                "[launcher] UDP probe failed for proxy {} ({e}) while this \
+                                 process CAN send UDP, so the proxy has no relay; cached={cached}",
+                                p.host
+                            );
+                            cached
+                        }
+                    }
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        (result, started.elapsed().as_millis())
+    };
+    let geo_check = async {
+        let started = std::time::Instant::now();
+        let geo =
+            resolve_auto_fields(&mut raw, bound_proxy.as_ref(), browser_proxy.as_deref()).await;
+        (geo, started.elapsed().as_millis())
+    };
+    let ((proxy_udp_ok, udp_elapsed_ms), (auto_geo, geo_elapsed_ms)) =
+        tokio::join!(udp_check, geo_check);
+    eprintln!("[launcher] launch phase=udp_probe elapsed_ms={udp_elapsed_ms}");
+    eprintln!("[launcher] launch phase=auto_geo elapsed_ms={geo_elapsed_ms}");
+
+    let phase_started = std::time::Instant::now();
     // A profile made on another machine carries that machine's screen; on Win/Linux
     // the window has to fit this monitor. "real" mode skips — the core drops it anyway.
     if settings::load()?.screen_resolution_mode.as_deref() != Some("real") {
@@ -426,20 +497,39 @@ pub async fn launch_profile_synced(
     // WebRTC IP policy: block / tcp_only / auto (auto = relay if UDP, else tcp_only).
     let webrtc_mode = raw.get("webrtc").and_then(|v| v.as_str()).unwrap_or("auto");
     let latest = bound_proxy.as_ref().and_then(|p| proxy::latest_test(&p.id));
-    // Live geo for ICE-candidate spoofing, cached snapshot as fallback.
-    let proxy_public_ip: Option<String> = if let Some(local_proxy) = browser_proxy.as_deref() {
-        proxy::geo_check_through_local_proxy(local_proxy, None).await.ok().map(|info| info.ip)
-    } else if let Some(p) = bound_proxy.as_ref() {
-        match proxy::geo_check(p, None).await {
-            Ok(g) if !g.ip.is_empty() => Some(g.ip),
-            _ => latest
-                .as_ref()
-                .map(|s| s.ip.clone())
-                .filter(|ip| !ip.is_empty()),
+    // Reuse the IP already fetched for auto fields. Otherwise look it up only
+    // when TCP-only WebRTC actually needs an address for its ICE candidates.
+    let has_proxy = bound_proxy.is_some() || browser_proxy.is_some();
+    let needs_public_ip = needs_webrtc_public_ip(webrtc_mode, has_proxy, proxy_udp_ok);
+    let webrtc_geo_started = std::time::Instant::now();
+    let proxy_public_ip = if needs_webrtc_geo_lookup(needs_public_ip, auto_geo.lookup_attempted) {
+        if let Some(ip) = auto_geo.public_ip.filter(|ip| !ip.is_empty()) {
+            Some(ip)
+        } else if let Some(local_proxy) = browser_proxy.as_deref() {
+            geo_check_for_launch(None, Some(local_proxy))
+                .await
+                .ok()
+                .map(|info| info.ip)
+        } else if let Some(p) = bound_proxy.as_ref() {
+            match geo_check_for_launch(Some(p), None).await {
+                Ok(g) if !g.ip.is_empty() => Some(g.ip),
+                _ => latest
+                    .as_ref()
+                    .map(|s| s.ip.clone())
+                    .filter(|ip| !ip.is_empty()),
+            }
+        } else {
+            None
         }
     } else {
-        None
+        auto_geo
+            .public_ip
+            .or_else(|| latest.as_ref().map(|s| s.ip.clone()).filter(|ip| !ip.is_empty()))
     };
+    eprintln!(
+        "[launcher] launch phase=webrtc_geo needed={needs_public_ip} elapsed_ms={}",
+        webrtc_geo_started.elapsed().as_millis()
+    );
     match webrtc_mode {
         "block" => {
             cmd.arg("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
@@ -537,6 +627,10 @@ pub async fn launch_profile_synced(
         cmd.arg(a);
     }
 
+    eprintln!(
+        "[launcher] launch phase=browser_preparation elapsed_ms={}",
+        phase_started.elapsed().as_millis()
+    );
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     {
@@ -545,8 +639,14 @@ pub async fn launch_profile_synced(
         // when a Tauri GUI app spawns the engine binary.
         cmd.creation_flags(0x08000000);
     }
+    let spawn_started = std::time::Instant::now();
     let child = cmd.spawn().context("spawn niuniu")?;
     let pid = Tracker::shared().track(profile_id.to_string(), child, stored.meta.temporary, proxy_shutdown);
+    eprintln!(
+        "[launcher] launch phase=spawn elapsed_ms={} total_ms={}",
+        spawn_started.elapsed().as_millis(),
+        launch_started.elapsed().as_millis()
+    );
 
     if let Err(error) = profile::touch_launched(profile_id, None) {
         // The browser is already running and tracked; reporting a failed
@@ -641,7 +741,7 @@ async fn resolve_auto_fields(
     cfg: &mut serde_json::Map<String, serde_json::Value>,
     proxy_opt: Option<&proxy::ProxyEntry>,
     chained_proxy: Option<&str>,
-) {
+) -> AutoGeoResult {
     let want_tz_auto = cfg.get("timezone").and_then(|v| v.as_str()) == Some("auto");
     let want_lang_auto = cfg
         .get("navigator")
@@ -656,7 +756,7 @@ async fn resolve_auto_fields(
     );
 
     if !(want_tz_auto || want_lang_auto || want_geo_auto) {
-        return;
+        return AutoGeoResult::default();
     }
 
     eprintln!(
@@ -673,7 +773,7 @@ async fn resolve_auto_fields(
     let mut source = "";
     let routed_through_proxy = chained_proxy.is_some() || proxy_opt.is_some();
     let geo: Option<proxy::GeoInfo> = if let Some(chained_proxy) = chained_proxy {
-        match proxy::geo_check_through_local_proxy(chained_proxy, None).await {
+        match geo_check_for_launch(None, Some(chained_proxy)).await {
             Ok(info) => { source = "global-proxy-chain"; Some(info) }
             Err(error) => {
                 eprintln!("[launcher] global proxy geo failed: {error}");
@@ -685,7 +785,7 @@ async fn resolve_auto_fields(
             }
         }
     } else { match proxy_opt {
-        Some(p) => match proxy::geo_check_via(Some(p), None).await {
+        Some(p) => match geo_check_for_launch(Some(p), None).await {
             Ok(g) => {
                 source = "proxy-live";
                 Some(g)
@@ -734,7 +834,7 @@ async fn resolve_auto_fields(
                 })
             }
         },
-        None => match proxy::geo_check_via(None, None).await {
+        None => match geo_check_for_launch(None, None).await {
             Ok(g) => {
                 source = "direct-live";
                 Some(g)
@@ -749,12 +849,18 @@ async fn resolve_auto_fields(
     let host_warn = || {
         if routed_through_proxy {
             crate::notify_warning(
-                "Could not read the proxy location. The profile uses Asia/Shanghai \
-                 rather than this computer's timezone. Test the proxy again or \
-                 set a timezone on the profile.",
+                "无法获取代理位置。若此配置的时区设为“自动”，将回退为 Asia/Shanghai（不会使用本机时区）。请重测代理，或手动设置时区。 / \
+                 Proxy location unavailable. If this profile's timezone is set to Auto, \
+                 it falls back to Asia/Shanghai, not this computer's timezone. Retest \
+                 the proxy or set the timezone manually.",
             );
         }
     };
+
+    let geo_ip = geo
+        .as_ref()
+        .map(|g| g.ip.trim().to_string())
+        .filter(|ip| !ip.is_empty());
 
     // ---- concrete tz/locale/lat/lng ----
     let (resolved_tz, resolved_locale, resolved_lat, resolved_lng) = match geo {
@@ -857,6 +963,19 @@ async fn resolve_auto_fields(
             cfg.remove("geolocation");
         }
     }
+
+    AutoGeoResult {
+        lookup_attempted: true,
+        public_ip: geo_ip,
+    }
+}
+
+fn needs_webrtc_public_ip(mode: &str, has_proxy: bool, proxy_udp_ok: bool) -> bool {
+    has_proxy && (mode == "tcp_only" || (mode != "block" && !proxy_udp_ok))
+}
+
+fn needs_webrtc_geo_lookup(needs_public_ip: bool, auto_geo_attempted: bool) -> bool {
+    needs_public_ip && !auto_geo_attempted
 }
 
 fn resolve_geo_timezone(timezone: &str, country_code: &str, routed_through_proxy: bool) -> String {
@@ -897,6 +1016,20 @@ mod timezone_tests {
         assert_eq!(resolve_geo_timezone("", "ZZ", true), "Asia/Shanghai");
         assert_eq!(resolve_geo_timezone("Europe/Paris", "", true), "Europe/Paris");
         assert_eq!(resolve_geo_timezone("", "ZZ", false), "UTC");
+    }
+
+    #[test]
+    fn webrtc_public_ip_is_queried_only_when_proxy_candidates_need_it() {
+        assert!(!needs_webrtc_public_ip("block", true, false));
+        assert!(!needs_webrtc_public_ip("block", true, true));
+        assert!(!needs_webrtc_public_ip("auto", false, false));
+        assert!(!needs_webrtc_public_ip("auto", true, true));
+        assert!(needs_webrtc_public_ip("auto", true, false));
+        assert!(needs_webrtc_public_ip("tcp_only", true, true));
+        assert!(!needs_webrtc_public_ip("tcp_only", false, false));
+        assert!(!needs_webrtc_geo_lookup(true, true));
+        assert!(needs_webrtc_geo_lookup(true, false));
+        assert!(!needs_webrtc_geo_lookup(false, false));
     }
 }
 

@@ -52,7 +52,7 @@ const provenance = {
   commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
   app_version: (await readJson('package.json')).version,
   extension_version: manifest.version,
-  target: process.platform === 'win32' ? 'x86_64-pc-windows-msvc' : process.platform === 'darwin' ? `${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin` : `${process.arch}-linux`,
+  target: process.env.NIUNIU_BUILD_TARGET || (process.platform === 'win32' ? 'x86_64-pc-windows-msvc' : process.platform === 'darwin' ? `${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin` : `${process.arch}-linux`),
   binary: { name: path.basename(binary), sha256: hash(await readFile(binary)) },
   source_files: sourceFiles,
   source_files_lf: normalizedSourceFiles,

@@ -162,9 +162,17 @@ jobs:
           foreach ($runtimeFile in $runtimeFiles) {
             Copy-Item $runtimeFile.FullName "staging/$($runtimeFile.Name)"
           }
+          $loaderCandidates = Get-ChildItem "$env:USERPROFILE/.cargo/registry/src" -Recurse -File -Filter WebView2Loader.dll |
+            Where-Object { $_.FullName -match '[\\/]webview2-com-sys-[^\\/]+[\\/]x64[\\/]WebView2Loader\.dll$' } |
+            Sort-Object FullName -Descending
+          if (-not $loaderCandidates) {
+            throw 'WebView2Loader.dll was not found in the downloaded webview2-com-sys crate.'
+          }
+          Copy-Item $loaderCandidates[0].FullName 'staging/WebView2Loader.dll'
+          Write-Host "Bundled WebView2 loader: $($loaderCandidates[0].FullName)"
           $checksum = [System.IO.Path]::GetFullPath("staging/SHA256SUMS.txt")
           $checksumLines = @()
-          foreach ($file in @(Get-Item $output) + $runtimeFiles) {
+          foreach ($file in @(Get-Item $output) + $runtimeFiles + (Get-Item 'staging/WebView2Loader.dll')) {
             $hash = (Get-FileHash "staging/$($file.Name)" -Algorithm SHA256).Hash.ToLowerInvariant()
             $checksumLines += "$hash  $($file.Name)"
             Write-Host "SHA-256 $($file.Name): $hash"
@@ -206,6 +214,22 @@ jobs:
           } finally {
             if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
           }
+
+      - name: Verify packaged WebView2 loader architecture
+        shell: pwsh
+        run: |
+          $loader = (Resolve-Path 'staging/WebView2Loader.dll').Path
+          $bytes = [System.IO.File]::ReadAllBytes($loader)
+          if ($bytes.Length -lt 256 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+            throw 'WebView2Loader.dll is not a valid PE image.'
+          }
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ($peOffset -lt 0 -or $peOffset + 6 -gt $bytes.Length -or
+              $bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or
+              [BitConverter]::ToUInt16($bytes, $peOffset + 4) -ne 0x8664) {
+            throw 'WebView2Loader.dll is not an x64 PE image.'
+          }
+          Write-Host 'Verified WebView2Loader.dll is x64 PE.'
 
       - name: Upload verified Windows executable
         uses: actions/upload-artifact@v4

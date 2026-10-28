@@ -8,8 +8,8 @@ import { createHash } from "node:crypto";
 const version = "1.14.3";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const destination = path.join(root, "src-tauri", "resources", "sing-box");
-const executableName = process.platform === "win32" ? "sing-box.exe" : "sing-box";
-const platform = process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows" : process.platform;
+const platform = process.env.NIUNIU_PROXY_ENGINE_PLATFORM || (process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows" : process.platform);
+const executableName = platform === "windows" ? "sing-box.exe" : "sing-box";
 const arch = process.env.NIUNIU_PROXY_ENGINE_ARCH || (process.arch === "x64" ? "amd64" : process.arch === "arm64" ? "arm64" : "");
 const extension = platform === "windows" ? "zip" : "tar.gz";
 const assetName = `sing-box-${version}-${platform}-${arch}${platform === "linux" && arch === "amd64" ? "-glibc" : ""}.${extension}`;
@@ -42,8 +42,12 @@ try {
   const extracted = path.join(temp, "extracted");
   await mkdir(extracted);
   if (platform === "windows") {
-    const quote = value => `'${value.replaceAll("'", "''")}'`;
-    execFileSync("powershell", ["-NoProfile", "-Command", `Expand-Archive -LiteralPath ${quote(archivePath)} -DestinationPath ${quote(extracted)} -Force`], { stdio: "inherit" });
+    if (process.platform === "win32") {
+      const quote = value => `'${value.replaceAll("'", "''")}'`;
+      execFileSync("powershell", ["-NoProfile", "-Command", `Expand-Archive -LiteralPath ${quote(archivePath)} -DestinationPath ${quote(extracted)} -Force`], { stdio: "inherit" });
+    } else {
+      execFileSync("unzip", ["-q", archivePath, "-d", extracted], { stdio: "inherit" });
+    }
   } else execFileSync("tar", ["-xzf", archivePath, "-C", extracted], { stdio: "inherit" });
 
   async function findFile(directory, name) {

@@ -2,13 +2,24 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前源码版本：程序 **2.1.16**、内置插件 **1.7.65**。本次同步重建 macOS DMG 与 Windows EXE；实际交付源码和插件版本以各包 provenance 为准。分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+当前源码版本：程序 **2.1.18**、内置插件 **1.7.65**。本版本明确说明代理位置读取失败时自动时区会回退为 Asia/Shanghai，而不会采用本机时区。此前版本并行启动代理 UDP 与自动定位检查，启动 Geo 查询最多等待 5 秒、SOCKS5 UDP 探测最多等待 5 秒，直发 UDP 能力补测最多等待 2 秒；WebRTC 复用本次 Geo 结果，避免失败后重复请求。构建产物及实际验证状态以当前版本的 provenance 和本次打包记录为准。Windows x64 使用 Apple Silicon Mac 本地 GNU ABI 交叉编译，尚未经过 Windows 实机启动验收。默认命令为 `npm run package:win` 与 `npm run package:dmg`，均按 `package.json` 版本写入标准归档名。分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+
+## 2.1.18 插件 1.7.65
+
+- 更新代理位置不可用时的提示，明确自动时区回退为 `Asia/Shanghai`、不会使用本机时区，并提示重测代理或手动设置时区。
+
+## 2.1.17 插件 1.7.65
+
+- SOCKS5 UDP 检查和自动时区/语言/地理位置查询并行执行，减少启动前串行网络等待。
+- 启动专用 Geo、UDP、直发 UDP 检查分别限制在 5 秒、5 秒和 2 秒内，超时沿用既有缓存或隐私回退。
+- WebRTC 复用自动定位得到的出口 IP，自动定位已经失败时不重复查询；`block`、无代理直连和已验证 UDP 中继模式跳过无用请求。
+- 启动日志记录授权、配置、代理、网络检查、浏览器准备和进程创建各阶段耗时，便于区分启动器等待与浏览器内核启动时间。
 
 ## 2.1.16 插件 1.7.65
 
 - 升级桌面内置浏览器插件至 1.7.65，覆盖翻译缓存恢复与布局/滚动锚点、语音消息来源绑定及默认值回归。
 - 插件运行时文件由本地源目录同步至 Tauri 内嵌目录；本地插件 Node 测试和桌面配置传输测试须通过后构建。
-- macOS DMG 在 Apple Silicon 本机打包；Windows x64 EXE 在 Windows Actions runner 构建，两个包的 provenance 均记录插件版本和源码提交。
+- macOS DMG 在 Apple Silicon 本机打包；Windows x64 可由 Windows Actions/MSVC runner 构建，或按下方流程在 Apple Silicon Mac 上交叉编译 GNU ABI。两个包的 provenance 均记录插件版本和源码提交。
 
 ## 2.1.15 插件 1.7.54
 
@@ -40,7 +51,7 @@
 
 | 分支 | 用途 | 状态 |
 | --- | --- | --- |
-| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.16 / 插件 1.7.65；日常开发、测试及发布来源 |
+| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.18 / 插件 1.7.65；日常开发、测试及发布来源 |
 | `codex/package-niuniu-2.0.4-1724` | Windows workflow 与长期 Cargo 缓存 | 固定打包基础设施分支；手动触发时传入产品分支和 SHA |
 
 整理前的九个旧分支 tip 已分别归档为 `archive/2026-10-22/<原分支名>` 标签，并保存在仓库外 Git bundle；不需要用多个活动分支维持历史。
@@ -92,35 +103,27 @@ git push origin "$(git branch --show-current)"
 
 ## 2. Windows x64 便携 EXE
 
-这是最快的重复打包方式。它使用 GitHub Actions 的
-`../.github/workflows/windows-test-build.yml`，在 Windows x64 runner 上编译
-便携式 EXE，然后自动下载到本机。
+Apple Silicon Mac 上固定使用本地 Zig + MinGW 交叉编译，不触发 GitHub Actions。进入
+`ShardBrowser/` 后运行：
 
-Windows Actions 编译缓存按 workflow 运行分支隔离，而不是按检出的产品分支隔离。
-固定缓存分支为 `codex/package-niuniu-2.0.4-1724`；`package:win` 会在该分支运行
-workflow，并让 runner checkout 当前已推送的源码 commit SHA。这样功能分支变化不会冷启动
-1.2 GB Cargo target 缓存。`Cargo.lock` 哈希变化时会从固定分支的最近缓存做 restore-key
-回退，并在构建后保存新键；不变时复用精确键。EXE 上传后、完整回归开始前保存普通构建态
-target，避免测试专用 `NIUNIU_TEST_MANIFEST=1` 污染下一轮缓存 fingerprint。缓存格式升级到
-v3 后首轮会从 v2 快照迁移。2026-10-22 的强制重打包实测（Actions run
-`39635808962`）命中并恢复了 v3 精确缓存：约 1.28 GiB 缓存恢复用时 2 分 07 秒，前端依赖安装
-39 秒，EXE 编译 6 分 10 秒；从触发到本机 ZIP 校验完成约 10 分钟。缓存确实被跨运行持久复用，
-但它不能保证 Rust 编译步骤免编，也不能保证 Actions 排队和网络耗时固定。
+```bash
+npm run package:win
+```
 
-速度预期分两种：不改源码、同一 commit 且仍在 GitHub Actions 产物 14 天保留期内，再运行默认
-`npm run package:win` 时，脚本会复用该提交已成功的 Actions 产物，不重新编译；有新源码 commit
-时会启动新构建并恢复固定分支上的 Cargo 缓存，本次热缓存重建约 10 分钟。`SHARDX_FORCE_BUILD=1`
-会跳过已有成功构建，即使源码没变也强制重编。因此相同提交复用产物是最快路径；新提交的热缓存
-路径已实测，但实际时间仍受 runner 调度、缓存下载和源码改动影响。
+该入口与 `npm run package:win:mac` 相同，会编译 `x86_64-pc-windows-gnu`，打入 x64
+`WebView2Loader.dll`，生成 SHA-256、provenance 和 ZIP CRC，并输出版本化文件名。GitHub Actions
+流程仍可通过 `npm run package:win:github` 显式调用，但不作为默认构建方式。
 
-分支职责固定为：`codex/package-niuniu-2.0.4-1724` 只承载稳定的 Windows workflow 和 Cargo
-缓存；`main` 承载产品源码。不要在每个功能分支复制或重建一套 Windows 缓存。脚本把 `main` 和完整
-SHA 传入 workflow；runner 先 checkout
-该已推送分支，再核对 checkout 的 HEAD 与 SHA 完全一致，避免输入错误 SHA 或分支移动时构建错版本。
+后续重复构建会复用 `src-tauri/target/x86_64-pc-windows-gnu` Cargo 增量缓存；依赖或 Rust 源码
+变化时只重编受影响的单元。避免运行 `cargo clean`。首次构建仍需准备 Zig、NASM、MinGW 和 Rust
+target；可在终端分别检查 `zig`、`nasm`、`x86_64-w64-mingw32-windres`、`cargo zigbuild`。
+
+只有显式调用 `package:win:github` 时才需要 GitHub CLI、远程分支和 Actions 缓存分支。Mac 本地默认
+流程不依赖远程提交或 Actions 存储。
 
 ### 环境要求
 
-本机需要：
+GitHub Actions 备用流程才需要：
 
 ```text
 git, gh, curl, unzip, zip, python3, shasum, tr
@@ -132,32 +135,44 @@ git, gh, curl, unzip, zip, python3, shasum, tr
 gh auth status
 ```
 
-### 执行打包
+### Windows 本机打包（不使用 GitHub Actions）
 
-```bash
-cd /Users/macbock/Downloads/ShardX/ShardBrowser
-npm run package:win
+GitHub Actions 不是构建 Windows EXE 的必需条件。若不希望使用 Actions，直接在
+Windows x64 主机运行本地构建即可；本仓库使用 MSVC ABI，因此 macOS 本机不执行这条
+原生构建命令。Windows 主机需安装 Node.js 24、Rust stable、Rust target
+`x86_64-pc-windows-msvc` 和 Visual Studio 2022 Build Tools 的 C++ workload。
+本地构建只使用 Windows 主机的 CPU、磁盘和网络，不会触发 GitHub runner 或产生 Actions 费用。
+
+在 Windows PowerShell 中进入 `ShardBrowser` 目录并运行：
+
+```powershell
+npm run package:win:local
 ```
 
-脚本 `scripts/windows-test-exe.sh` 会：
+该命令安装锁定的 npm 依赖，运行既有 Tauri `prebuild` 检查与插件同步，编译 MSVC x64 EXE，
+从 Visual Studio 安装目录复制 VC 运行库，生成 provenance、SHA-256 清单和便携 ZIP，最后核对
+ZIP 必需文件。产物默认写入 `../artifacts/archive/current/packages/desktop/windows/`；
+可通过 `SHARDX_WINDOWS_OUTPUT_DIR` 指向其他目录。首次构建需要下载依赖并完整编译，后续构建
+会复用本机 `src-tauri/target/` 增量缓存；`cargo clean` 会删除该缓存并使下次构建变慢。
 
-1. 检查远程分支是否包含当前提交。
-2. 查找当前提交已有的成功构建；没有时在固定缓存分支运行 Windows Actions，并传入当前完整 commit SHA。
-3. 等待 `niuniu-<package.json版本>-windows-x64` artifact。
-4. 下载 EXE、完整的 app-local Visual C++ 运行库、`SHA256SUMS.txt` 与 `BUILD-PROVENANCE.json`。
-5. 强制检查 `msvcp140.dll` 和 `vcruntime140.dll`，校验所有文件的 SHA-256，再生成便携 ZIP。
-6. 将 EXE、运行库 DLL、清单和 ZIP 发布到本机目录。
+脚本 `scripts/package-windows-macos.sh` 会：
+
+1. 按本机 `package.json` 版本构建 Windows x64 GNU EXE。
+2. 从构建目录复制 EXE 和 x64 `WebView2Loader.dll`。
+3. 校验 PE 架构，生成 provenance 和 SHA-256 清单。
+4. 生成 ZIP、检查 CRC 和文件哈希，再发布到本机归档目录。
 
 默认输出目录是分类归档中的 `artifacts/archive/current/packages/desktop/windows/`：
 
 ```text
 /Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/niuniu-<版本>-windows-x64.exe
 /Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/niuniu-<版本>-windows-x64.zip
-/Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/SHA256SUMS.txt
+/Users/macbock/Downloads/ShardX/artifacts/archive/current/packages/desktop/windows/niuniu-<版本>-windows-x64.zip.sha256
 ```
 
-Windows 请解压并在同一目录中运行 EXE；不要只复制单独的 EXE 文件。运行库 DLL 随 ZIP 一起提供，
-其中 `msvcp140.dll` 用于解决全新 Windows 电脑缺少 Visual C++ 运行库时的启动错误。
+Windows 请解压并在同一目录中运行 EXE；不要只复制单独的 EXE 文件。`WebView2Loader.dll` 必须与
+EXE 放在同一目录。Mac GNU 包使用 MinGW target；Windows 原生 MSVC 包由 Windows PowerShell 本地
+入口生成，随包包含其 VC app-local 运行库。
 
 可以临时指定其他输出目录：
 
@@ -171,16 +186,10 @@ SHARDX_WINDOWS_OUTPUT_DIR=/tmp/shardx-win npm run package:win
 SHARDX_FORCE_BUILD=1 npm run package:win
 ```
 
-默认在 SHA-256 校验通过后立即发布便携 ZIP 和完整运行目录，不等待 Actions 后置回归测试和缓存保存：
+GitHub 备用流程可通过 `npm run package:win:github` 调用；需要等 Actions 全部检查通过后再发布文件时执行：
 
 ```bash
-npm run package:win
-```
-
-CI 检查会继续在后台运行，可从命令输出的 Actions 地址查看结果。需要等全部检查通过后再发布文件时执行：
-
-```bash
-SHARDX_WAIT_FOR_CHECKS=1 npm run package:win
+SHARDX_WAIT_FOR_CHECKS=1 npm run package:win:github
 ```
 
 固定缓存分支的并发构建会排队，避免互相取消。默认缓存分支可用
@@ -218,7 +227,8 @@ PE32+ executable (GUI) x86-64, for MS Windows
 ...: OK
 ```
 
-ZIP 内容还应包含 `msvcp140.dll` 与 `vcruntime140.dll`；发布前的构建脚本会检查这两个文件。
+ZIP 内容还应包含 `msvcp140.dll`、`vcruntime140.dll` 与 x64 `WebView2Loader.dll`；构建脚本会检查文件存在、
+SHA-256 与 loader 的 PE 架构，避免缺失 DLL 导致 Windows 启动失败。
 
 Windows 实机还应打开 EXE，创建或导入一个 workspace，启动浏览器，并确认
 插件功能可用。便携 EXE 会把内置插件资源随程序带上，首次启动时释放到应用数据目录。
@@ -304,13 +314,13 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```bash
 cd /Users/macbock/Downloads/ShardX/ShardBrowser
 npm ci
-npx tauri build --target aarch64-apple-darwin
+npm run package:dmg
 ```
 
-DMG 输出在：
+DMG 将以正确版本名输出到 `../artifacts/archive/current/packages/desktop/macos/`：
 
 ```text
-src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+niuniu_<package.json版本>_aarch64.dmg
 ```
 
 未签名或未公证的 DMG 首次打开时可能被 Gatekeeper 拦截。确认来源后，可执行：
@@ -319,6 +329,7 @@ src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
 xattr -dr com.apple.quarantine "/Applications/niuniu.app"
 ```
 
+`package:dmg` 会完成 app 构建、DMG 生成、`hdiutil verify` 和 SHA-256 sidecar 写入。
 ### 本机 DMG 校验
 
 ```bash
@@ -349,8 +360,8 @@ node -e 'require("node:fs").rmSync(process.argv[1], { recursive: true, force: tr
 
 ## 5. 构建缓存和耗时
 
-Windows 构建使用 Cargo registry、Git checkout 和 `src-tauri/target` 缓存，
-并使用 `sccache`。第一次构建通常较慢；后续同一 Cargo.lock 的构建会明显缩短。
+Mac 本地 Windows 交叉构建使用 Cargo registry 和
+`src-tauri/target/x86_64-pc-windows-gnu` 增量缓存。第一次构建通常较慢；后续相同依赖的构建会明显缩短。
 测试通过 `NIUNIU_TEST_MANIFEST=1` 触发 build.rs 重跑，因此 target 缓存必须在测试前保存；
 不应把测试后的 target 当作普通 EXE 构建缓存。
 
@@ -363,7 +374,7 @@ GitHub Free 私有仓库当前包含 500 MB Actions artifact/Packages 存储和�
 cache 存储；两类额度独立计算。不要把每次 Windows 测试包长期留在 Actions artifacts 中。
 
 - Windows 测试 EXE artifact 保留 3 天，需在测试窗口内下载；正式留存的交付包放入本地归档。
-- Windows 构建始终在固定分支 `codex/package-niuniu-2.0.4-1724` 运行，禁止按功能分支另建 Cargo 缓存。
+- 仅显式调用 GitHub 备用流程时，Windows 构建才在固定分支 `codex/package-niuniu-2.0.4-1724` 运行；默认本地流程不写入 Actions 缓存。
 - Cargo 缓存保留当前可复用的最新 `win-x64-cargo-v3-*` 快照；npm 只保留最新依赖锁文件缓存。
 - 每月或缓存用量超过 7 GB 时检查 Actions > Caches，删除非固定打包分支缓存、旧版 `win-x64-cargo-v2-*`
   和不再命中的旧锁文件快照。不要为减少占用清空当前热 Cargo target 缓存。

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+repo_dir="$(cd "$root_dir/.." && pwd)"
+cd "$root_dir"
+
+if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
+  echo "DMG 打包入口要求 Apple Silicon macOS。" >&2
+  exit 1
+fi
+for command_name in node npm npx hdiutil ditto shasum; do
+  command -v "$command_name" >/dev/null 2>&1 || { echo "缺少命令：$command_name" >&2; exit 1; }
+done
+
+target="aarch64-apple-darwin"
+version="$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).version')"
+app_name="niuniu.app"
+app_path="$root_dir/src-tauri/target/$target/release/bundle/macos/$app_name"
+output_dir="${SHARDX_MACOS_OUTPUT_DIR:-$repo_dir/artifacts/archive/current/packages/desktop/macos}"
+mkdir -p "$output_dir"
+output_dir="$(cd "$output_dir" && pwd)"
+dmg_name="niuniu_${version}_aarch64.dmg"
+stage="$(mktemp -d "${TMPDIR:-/tmp}/niuniu-dmg-stage.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+
+npx tauri build --target "$target"
+[[ -d "$app_path" ]] || { echo "Tauri app bundle missing: $app_path" >&2; exit 1; }
+ditto "$app_path" "$stage/$app_name"
+hdiutil create -srcfolder "$stage" -volname "niuniu $version" -fs HFS+ \
+  -format UDZO -imagekey zlib-level=9 -ov "$output_dir/$dmg_name"
+hdiutil verify "$output_dir/$dmg_name"
+(cd "$output_dir" && shasum -a 256 "$dmg_name" > "$dmg_name.sha256")
+
+echo "macOS DMG ready: $output_dir/$dmg_name"
+ls -lh "$output_dir/$dmg_name" "$output_dir/$dmg_name.sha256"
