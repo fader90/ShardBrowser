@@ -27,7 +27,9 @@ for (const [name, constant] of [['background.js', 'BACKGROUND_VERSION'], ['conte
   const version = source.match(new RegExp(`${constant}\\s*=\\s*"([^"]+)"`))?.[1];
   if (version !== manifest.version) throw new Error(`${name} version mismatch`);
 }
-const tracked = execFileSync('git', ['ls-files', '-z', 'src', 'src-tauri/src', 'src-tauri/build.rs', 'src-tauri/license-config.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'package.json', 'package-lock.json'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+const sourcePaths = ['src', 'src-tauri/src', 'src-tauri/build.rs', 'src-tauri/license-config.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'package.json', 'package-lock.json'];
+const sourceNames = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...sourcePaths], { encoding: 'utf8' }).split('\0').filter(Boolean);
+const sourceStatus = execFileSync('git', ['status', '--porcelain', '--untracked-files=all', '--', ...sourcePaths], { encoding: 'utf8' });
 const vcRuntimeDir = process.env.NIUNIU_VC_RUNTIME_DIR;
 const vcRuntimeFiles = {};
 if (process.platform === 'win32') {
@@ -43,13 +45,14 @@ if (process.platform === 'win32') {
 }
 const sourceFiles = {};
 const normalizedSourceFiles = {};
-for (const name of tracked) {
+for (const name of sourceNames) {
   const bytes = await readFile(name);
   sourceFiles[name] = hash(bytes);
   normalizedSourceFiles[name] = normalizedHash(bytes);
 }
 const provenance = {
   commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+  source_worktree_dirty: sourceStatus.length > 0,
   app_version: (await readJson('package.json')).version,
   extension_version: manifest.version,
   target: process.env.NIUNIU_BUILD_TARGET || (process.platform === 'win32' ? 'x86_64-pc-windows-msvc' : process.platform === 'darwin' ? `${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin` : `${process.arch}-linux`),
