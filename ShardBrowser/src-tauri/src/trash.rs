@@ -30,6 +30,7 @@ pub(crate) fn is_ephemeral_user_data_path(path: &Path) -> bool {
         ".DS_Store",
         "Thumbs.db",
         "DevToolsActivePort",
+        "RunningChromeVersion",
         "SingletonCookie",
         "SingletonLock",
         "SingletonSocket",

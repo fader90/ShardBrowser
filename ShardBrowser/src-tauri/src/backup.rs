@@ -1085,5 +1085,48 @@ mod tests {
         assert!(trash::is_ephemeral_user_data_path(Path::new(
             "SingletonLock"
         )));
+        assert!(trash::is_ephemeral_user_data_path(Path::new(
+            "RunningChromeVersion"
+        )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn filtered_user_data_export_skips_running_chrome_version_symlink() {
+        let root = std::env::temp_dir().join(format!(
+            "niuniu-running-chrome-version-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("Preferences"), b"profile settings").unwrap();
+        std::os::unix::fs::symlink("/missing/chrome-version", root.join("RunningChromeVersion"))
+            .unwrap();
+
+        let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let mut manifest = Vec::new();
+        let bytes = add_filtered_dir(
+            &mut writer,
+            &root,
+            "data/user-data/profile",
+            Path::new(""),
+            SimpleFileOptions::default(),
+            &[],
+            &mut manifest,
+        );
+
+        assert_eq!(bytes.unwrap(), b"profile settings".len() as u64);
+        assert_eq!(manifest.len(), 1);
+        assert_eq!(manifest[0].path, "data/user-data/profile/Preferences");
+
+        let cursor = writer.finish().unwrap();
+        let mut archive = ZipArchive::new(std::io::Cursor::new(cursor.into_inner())).unwrap();
+        assert_eq!(archive.len(), 1);
+        assert!(archive
+            .by_name("data/user-data/profile/Preferences")
+            .is_ok());
+        assert!(archive
+            .by_name("data/user-data/profile/RunningChromeVersion")
+            .is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }
