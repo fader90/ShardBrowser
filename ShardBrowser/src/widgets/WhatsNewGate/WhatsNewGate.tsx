@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { useNav } from "../../shared/model/navigation";
+import { setLatestNewsBadge, UNREAD_NEWS_COUNT_KEY } from "../../shared/lib/latestNewsBadge";
 
 const SEEN_KEY = "shardx-patchlog-seen-version";
 
@@ -22,9 +23,15 @@ export function WhatsNewGate() {
       const seen = localStorage.getItem(SEEN_KEY);
       // A fresh install has nothing to catch up on — record the version and
       // leave the operator on the profile list.
-      localStorage.setItem(SEEN_KEY, version);
       if (seen && seen !== version) {
+        localStorage.setItem(UNREAD_NEWS_COUNT_KEY, "1");
+        localStorage.setItem(SEEN_KEY, version);
         setSection("patchlog");
+        await setLatestNewsBadge(1, true);
+      } else {
+        if (!seen) localStorage.setItem(SEEN_KEY, version);
+        const unreadCount = Number(localStorage.getItem(UNREAD_NEWS_COUNT_KEY)) || 0;
+        await setLatestNewsBadge(unreadCount);
       }
     })();
     return () => { cancelled = true; };

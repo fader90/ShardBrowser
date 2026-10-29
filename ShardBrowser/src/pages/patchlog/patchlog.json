@@ -3,6 +3,25 @@
   "repoUrl": "https://github.com/ProxyShard/ShardBrowser",
   "releases": [
     {
+      "version": "2.1.19",
+      "date": "2026-10-30",
+      "entries": [
+        {
+          "id": "latest-news-native-badge",
+          "title": "New release notes get an app-icon reminder",
+          "lead": "Unread news now adds a numbered badge and native attention reminder on Windows and macOS.",
+          "tag": "new",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "When a new release note arrives, the Windows taskbar shows a red numbered overlay and flashes the app icon. macOS shows the unread number on the Dock icon and bounces it for attention. The badge clears after leaving the patch log."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.1.18",
       "date": "2026-10-28",
       "entries": [
