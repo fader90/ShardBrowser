@@ -1,6 +1,41 @@
 import { canonicalJid, messageSearch } from "./store.js";
 
-// Read-only management views, always restricted to this deployment's workspace.
+const privateRecord=row=>row?{value:JSON.parse(row.value),revision:row.revision,updatedAt:row.updated_at}:{value:{},revision:0,updatedAt:null};
+
+// Kept outside customer_records: these values never enter plugin sync or chat APIs.
+export function createAdminWriter(db, workspace) {
+  const get=db.prepare("SELECT * FROM admin_private_records WHERE workspace=? AND account=? AND chat=?");
+  const put=db.prepare(`INSERT INTO admin_private_records VALUES(?,?,?,?,?,?) ON CONFLICT(workspace,account,chat)
+    DO UPDATE SET value=excluded.value,revision=excluded.revision,updated_at=excluded.updated_at`);
+  const save=db.transaction((body,customer)=>{
+    const account=canonicalJid(body.accountId),chat=customer?canonicalJid(body.chatId):"";
+    const exists=customer
+      ? db.prepare(`SELECT 1 FROM chat_conversations WHERE workspace=? AND account=? AND chat=?
+          UNION SELECT 1 FROM customer_records WHERE workspace=? AND account=? AND record_key=? AND deleted=0`).get(workspace,account,chat,workspace,account,"contact:"+chat)
+      : db.prepare(`SELECT 1 FROM chat_conversations WHERE workspace=? AND account=?
+          UNION SELECT 1 FROM customer_records WHERE workspace=? AND account=? AND record_key LIKE 'contact:%' AND deleted=0`).get(workspace,account,workspace,account);
+    if(!exists)throw Object.assign(new Error(customer?"客户不存在":"登录账号不存在"),{statusCode:404});
+    const value=body.value,limits=customer?{name:200,phone:100,note:10000,stage:200,intent:200,source:200,tags:1000}:{note:2000};
+    if(!value || typeof value!=="object" || Array.isArray(value) || Object.keys(value).some(key=>!Object.hasOwn(limits,key) && !(customer && key==="important")))throw Object.assign(new Error("后台私有资料字段无效"),{statusCode:400});
+    const clean={};
+    for(const [key,limit] of Object.entries(limits)){
+      if(value[key]!==undefined && (typeof value[key]!=="string" || value[key].length>limit))throw Object.assign(new Error("后台私有资料字段无效："+key),{statusCode:400});
+      clean[key]=(value[key] || "").trim();
+    }
+    if(customer){
+      if(value.important!==undefined && typeof value.important!=="boolean")throw Object.assign(new Error("重点客户必须为开关值"),{statusCode:400});
+      clean.important=value.important===true;
+    }
+    if(!Number.isSafeInteger(body.baseRevision) || body.baseRevision<0)throw Object.assign(new Error("缺少有效的资料版本"),{statusCode:400});
+    const current=privateRecord(get.get(workspace,account,chat));
+    if(body.baseRevision!==current.revision)throw Object.assign(new Error("资料已由其他管理页面修改，请关闭编辑窗口、刷新数据后重试。"),{statusCode:409});
+    put.run(workspace,account,chat,JSON.stringify(clean),current.revision+1,Date.now());
+    return {privateRecord:privateRecord(get.get(workspace,account,chat))};
+  });
+  return {account:body=>save(body,false),customer:body=>save(body,true)};
+}
+
+// Management views, always restricted to this deployment's workspace.
 export function createAdminStore(db, workspace, store) {
   const accounts = `SELECT account FROM chat_conversations WHERE workspace=@workspace
     UNION SELECT account FROM customer_records WHERE workspace=@workspace AND deleted=0 AND record_key LIKE 'contact:%'`;
@@ -33,7 +68,7 @@ export function createAdminStore(db, workspace, store) {
   return {
     overview() {
       const revision=db.prepare("SELECT COALESCE(SUM(revision),0) AS n FROM customer_sequences WHERE workspace=?").get(workspace).n;
-      return {workspace,customerRevision:revision,
+      return {workspace,customerRevision:revision,privateRevision:db.prepare("SELECT COALESCE(SUM(revision),0) AS n FROM admin_private_records WHERE workspace=?").get(workspace).n,
         accountCount:db.prepare(`SELECT COUNT(*) AS n FROM (${accounts})`).get({workspace}).n,
         conversationCount:db.prepare("SELECT COUNT(*) AS n FROM chat_conversations WHERE workspace=?").get(workspace).n,
         messageCount:db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE workspace=?").get(workspace).n,
@@ -44,12 +79,15 @@ export function createAdminStore(db, workspace, store) {
     accounts(value = {}) {
       const params=options(value);
       const where=`(@query='' OR instr(lower(a.account),lower(@query))>0 OR (@phone<>'' AND instr(a.account,@phone)>0)
+        OR EXISTS(SELECT 1 FROM admin_private_records n WHERE n.workspace=@workspace AND n.account=a.account AND instr(lower(n.value),lower(@query))>0)
         OR EXISTS(SELECT 1 FROM chat_conversations c WHERE c.workspace=@workspace AND c.account=a.account
           AND (instr(lower(c.name || ' ' || c.chat),lower(@query))>0 OR (@phone<>'' AND instr(c.chat,@phone)>0)))
         OR EXISTS(SELECT 1 FROM customer_records p WHERE p.workspace=@workspace AND p.account=a.account AND p.deleted=0 AND p.record_key LIKE 'contact:%'
           AND (instr(lower(COALESCE(json_extract(p.value,'$.name'),'') || ' ' || COALESCE(json_extract(p.value,'$.note'),'') || ' ' || p.record_key),lower(@query))>0
             OR (@phone<>'' AND instr(p.record_key,@phone)>0))))`;
       const rows=db.prepare(`WITH accounts AS (${accounts}) SELECT a.account AS accountId,
+        COALESCE((SELECT json_extract(n.value,'$.note') FROM admin_private_records n WHERE n.workspace=@workspace AND n.account=a.account AND n.chat=''),'') AS privateNote,
+        COALESCE((SELECT n.revision FROM admin_private_records n WHERE n.workspace=@workspace AND n.account=a.account AND n.chat=''),0) AS privateRevision,
         (SELECT COUNT(*) FROM chat_conversations c WHERE c.workspace=@workspace AND c.account=a.account) AS conversationCount,
         (SELECT COUNT(*) FROM chat_messages m WHERE m.workspace=@workspace AND m.account=a.account) AS messageCount,
         (SELECT COUNT(*) FROM customer_records r WHERE r.workspace=@workspace AND r.account=a.account AND r.deleted=0 AND r.record_key LIKE 'contact:%') AS customerCount,
@@ -78,13 +116,15 @@ export function createAdminStore(db, workspace, store) {
         status:row?.deleted?(hasBackup?"profile-deleted":"missing"):(hasProfile?(hasBackup?"linked":"profile-only"):(hasBackup?"backup-only":"missing")),
         profileName,backupName,nameMismatch:!!profileName && !!backupName.trim() && profileName!==backupName.trim(),
         profileUpdatedAt:row?.updated_at || null,profileRevision:row?.revision || null,backupUpdatedAt:conversation?.updatedAt || null};
-      return {accountId:account,chatId:chat,name:profileName || backupName || chat,updatedAt:conversation?.updatedAt || null,profile,tags:selectedTags,availableTags,backupMessageCount,association};
+      const adminPrivate=privateRecord(db.prepare("SELECT * FROM admin_private_records WHERE workspace=? AND account=? AND chat=?").get(workspace,account,chat));
+      return {accountId:account,chatId:chat,name:profileName || backupName || chat,updatedAt:conversation?.updatedAt || null,profile,adminPrivate,tags:selectedTags,availableTags,backupMessageCount,association};
     },
     customers(accountId, value = {}) {
       const account=canonicalJid(accountId),opts=options(value),kind=value.kind ?? "all";
       if(!["all","linked","profile-only","backup-only","profile-deleted","name-mismatch"].includes(kind))throw Object.assign(new Error("客户对应状态无效"),{statusCode:400});
       const params={...opts,account,kind};
       const where=`(@kind='all' OR c.associationStatus=@kind OR (@kind='name-mismatch' AND c.nameMismatch=1)) AND (@query='' OR
+        EXISTS(SELECT 1 FROM admin_private_records n WHERE n.workspace=@workspace AND n.account=@account AND n.chat=c.chatId AND instr(lower(n.value),lower(@query))>0) OR
         instr(lower(c.name || ' ' || COALESCE(c.backupName,'') || ' ' || c.chatId),lower(@query))>0 OR
         (@phone<>'' AND instr(c.chatId,@phone)>0) OR
         instr(lower(COALESCE(json_extract(c.profileValue,'$.note'),'') || ' ' || COALESCE(json_extract(c.profileValue,'$.stage'),'') || ' ' ||
@@ -95,6 +135,7 @@ export function createAdminStore(db, workspace, store) {
           AND instr(lower(json_extract(t.value,'$.name')),lower(@query))>0) OR
         EXISTS(SELECT 1 FROM chat_messages m WHERE m.workspace=@workspace AND m.account=@account AND m.chat=c.chatId AND ${messageSearch(opts.query)}))`;
       const rows=db.prepare(`${customerRows} SELECT c.*,
+        (SELECT n.value FROM admin_private_records n WHERE n.workspace=@workspace AND n.account=@account AND n.chat=c.chatId) AS privateValue,
         (SELECT COUNT(*) FROM chat_messages m WHERE m.workspace=@workspace AND m.account=@account AND m.chat=c.chatId) AS messageCount,
         (SELECT m.value FROM chat_messages m WHERE m.workspace=@workspace AND m.account=@account AND m.chat=c.chatId ORDER BY m.rowid DESC LIMIT 1) AS previewValue
         FROM customers c WHERE ${where} AND c.chatId>@after ORDER BY c.chatId LIMIT 101`).all(params);
@@ -105,7 +146,7 @@ export function createAdminStore(db, workspace, store) {
         COALESCE(SUM(associationStatus='backup-only'),0) AS backupOnly,COALESCE(SUM(associationStatus='profile-deleted'),0) AS profileDeleted,COALESCE(SUM(nameMismatch),0) AS nameMismatch FROM customers`).get({workspace,account});
       const tagMap=new Map(db.prepare("SELECT record_key,value FROM customer_records WHERE workspace=? AND account=? AND deleted=0 AND record_key LIKE 'tag:%'").all(workspace,account).map(row=>[row.record_key.slice(4),{...JSON.parse(row.value),id:row.record_key.slice(4)}]));
       return {accountId:account,summary,total,hasMore:rows.length>100,cursor:rows.slice(0,100).at(-1)?.chatId || opts.after,
-        customers:rows.slice(0,100).map(({profileValue,previewValue,...row})=>{
+        customers:rows.slice(0,100).map(({profileValue,previewValue,privateValue,...row})=>{
           const message=previewValue?JSON.parse(previewValue):{};
           const profile=row.hasProfile && profileValue?JSON.parse(profileValue):{};
           const preview=[message.text,message.translationText,...(message.translations || []).map(t=>t.text),message.originalText].find(Boolean) || "";
@@ -114,7 +155,7 @@ export function createAdminStore(db, workspace, store) {
             const owner=tag.customerKey || (tag.customerJid?"wa:"+tag.customerJid:"");
             return !owner || owner==="wa:"+row.chatId;
           }).sort((a,b)=>(Number(a.order) || 0)-(Number(b.order) || 0));
-          return {...row,note:typeof profile.note==="string"?profile.note:"",stage:profile.stage || "",intent:profile.intent || "",source:profile.source || "",important:!!profile.important,
+          return {...row,privateProfile:privateValue?JSON.parse(privateValue):{},note:typeof profile.note==="string"?profile.note:"",stage:profile.stage || "",intent:profile.intent || "",source:profile.source || "",important:!!profile.important,
             tags,latestUpdatedAt:Math.max(row.updatedAt || 0,row.profileUpdatedAt || 0) || null,
             hasProfile:!!row.hasProfile,hasBackup:!!row.hasBackup,nameMismatch:!!row.nameMismatch,preview:String(preview).slice(0,200)};
         })};

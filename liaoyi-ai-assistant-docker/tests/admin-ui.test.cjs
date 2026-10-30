@@ -56,7 +56,7 @@ test('服务器管理页登录后列出全部账号、显示正确归属、客�
   const f=boot();try{
     await f.login();
     assert.equal(f.$('console').hidden,false);assert.equal(f.$('token').value,'');
-    assert.equal(f.$('accounts').querySelectorAll('button').length,2);
+    assert.equal(f.$('accounts').querySelectorAll('[data-account]').length,2);
     assert.equal(f.$('owner-id').textContent,a);assert.equal(f.$('customer-id').textContent,chat);
     assert.match(f.$('customer-profile').textContent,/客户备注.*重点客户/);
     assert.match(f.$('messages').textContent,/输入原文.*你好/s);
@@ -405,3 +405,38 @@ test('退出与401失效清理令牌和已显示的账号、客户、消息内�
    assert.equal(f.w.document.querySelector('[data-config-field="translation.inputTranslationMode"]').options.length,3);
   }finally{f.dom.window.close();}
  });
+
+test('账号备注和后台客户私有资料独立编辑，文本转义且不覆盖插件资料或混入导出',async()=>{
+  const records={};const f=boot((route,body)=>{
+    if(route==='account-note' || route==='customer-private'){
+      records[route]=clone(body);return {privateRecord:{value:body.value,revision:1,updatedAt:Date.now()}};
+    }
+  });try{
+    await f.login();
+    f.$('accounts').querySelector('.account-note-edit').click();
+    assert.equal(f.$('private-editor').open,true);
+    f.$('private-field-note').value='<img src=x onerror=alert(1)>销售负责人';
+    f.submit('private-editor-form');await wait(()=>!f.$('private-editor').open);
+    assert.equal(records['account-note'].accountId,a);assert.equal(records['account-note'].baseRevision,0);
+    assert.match(f.$('accounts').textContent,/销售负责人/);assert.equal(f.$('accounts').querySelectorAll('img').length,0);
+    f.$('edit-customer-private').click();f.$('private-field-name').value='后台姓名';f.$('private-field-note').value='内部跟进计划';f.$('private-field-important').checked=true;
+    f.submit('private-editor-form');await wait(()=>!f.$('private-editor').open);
+    assert.equal(records['customer-private'].accountId,a);assert.equal(records['customer-private'].chatId,chat);
+    assert.equal(records['customer-private'].value.important,true);
+    assert.match(f.$('customer-profile').textContent,/后台姓名/);assert.match(f.$('customer-profile').textContent,/客户备注/);
+    f.$('export-profile-json').click();await wait(()=>f.downloads.length===1);
+    assert.doesNotMatch(f.downloads[0],/后台姓名|内部跟进计划|销售负责人/);
+    f.$('accounts').querySelector(`[data-account="${b}"]`).click();await wait(()=>f.$('messages').textContent.includes('乙正文'));
+    assert.doesNotMatch(f.$('customer-profile').textContent,/后台姓名|内部跟进计划/);
+  }finally{f.dom.window.close();}
+});
+test('后台私有编辑取消不写入；退出清空私有草稿并关闭窗口',async()=>{
+  const f=boot();try{
+    await f.login();f.$('accounts').querySelector('.account-note-edit').click();f.$('private-field-note').value='未保存';f.$('private-editor-cancel').click();
+    assert.equal(f.calls.filter(c=>c.route==='account-note').length,0);
+    f.$('accounts').querySelector('.account-note-edit').click();assert.equal(f.$('private-field-note').value,'');
+    f.$('private-field-note').value='敏感草稿';f.$('logout').click();
+    assert.equal(f.$('private-editor').open,false);assert.equal(f.$('private-editor-fields').textContent,'');
+    assert.doesNotMatch(f.$('accounts').textContent,/敏感草稿/);
+  }finally{f.dom.window.close();}
+});

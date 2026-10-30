@@ -2,7 +2,17 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前源码版本：程序 **2.1.19**、内置插件 **1.7.65**。新版本补丁日志在 Windows 任务栏和 macOS Dock 显示未读数字并请求系统 attention，离开补丁日志后清除徽标。代理位置读取失败时自动时区会回退为 Asia/Shanghai，而不会采用本机时区。此前版本并行启动代理 UDP 与自动定位检查，启动 Geo 查询最多等待 5 秒、SOCKS5 UDP 探测最多等待 5 秒，直发 UDP 能力补测最多等待 2 秒；WebRTC 复用本次 Geo 结果，避免失败后重复请求。构建产物及实际验证状态以当前版本的 provenance 和本次打包记录为准。Windows x64 使用 Apple Silicon Mac 本地 GNU ABI 交叉编译，尚未经过 Windows 实机启动验收。默认命令为 `npm run package:win` 与 `npm run package:dmg`，均按 `package.json` 版本写入标准归档名。分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+当前源码版本：程序 **2.1.21**、内置插件 **1.7.67**。内置插件包含整体流畅性优化及客户资料快速搜索。新版本补丁日志在 Windows 任务栏和 macOS Dock 显示未读数字并请求系统 attention，离开补丁日志后清除徽标。代理位置读取失败时自动时区会回退为 Asia/Shanghai，而不会采用本机时区。此前版本并行启动代理 UDP 与自动定位检查，启动 Geo 查询最多等待 5 秒、SOCKS5 UDP 探测最多等待 5 秒，直发 UDP 能力补测最多等待 2 秒；WebRTC 复用本次 Geo 结果，避免失败后重复请求。构建产物及实际验证状态以当前版本的 provenance 和本次打包记录为准。Windows x64 使用 Apple Silicon Mac 本地 GNU ABI 交叉编译，尚未经过 Windows 实机启动验收。默认命令为 `npm run package:win` 与 `npm run package:dmg`，均按 `package.json` 版本写入标准归档名。分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+
+## 2.1.21 插件 1.7.67
+
+- 复用有界历史解析缓存和已挂载翻译结果，减少切换会话、语音控件、客户同步及聊天导出的重复 DOM 更新和存储写入。
+- 双端继续使用 Mac 本地打包；发布前核对源文件、内置插件、独立插件包和两端 provenance 的逐文件哈希。
+
+## 2.1.20 插件 1.7.66
+
+- 内置插件升级至 1.7.66，新增独立客户资料搜索，支持模糊/精准匹配、手机号尾号与键盘定位。
+- 发布前核对本地插件、内嵌插件、独立插件包和两端 provenance 的版本与逐文件哈希一致。
 
 ## 2.1.19 插件 1.7.65
 
@@ -55,7 +65,7 @@
 
 | 分支 | 用途 | 状态 |
 | --- | --- | --- |
-| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.19 / 插件 1.7.65；日常开发、测试及发布来源 |
+| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.21 / 插件 1.7.67；日常开发、测试及发布来源 |
 | `codex/package-niuniu-2.0.4-1724` | Windows workflow 与长期 Cargo 缓存 | 固定打包基础设施分支；手动触发时传入产品分支和 SHA |
 
 整理前的九个旧分支 tip 已分别归档为 `archive/2026-10-22/<原分支名>` 标签，并保存在仓库外 Git bundle；不需要用多个活动分支维持历史。

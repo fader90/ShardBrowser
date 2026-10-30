@@ -432,16 +432,23 @@ function toText(data) {
     }
     function applySettings(value = {}, remoteManaged = {}) {
       settingsVersion++;
-      sessionConfig={floatingEnabled:true,floatingIncludeSessionInfo:false,...defaultOptions(),...value.session,...personalSession,fields:{...defaultOptions().fields,...value.session?.fields,...personalSession.fields}};
-      backupConfig={...BACKUP_DEFAULTS,...value.backup};managed=remoteManaged;
+      const nextSession={floatingEnabled:true,floatingIncludeSessionInfo:false,...defaultOptions(),...value.session,...personalSession,fields:{...defaultOptions().fields,...value.session?.fields,...personalSession.fields}};
+      const nextBackup={...BACKUP_DEFAULTS,...value.backup};
+      const signature=JSON.stringify([nextSession,nextBackup,remoteManaged]);
+      if (applySettings.signature===signature && JSON.stringify([sessionConfig,backupConfig,managed])===signature) return;
+      applySettings.signature=signature;
+      sessionConfig=nextSession;backupConfig=nextBackup;managed=remoteManaged;
       // Also update the legacy floating widget keys; storage events update its existing UI.
-      chrome.storage.local.set({[SETTINGS_KEY]:settings(),floatingEnabled:sessionConfig.floatingEnabled,floatingIncludeSessionInfo:sessionConfig.floatingIncludeSessionInfo}).catch(()=>backupStatus({error:"热配置本地缓存写入失败"}));
+      chrome.storage.local.set({[SETTINGS_KEY]:settings(),floatingEnabled:sessionConfig.floatingEnabled,floatingIncludeSessionInfo:sessionConfig.floatingIncludeSessionInfo}).catch(()=>{
+        if(applySettings.signature===signature)applySettings.signature="";
+        backupStatus({error:"热配置本地缓存写入失败"});
+      });
       paintSettings();if(snapshot)updatePreview();
     }
     function backupStatus(value) {
       if (!value) return;
       backupMessage=value.error ? `备份未完成：${value.error}；待上传 ${value.pending ?? "未知"} 条。` : `${value.paused?"备份暂停":"备份队列"} · 待上传 ${value.pending || 0} 条${value.uploaded?` · 本次确认 ${value.uploaded} 条`:""}`;
-      const target=root?.querySelector("[data-backup-status]");if(target)target.textContent=backupMessage;
+      const target=root?.querySelector("[data-backup-status]");if(target && target.textContent!==backupMessage)target.textContent=backupMessage;
     }
     async function checkedRemoteIdentity(owner = remoteOwner) {
       const identity=await adapter.remoteIdentity?.();

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>niuniu · 客户资料中心</title>
-  <link rel="icon" href="/admin/favicon.svg?v=1.6.36" type="image/svg+xml">
-  <link rel="stylesheet" href="/admin/admin.css?v=1.6.36">
-  <script src="/admin/admin.js?v=1.6.36" defer></script>
+  <link rel="icon" href="/admin/favicon.svg?v=1.6.42" type="image/svg+xml">
+  <link rel="stylesheet" href="/admin/admin.css?v=1.6.42">
+  <script src="/admin/admin.js?v=1.6.42" defer></script>
 </head>
 <body data-authenticated="false">
   <a class="skip" href="#main-content">跳到主要内容</a>
@@ -23,7 +23,7 @@
     <div id="console" hidden>
       <button id="account-toggle" class="mobile-account secondary" aria-expanded="false" aria-controls="accounts-panel">切换登录账号</button>
       <aside class="sidebar" id="accounts-panel" aria-labelledby="accounts-title">
-        <div class="workspace-label"><span class="eyebrow">当前工作空间</span><strong id="workspace">—</strong><span class="readonly">只读管理</span></div>
+        <div class="workspace-label"><span class="eyebrow">当前工作空间</span><strong id="workspace">—</strong><span class="readonly">后台私有管理</span></div>
         <div class="account-heading"><h2 id="accounts-title">登录账号</h2><span id="account-count" class="count"></span></div>
         <form id="account-form" class="search"><label class="sr-only" for="account-query">查找登录账号或所属客户</label><input type="search" id="account-query" maxlength="300" placeholder="账号 / 客户 / 手机号"><button type="submit" aria-label="搜索登录账号">⌕</button></form>
         <div id="accounts" class="account-list" aria-label="登录账号列表"></div><button id="accounts-retry" class="more" hidden>重试读取账号</button><button id="more-accounts" class="more" hidden>加载更多账号</button>
@@ -258,9 +258,19 @@
             <details class="config-reference"><summary>查看参数生效说明</summary><div id="config-reference-body" class="hint">模型、提示词、缓存、备份和显示字段下一次相关请求生效；插件约15秒应用配置。密钥、上游地址和代理可在本页共用的“服务端密钥与上游地址”区域只写更新。访问令牌、端口、数据库路径、工作空间和挂载路径仍需修改部署配置并重建容器。修改默认模型时，runtime.json 中已有的明确模型覆盖继续优先；旧译文和缓存不会自动全部重算。</div></details>
           </section>
         </div>
-        <footer class="workspace-footer"><span>niuniu · 服务器只读资料库</span><span>附件仅保存链接；@lid 为隐私标识，不代表手机号。</span></footer>
+        <footer class="workspace-footer"><span>niuniu · 客户资料管理</span><span>附件仅保存链接；@lid 为隐私标识，不代表手机号。</span></footer>
       </div>
     </div>
   </main>
+  <dialog id="private-editor" class="private-editor" aria-labelledby="private-editor-title" aria-describedby="private-editor-hint">
+    <form id="private-editor-form">
+      <h2 id="private-editor-title">后台私有资料</h2>
+      <p id="private-editor-scope" class="hint"></p>
+      <p id="private-editor-hint" class="private-hint">仅管理后台可见，不同步到插件，不修改插件上传的资料。</p>
+      <div id="private-editor-fields" class="private-editor-fields"></div>
+      <p id="private-editor-error" class="error" role="alert"></p>
+      <div class="private-editor-actions"><button id="private-editor-cancel" class="secondary" type="button">取消</button><button id="private-editor-save" class="primary" type="submit">保存</button></div>
+    </form>
+  </dialog>
 </body>
 </html>

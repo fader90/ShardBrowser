@@ -3,6 +3,44 @@
   "repoUrl": "https://github.com/ProxyShard/ShardBrowser",
   "releases": [
     {
+      "version": "2.1.21",
+      "date": "2026-10-30",
+      "entries": [
+        {
+          "id": "extension-performance-1767",
+          "title": "Smoother translation and customer tools",
+          "lead": "Built-in extension 1.7.67 reduces repeated work while switching conversations and restoring results.",
+          "tag": "fix",
+          "scope": "extension",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "Bounded history caches reuse unchanged data, mounted translation results retain their nodes, and voice controls update only when their state changes. Unchanged customer snapshots and chat export settings avoid redundant rendering and storage writes."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "2.1.20",
+      "date": "2026-10-30",
+      "entries": [
+        {
+          "id": "extension-customer-search-1766",
+          "title": "Customer profiles get a dedicated quick search",
+          "lead": "Built-in extension 1.7.66 adds customer search with fuzzy and exact matching.",
+          "tag": "new",
+          "scope": "extension",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "Search customer names, notes, phone numbers, last four digits and tags without filtering or scrolling the native conversation list. Search results support keyboard navigation and verified conversation lookup."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.1.19",
       "date": "2026-10-30",
       "entries": [

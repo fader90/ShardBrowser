@@ -15,7 +15,52 @@
   let messageJumpVersion=0,messageJumpBusy=false;
   const readControllers=new Map();
   let overviewStamp="",polling=false,runtimeDefaults={},runtimeConfigStale=false,messageLoadKey="",secretStatusLoaded=false;
-  const stamp=value=>JSON.stringify([value.customerRevision,value.accountCount,value.customerCount,value.conversationCount,value.messageCount,value.lastBackupAt]);
+  const stamp=value=>JSON.stringify([value.customerRevision,value.privateRevision,value.accountCount,value.customerCount,value.conversationCount,value.messageCount,value.lastBackupAt]);
+  let privateEdit=null;
+  function closePrivateEditor(){
+    privateEdit=null;
+    const dialog=$("private-editor");
+    if(dialog.open){if(dialog.close)dialog.close();else dialog.removeAttribute("open");}
+    $("private-editor-fields").replaceChildren();$("private-editor-error").textContent="";
+  }
+  function editPrivate(kind,item){
+    const customer=kind==="customer",record=customer?item.adminPrivate:{value:{note:item.privateNote || ""},revision:item.privateRevision || 0};
+    privateEdit={kind,accountId:item.accountId,chatId:customer?item.chatId:undefined,revision:record?.revision || 0};
+    $("private-editor-title").textContent=customer?"编辑后台私有客户资料":"编辑账号备注";
+    $("private-editor-scope").textContent=customer?`账号 ${jid(item.accountId)} · 客户 ${jid(item.chatId)}`:`登录账号 ${jid(item.accountId)}`;
+    $("private-editor-error").textContent="";$("private-editor-save").disabled=false;
+    const fields=customer?[["name","客户姓名",200],["phone","联系电话",100],["stage","阶段",200],["intent","意向",200],["source","来源",200],["tags","标签（用顿号分隔）",1000],["note","后台客户备注",10000],["important","重点客户"]]:[["note","后台账号备注",2000]];
+    const root=$("private-editor-fields");root.replaceChildren();
+    for(const [key,label,limit] of fields){
+      const wrapper=node("label",undefined,key==="note"?"private-field-wide":""),input=node(key==="note"?"textarea":"input");
+      input.id="private-field-"+key;input.name=key;
+      wrapper.append(node("span",label),input);
+      if(key==="important"){input.type="checkbox";input.checked=record?.value?.[key]===true;wrapper.className="private-checkbox";}
+      else{input.maxLength=limit;input.value=record?.value?.[key] || "";if(key==="note")input.rows=4;}
+      root.append(wrapper);
+    }
+    const dialog=$("private-editor");if(dialog.showModal)dialog.showModal();else dialog.setAttribute("open","");
+    root.querySelector("input,textarea")?.focus();
+  }
+  async function savePrivate(event){
+    event.preventDefault();
+    if(!privateEdit || $("private-editor-save").disabled)return;
+    const editing=privateEdit,value={};
+    for(const input of $("private-editor-fields").querySelectorAll("input,textarea"))value[input.name]=input.type==="checkbox"?input.checked:input.value;
+    $("private-editor-save").disabled=true;$("private-editor-error").textContent="";
+    try{
+      const result=await api(editing.kind==="account"?"account-note":"customer-private",{accountId:editing.accountId,chatId:editing.chatId,baseRevision:editing.revision,value});
+      if(editing.kind==="account"){
+        const account=state.accounts.find(item=>item.accountId===editing.accountId);
+        if(account){account.privateNote=result.privateRecord.value.note;account.privateRevision=result.privateRecord.revision;renderAccounts();}
+      }else{
+        if(state.account===editing.accountId){const chat=state.chats.find(item=>item.chatId===editing.chatId);if(chat){chat.privateProfile=result.privateRecord.value;renderChats();}}
+        if(state.customer?.accountId===editing.accountId && state.customer?.chatId===editing.chatId){state.customer.adminPrivate=result.privateRecord;profile(state.customer);}
+      }
+      if(privateEdit===editing)closePrivateEditor();status("后台私有资料已保存，仅管理后台可见。");
+    }catch(error){if(!error.stale && privateEdit===editing)$("private-editor-error").textContent=error.message;}
+    finally{if(privateEdit===editing)$("private-editor-save").disabled=false;}
+  }
   const profileFields={name:"客户名称",stage:"阶段",intent:"意向",source:"来源",note:"联系人备注",important:"重点客户",tags:"标签",stats:"联系统计 / 资料时间",displayConfig:"客户显示设置",identity:"账号 / 客户 JID / 关联状态"};
   const displayFields={showTags:"显示标签",showNote:"显示联系人备注",showStage:"显示客户阶段",showIntent:"显示客户意向",showSource:"显示客户来源",showStats:"显示联系统计",showImportant:"显示重点客户",floatingEnabled:"显示客户快捷悬浮球"};
   const explicitDefaults={
@@ -524,6 +569,7 @@
     empty("chats","选择账号后，显示该账号的客户与备份数量。");
   }
   function logout() {
+    closePrivateEditor();
     showAuthenticatedNavigation(false);
     for(const controller of readControllers.values())controller.abort();readControllers.clear();
     versions.refresh++;loading.clear();
@@ -539,9 +585,12 @@
   function renderAccounts() {
     const fragment=document.createDocumentFragment();
     for(const item of state.accounts){
+      const card=node("div",undefined,"account-card");
       const button=node("button",undefined,"list-button");button.type="button";button.dataset.account=item.accountId;button.setAttribute("aria-current",String(state.account===item.accountId));
       button.append(node("strong",jid(item.accountId)),node("small",item.accountId),node("span",`${number(item.customerCount)} 份客户资料 · ${number(item.conversationCount)} 个会话 · ${number(item.messageCount)} 条消息`,"list-meta"),node("span","最近备份 "+date(item.lastBackupAt),"list-meta"));
-      button.addEventListener("click",()=>selectAccount(item.accountId,{source:"sidebar"}));fragment.append(button);
+      if(item.privateNote)button.append(node("span","后台备注："+item.privateNote,"account-private-note"));
+      const edit=node("button","✎","account-note-edit");edit.type="button";edit.title="编辑账号备注";edit.setAttribute("aria-label","编辑备注 "+jid(item.accountId));edit.addEventListener("click",()=>editPrivate("account",item));
+      button.addEventListener("click",()=>selectAccount(item.accountId,{source:"sidebar"}));card.append(button,edit);fragment.append(card);
     }
     $("accounts").replaceChildren(fragment);
     if(!state.accounts.length)empty("accounts","没有匹配的登录账号。备份上传后会自动出现在这里。");
@@ -565,6 +614,7 @@
       const note=node("span","联系人备注："+(chat.note || (chat.hasProfile===false?"尚未同步客户资料":"未填写")),"customer-note");
       if(chat.note)note.title=chat.note;
       identity.append(node("strong",(chat.important?"★ ":"")+(chat.name || jid(chat.chatId))),note,node("small",jid(chat.chatId)));
+      if(chat.privateProfile?.name || chat.privateProfile?.note)identity.append(node("span","后台私有："+[chat.privateProfile.name,chat.privateProfile.note].filter(Boolean).join(" · "),"customer-note private-note"));
       if(chat.tags?.length){const tags=node("span",undefined,"directory-tags");for(const tag of chat.tags)tags.append(tagChip(tag));identity.append(tags);}
       const business=node("span",chat.stage || "未设置阶段","profile-cell");business.append(node("small",chat.intent || "未设置意向"));
       const relationship=node("span",undefined,"state-cell"),label=node("span",associationLabel(chat.associationStatus),"association-badge");label.dataset.kind=chat.associationStatus || "missing";relationship.append(label);
@@ -608,6 +658,14 @@
     preferences.append(node("p","这些开关控制插件显示；管理台始终展示已保存的资料。实际插件效果还受 Docker 受管配置影响。","hint"),settings);
     const details=node("details",undefined,"profile-identity");details.append(node("summary","关联与同步信息"),technical);
     $("customer-profile").append(dl,node("p","联系时间和插件消息数来自插件记录的已加载会话，不代表全部历史；Docker备份条数单独统计。","hint stats-hint"),preferences,details);$("profile-summary").textContent=verified?associationLabel(association.status):(info.note?"含备注":"资料状态未返回");
+    const privateSection=node("section",undefined,"private-profile"),heading=node("div",undefined,"private-profile-heading"),edit=node("button","编辑私有资料","secondary");
+    edit.type="button";edit.id="edit-customer-private";edit.addEventListener("click",()=>editPrivate("customer",customer));
+    heading.append(node("h4","后台私有客户资料"),edit);privateSection.append(heading,node("p","仅管理后台可见，不同步到插件。","private-hint"));
+    const data=customer.adminPrivate?.value || {},privateFields=node("dl");
+    for(const [key,label] of [["name","客户姓名"],["phone","联系电话"],["note","后台客户备注"],["stage","阶段"],["intent","意向"],["source","来源"],["tags","标签"]])if(data[key])privateFields.append(node("dt",label),node("dd",data[key]));
+    if(data.important)privateFields.append(node("dt","重点客户"),node("dd","是"));
+    if(!privateFields.children.length)privateSection.append(node("p","尚未填写后台私有资料。","hint"));else privateSection.append(privateFields);
+    $("customer-profile").prepend(privateSection);
     $("profile-error").textContent="";$("profile-retry").hidden=true;state.profileReady=true;updateExportScope();
   }
   function appendMessages(messages) {
@@ -886,7 +944,7 @@
     finally{if(version===versions.refresh || !state.token){loading.delete("refresh");$("refresh").disabled=false;}}
   }
   function canApplyAutomaticUpdate(){
-    return !["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName)
+    return !privateEdit && !["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName)
       && $("account-query").value.trim()===state.accountQuery && $("chat-query").value.trim()===state.chatQuery
       && $("customer-kind").value===state.customerKind && $("message-query").value.trim()===state.query && $("direction").value===state.direction;
   }
@@ -945,6 +1003,9 @@
   });
   for(const [form,handler] of [["account-form",()=>loadAccounts()],["chat-form",()=>loadChats()],["message-form",()=>loadMessages()]])$(form).addEventListener("submit",event=>{event.preventDefault();handler();});
   $("logout").addEventListener("click",logout);$("refresh").addEventListener("click",()=>refresh(true));
+  $("private-editor-form").addEventListener("submit",savePrivate);
+  $("private-editor-cancel").addEventListener("click",closePrivateEditor);
+  $("private-editor").addEventListener("cancel",event=>{event.preventDefault();closePrivateEditor();});
   $("config-form-mode").addEventListener("click",()=>switchConfigMode("form"));$("config-file-mode").addEventListener("click",()=>switchConfigMode("file"));
   $("runtime-config-form").addEventListener("input",markConfigFieldDirty);$("runtime-config-form").addEventListener("change",markConfigFieldDirty);
   $("runtime-config-form").addEventListener("input",markModelConfigDirty);$("runtime-config-form").addEventListener("change",markModelConfigDirty);
@@ -986,7 +1047,7 @@
   window.addEventListener("popstate",()=>navigateView(location.hash.slice(1),false));
   window.addEventListener("hashchange",()=>{if(location.hash!=="#"+state.view)navigateView(location.hash.slice(1),false);});
   $("close-detail").addEventListener("click",()=>{state.detail=false;setView("customers");const button=[...$("chats").querySelectorAll("[data-chat]")].find(b=>b.dataset.chat===state.chat);button?.focus();});
-  document.addEventListener("keydown",event=>{if(event.key==="Escape"){sidebar(false);if(document.body.classList.contains("message-fullscreen")){setMessageFullscreen(false);event.preventDefault();return;}if(state.detail)$("close-detail").click();}});
+  document.addEventListener("keydown",event=>{if(event.key==="Escape"){if(privateEdit){closePrivateEditor();event.preventDefault();return;}sidebar(false);if(document.body.classList.contains("message-fullscreen")){setMessageFullscreen(false);event.preventDefault();return;}if(state.detail)$("close-detail").click();}});
   $("open-messages").addEventListener("click",()=>openView("messages"));$("open-export").addEventListener("click",()=>openView("export"));
   $("chat-profile").addEventListener("click",()=>openView("customers"));$("chat-export").addEventListener("click",()=>openView("export"));
   $("clear-customer-filters").addEventListener("click",()=>{$("chat-query").value="";$("customer-kind").value="all";loadChats();});

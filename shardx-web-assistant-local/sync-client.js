@@ -110,14 +110,17 @@
     async stage(chatId,name,messages,capturedAt,policy = {}) {
       const config={...BACKUP_DEFAULTS,...policy};
       if (!config.enabled) throw new Error("Docker 已关闭聊天备份。");
-      const next=clone(this.state);
+      let next=null;
       for (const raw of messages) {
         if (!raw.id) continue; // A text/index fallback would merge unrelated messages.
         const value=backupMessage(raw,config);
         const key=chatId+"\n"+value.id, hash=await this.fingerprint(JSON.stringify(value));
-        if (next.pending[key]?.hash===hash || (!next.pending[key] && next.seen[key]===hash)) continue;
+        const state=next || this.state;
+        if (state.pending[key]?.hash===hash || (!state.pending[key] && state.seen[key]===hash)) continue;
+        next ||= clone(this.state);
         next.pending[key]={chatId,name,value,capturedAt,hash};
       }
+      if (!next) return this.snapshot();
       if (Object.keys(next.pending).length>2000 || JSON.stringify(next).length>4*1024*1024) throw new Error("离线备份队列已满，请联网完成备份后再重试；本次采集未入队。");
       await this.save(next);this.state=next;
       return this.snapshot();

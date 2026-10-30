@@ -1,4 +1,4 @@
-# niuniu 统一 Docker 部署（1.6.41）
+# niuniu 统一 Docker 部署（1.6.42）
 
 从1.6.35起只发布一份服务ZIP；本地与远程使用相同代码、相同Compose文件，地址与端口由`.env`决定。一份插件默认普通翻译与AI使用`http://10.0.0.10:8999`，客户资料/聊天同步使用`https://browser.88honpay.com`。
 
@@ -70,7 +70,7 @@ COMPOSE_PROJECT_NAME=niuniu-remote-ai
 
 ```sh
 cd /app/ws-ai-docker
-unzip -o liaoyi-ai-assistant-docker-server-1.6.41.zip \
+unzip -o liaoyi-ai-assistant-docker-server-1.6.42.zip \
   -x 'liaoyi-ai-assistant-docker/.env' 'liaoyi-ai-assistant-docker/config/runtime.json'
 cd /app/ws-ai-docker/liaoyi-ai-assistant-docker
 sh scripts/migrate-data-volume.sh liaoyi-shared-cache /app/ws-ai-docker/data

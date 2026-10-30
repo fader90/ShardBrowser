@@ -15,7 +15,7 @@ function production(name){const start=source.indexOf('  function '+name+'(');ass
 function fixture(){
  const c=vm.createContext({tagCatalog:[{id:'old',name:'原共享标签',color:'#1677ff',order:0},{id:'unused',name:'从未绑定的旧标签',color:'#123456',order:1}],deletedTagIds:[],contactTags:{},
   contactProfiles:{['wa:'+a]:{name:'客户1',note:'客户1备注',stage:'跟进中',intent:'高意向',source:'来源1',important:true,messageCount:7,tagIds:['old']},['wa:'+b]:{name:'客户2',note:'客户2备注',stage:'新客户',source:'来源2',tagIds:['old']}},
-  selectedKey:'wa:'+a,remoteSync:{enabled:true,ready:true,accountId:account,records:{},dirty:{},managed:{},url:'https://example.test'},runtimeState:{invalidated:false},contactDisplayConfig:{},
+  selectedKey:'wa:'+a,customerSearchRevision:0,customerSearchController:null,remoteSync:{enabled:true,ready:true,accountId:account,records:{},dirty:{},managed:{},url:'https://example.test'},runtimeState:{invalidated:false},contactDisplayConfig:{},
   CONTACT_STAGES:['新客户','跟进中'],CONTACT_INTENTS:['未评估','高意向'],copy:{noTags:'暂未添加标签'},tagQuery:'',tagEditingId:'',
   personalSettings:()=>({customer:{}}),
   setTimeout(){return 0;},clearTimeout(){},scanContactList(){},renderCustomerManagement(){},extensionRequest:async()=>({ok:true})});

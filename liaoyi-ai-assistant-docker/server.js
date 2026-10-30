@@ -4,6 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { createStore } from "./store.js";
+import { createAdminWriter } from "./admin-store.js";
 import { createConnectionReports } from "./connections.js";
 import { createRuntimeConfig, validateConfig, backupPolicy, resolveAiPrompt } from "./runtime-config.js";
 import { translateText } from "./translation.js";
@@ -16,7 +17,7 @@ const GOOGLE_CLOUD_TTS_PROVIDER = "google-cloud";
 const OPENAI_RESPONSES_PROVIDER = "openai-responses";
 const OPENAI_CHAT_PROVIDER = "openai-chat";
 const PROVIDERS = new Set([GEMINI_PROVIDER, OPENAI_RESPONSES_PROVIDER, OPENAI_CHAT_PROVIDER]);
-const SERVICE_VERSION = "1.6.41";
+const SERVICE_VERSION = "1.6.42";
 const runtime = createRuntimeConfig(process.env.RUNTIME_CONFIG_PATH || "");
 
 const PORT = normalizeInteger(process.env.PORT, 8787, 1, 65535);
@@ -102,6 +103,7 @@ db.exec(`
 
 const deleteExpired = db.prepare("DELETE FROM cache_entries WHERE expires_at <= ?");
 const permanentStore = createStore(db, process.env.WORKSPACE_ID || "default");
+const adminWriter = createAdminWriter(db, process.env.WORKSPACE_ID || "default");
 const connectionReports = createConnectionReports(db, process.env.WORKSPACE_ID || "default");
 const adminReader = new ReadWorker(DB_PATH,process.env.WORKSPACE_ID || "default");
 const adminAssets = new Map([
@@ -230,6 +232,8 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
         const text=await translateText(input,config,runtime,settings=>generateText({...normalizeAiRequest(settings),model:settings.model || defaultModelFor(settings.provider,'text')}),upstreamFetch,details=>logEvent(details.outcome==='success'?'translation_provider_succeeded':'translation_provider_failed',details));
         data={text,source:input.source,target:input.target,durationMs:Date.now()-started};
       }
+      else if(url.pathname==="/admin/api/account-note")data=adminWriter.account(body);
+      else if(url.pathname==="/admin/api/customer-private")data=adminWriter.customer(body);
       else if(url.pathname==="/admin/api/accounts")data=await adminReader.query("accounts",[body]);
       else if(url.pathname==="/admin/api/chats")data=await adminReader.query("chats",[body.accountId,body]);
       else if(url.pathname==="/admin/api/customers")data=await adminReader.query("customers",[body.accountId,body]);

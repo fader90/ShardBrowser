@@ -104,7 +104,7 @@ package_readme = f'''# AI/客户资料服务包 {version}
 
 当前服务仅保留最新版本 ZIP。旧版本包移入工作区外层 `.artifacts-archive/package-versions/`。
 
-本地插件使用 8999 端口时，可下载单独的 `../ai-docker-local-8999/` 服务包；该包把主机8999转发到容器内部8787，不改变此通用服务包的默认端口。
+本地和远程使用同一套服务包。本地使用8999端口时，在现有 `.env` 中设置 `PUBLISH_PORT=8999`，保留原 `DATA_DIR`、项目名和令牌。
 
 ```sh
 shasum -a 256 -c {archive.name}.sha256

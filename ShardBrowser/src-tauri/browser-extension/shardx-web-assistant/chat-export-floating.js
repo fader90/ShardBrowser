@@ -313,8 +313,19 @@ globalThis.ShardXChatExporter.startFloating = (request) => {
     if (!visible) closePreview();
   }
 
+  let visibilityFrame = 0;
   const visibilityObserver = new MutationObserver((records) => {
-    if (records.some((record) => !record.target.closest?.(".shardx-chat-export-tools, .shardx-chat-export-preview"))) syncVisibility();
+    const owned = ".shardx-chat-export-tools, .shardx-chat-export-preview, #shardx-web-assistant, #shardx-customer-search, #shardx-quick-scroll-controls, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-voice-result, .shardx-voice-actions";
+    if (visibilityFrame || !records.some(record => {
+      const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      if (target?.closest(owned)) return false;
+      const changed = [...record.addedNodes, ...record.removedNodes];
+      return !changed.length || !changed.every(node => node.nodeType === 1 && node.matches(owned) && node.id !== rootId);
+    })) return;
+    visibilityFrame = requestAnimationFrame(() => {
+      visibilityFrame = 0;
+      syncVisibility();
+    });
   });
   visibilityObserver.observe(document.body, { childList: true, subtree: true });
   window.addEventListener("hashchange", syncVisibility);
@@ -342,6 +353,7 @@ globalThis.ShardXChatExporter.startFloating = (request) => {
   const controller = { destroy() {
     destroyed = true;
     visibilityObserver.disconnect();
+    cancelAnimationFrame(visibilityFrame);
     window.removeEventListener("hashchange", syncVisibility);
     window.removeEventListener("resize", onResize);
     chrome.storage.onChanged.removeListener(onStorageChanged);

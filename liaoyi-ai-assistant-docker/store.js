@@ -65,6 +65,10 @@ export function assertPublic(value) {
 }
 
 export function createStore(db, workspace = "default") {
+  db.exec(`CREATE TABLE IF NOT EXISTS admin_private_records (
+    workspace TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL,
+    value TEXT NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    PRIMARY KEY(workspace,account,chat));`);
   db.exec(`CREATE TABLE IF NOT EXISTS customer_records (
     workspace TEXT NOT NULL, account TEXT NOT NULL, record_key TEXT NOT NULL,
     revision INTEGER NOT NULL, value TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,

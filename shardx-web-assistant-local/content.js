@@ -5,7 +5,7 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.7.65";
+  const ASSISTANT_VERSION = "1.7.67";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
@@ -275,10 +275,27 @@
       const cached = readJson.scanCache?.get(key);
       if (cached) return cached.present ? cached.value : fallback;
       const raw = localStorage.getItem(key);
-      const value = raw ? JSON.parse(raw) : fallback;
+      // Only retain result histories; mutable settings keep their existing semantics.
+      // Compare the raw value on every new scan so other tabs/clears are visible.
+      const reusable = [STORAGE.aiResults, STORAGE.translationCache, STORAGE.voiceResults].includes(key);
+      const histories = readJson.histories ||= new Map();
+      const previous = reusable ? histories.get(key) : null;
+      const value = raw ? (previous?.raw === raw ? previous.value : JSON.parse(raw)) : fallback;
+      if (reusable) {
+        histories.delete(key);
+        if (raw && raw.length <= 1024 * 1024) histories.set(key, { raw, value });
+        let size = 0;
+        for (const entry of histories.values()) size += entry.raw.length;
+        while (size > 2 * 1024 * 1024) {
+          const oldest = histories.keys().next().value;
+          size -= histories.get(oldest).raw.length;
+          histories.delete(oldest);
+        }
+      }
       readJson.scanCache?.set(key, { present: Boolean(raw), value });
       return value;
     } catch (_) {
+      readJson.histories?.delete(key);
       return fallback;
     }
   }
@@ -286,6 +303,7 @@
   function writeJson(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* private mode */ }
     readJson.scanCache?.delete(key);
+    readJson.histories?.delete(key);
     if (key === STORAGE.translationConfig && remoteSyncInitialized) localTranslationConfig = value;
   }
 
@@ -796,6 +814,11 @@
   const settingsSections = new Set();
   const customerDrafts = new Map();
   let customerQuickController = null;
+  let customerSearchController = null;
+  let customerSearchCache = null;
+  let customerSearchRevision = 0;
+  let customerSearchTimer = 0;
+  let contactChatLookup = null;
   let contactFilterFocusTimer = 0;
   const contactListLayouts = new WeakMap();
   const contactMetaRenderStates = new WeakMap();
@@ -1449,6 +1472,8 @@
   }
 
   function persistContactStore() {
+    customerSearchRevision++;
+    customerSearchController?.refresh();
     migrateCustomerTagOwnership();
     if (remoteSync.enabled) {
       queueRemoteChanges();
@@ -1653,7 +1678,8 @@
       scanContactList();
     }
     remoteSync.accountId = account;
-    remoteSync.chats = (result.chats || []).map(item=>({...item,id:canonicalSyncJid(item.id)})).filter(item=>item.id);
+    const chats = (result.chats || []).map(item=>({...item,id:canonicalSyncJid(item.id)})).filter(item=>item.id);
+    if (chats.length !== remoteSync.chats.length || chats.some((chat,index)=>chat.id!==remoteSync.chats[index].id || chat.name!==remoteSync.chats[index].name)) remoteSync.chats = chats;
     remoteSync.activeId = document.querySelector("#main") === main && (header?.textContent || "") === before ? canonicalSyncJid(result.active?.id) : "";
     // Read the actual title using local mode to avoid depending on the previous binding.
     const enabled = remoteSync.enabled;
@@ -1672,6 +1698,10 @@
     for (const [key,change] of Object.entries(remoteSync.dirty || {})) { if (change.deleted) delete records[key]; else records[key] = change.value; }
     remoteSync.records = records;
     remoteSync.metrics = { accountId: remoteSync.accountId, confirmed: result.confirmed || null, uploaded: result.uploaded || 0, pending: result.pending || 0, backupUploaded: result.backup?.uploaded || 0, backupPending: result.backup?.pending || 0, lastSyncedAt: result.lastSyncedAt || 0 };
+    const signature = JSON.stringify([remoteSync.accountId, remoteSync.url, records,
+      result.effective?.version, result.effective?.config, result.effective?.managed,
+      result.effective?.configured, personalSettings()]);
+    if (remoteSync.ready && applyRemoteSnapshot.signature === signature) return;
     const displayDefaults = normalizeContactDisplayConfig({ ...(records["settings:customer"] || {}), ...(result.effective?.config?.customer || {}) });
     contactProfiles = normalizeContactProfiles(Object.fromEntries(Object.entries(records).filter(([key])=>key.startsWith("contact:")).map(([key,value])=>["wa:"+key.slice(8),value])), displayDefaults);
     contactTags = Object.fromEntries(Object.entries(contactProfiles).map(([key,value])=>[key,value.tagIds]));
@@ -1713,10 +1743,12 @@
     }
     const tagsMigrated=migrateCustomerTagOwnership();
     remoteSync.ready = true;
+    customerSearchController?.refresh();
     if(tagsMigrated)queueRemoteChanges();
     activateTranslationSource();
     refreshConnectionLights();
     scanContactList(); scheduleScan(0);
+    applyRemoteSnapshot.signature = signature;
     if (!panel.classList.contains("hidden") && !["INPUT","TEXTAREA","SELECT"].includes(shadow.activeElement?.tagName)) {
       const active = panel.querySelector(".tab.active")?.dataset.tab;
       if (active === "customer") renderCustomerManagement();
@@ -1967,8 +1999,16 @@
       const jid = canonicalSyncJid(raw);
       if (jid) return contactProfiles["wa:" + jid] || null;
       // A unique native collection match resolves a row to JID, not a saved profile by name.
-      const matches = remoteSync.chats.filter(chat => normalizeContactKeyPart(chat.name) === normalizeContactKeyPart(name));
-      return matches.length === 1 ? contactProfiles["wa:" + matches[0].id] || null : null;
+      if (contactChatLookup?.chats !== remoteSync.chats) {
+        const byName = new Map();
+        for (const chat of remoteSync.chats) {
+          const normalized = normalizeContactKeyPart(chat.name);
+          byName.set(normalized, byName.has(normalized) ? null : chat.id);
+        }
+        contactChatLookup = {chats:remoteSync.chats, byName};
+      }
+      const jidByName = contactChatLookup.byName.get(normalizeContactKeyPart(name));
+      return jidByName ? contactProfiles["wa:" + jidByName] || null : null;
     }
     for (const key of contactRowKeys(row, name)) {
       const profile = profileForKey(key, name);
@@ -1977,10 +2017,266 @@
     return null;
   }
 
-  function contactMatchesFilter(profile, name) {
-    const query = contactFilter.query.toLocaleLowerCase();
-    const names = tagCatalog.filter(tag=>profile?.tagIds?.includes(tag.id)).map(tag=>tag.name).join(" ");
-    const matchesQuery = !query || `${name} ${profile?.note || ""} ${profile?.source || ""} ${profile?.stage || ""} ${profile?.intent || ""} ${names}`.toLocaleLowerCase().includes(query);
+  function normalizeCustomerSearchText(value) {
+    return String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase().replace(/\s+/g, " ").trim();
+  }
+
+  function customerSearchScope() {
+    return remoteSync.enabled ? `remote:${remoteSync.accountId}:${Boolean(remoteSync.ready)}` : "local";
+  }
+
+  function customerSearchIndex() {
+    const scope = customerSearchScope();
+    if (customerSearchCache?.profiles === contactProfiles && customerSearchCache.tags === tagCatalog
+      && customerSearchCache.chats === remoteSync.chats && customerSearchCache.revision === customerSearchRevision
+      && customerSearchCache.scope === scope && customerSearchCache.modeReady === contactStoreModeReady) return customerSearchCache;
+    const tags = new Map(tagCatalog.map(tag => [tag.id, tag.name]));
+    const chats = new Map((remoteSync.chats || []).map(chat => [`wa:${chat.id}`, chat.name]));
+    const byProfile = new WeakMap();
+    const entries = [];
+    if (contactStoreModeReady && (!remoteSync.enabled || remoteSync.ready)) {
+      for (const [key, profile] of Object.entries(contactProfiles)) {
+        const nativeName = chats.get(key) || "";
+        const phone = key.match(/^wa:(\d+)@(?:c\.us|s\.whatsapp\.net)$/)?.[1]
+          || [profile.name, nativeName, key.replace(/^chat:/, "")].find(value => isPhoneTitle(value))?.replace(/\D/g, "") || "";
+        const fields = [
+          ["姓名", profile.name], ["备注", profile.note], ["原名称", nativeName],
+          ["手机号", phone ? `+${phone}` : ""], ["来源", profile.source],
+          ["阶段", profile.stage], ["意向", profile.intent],
+          ["标签", (profile.tagIds || []).map(id => tags.get(id) || "").join(" ")],
+        ].filter(([, value]) => value).map(([label, value]) => ({label, value, text: normalizeCustomerSearchText(value)}));
+        const entry = {key, profile, phone, fields, text: fields.map(field => field.text).join(" ")};
+        entries.push(entry);
+        byProfile.set(profile, entry);
+      }
+    }
+    entries.sort((a, b) => (b.profile.updatedAt || 0) - (a.profile.updatedAt || 0) || a.key.localeCompare(b.key));
+    customerSearchCache = {profiles:contactProfiles, tags:tagCatalog, chats:remoteSync.chats, revision:customerSearchRevision, scope, modeReady:contactStoreModeReady, entries, byProfile, queryKey:null, matches:[]};
+    return customerSearchCache;
+  }
+
+  function customerSearchNearWord(word, query) {
+    if (Math.abs(word.length - query.length) > 1) return false;
+    let i = 0, j = 0, errors = 0;
+    while (i < word.length && j < query.length) {
+      if (word[i] === query[j]) { i++; j++; continue; }
+      if (++errors > 1) return false;
+      if (word.length >= query.length) i++;
+      if (query.length >= word.length) j++;
+    }
+    return errors + Number(i < word.length || j < query.length) <= 1;
+  }
+
+  function matchCustomerSearch(entry, query, exact = false) {
+    if (!query) return {score:0, field:null};
+    const numeric = /^[+\d\s().-]+$/.test(query);
+    const digits = numeric ? query.replace(/\D/g, "") : "";
+    if (digits && entry.phone && (exact ? entry.phone === digits || (digits.length === 4 && entry.phone.endsWith(digits)) : entry.phone.includes(digits))) {
+      return {score:entry.phone === digits ? 120 : digits.length === 4 && entry.phone.endsWith(digits) ? 110 : 90, field:entry.fields.find(field => field.label === "手机号")};
+    }
+    for (const field of entry.fields) {
+      if (exact ? field.text === query : field.text.includes(query)) {
+        return {score:field.text === query ? 100 : field.text.startsWith(query) ? 80 : 70, field};
+      }
+    }
+    if (!exact && !numeric) {
+      const tokens = query.split(" ");
+      if (tokens.length > 1 && tokens.every(token => entry.text.includes(token))) return {score:60, field:entry.fields.find(field => tokens.some(token => field.text.includes(token)))};
+      // One-edit tolerance is limited to name words; phone numbers never use fuzzy edits.
+      if (/^[a-z]{4,40}$/.test(query)) {
+        const field = entry.fields.find(field => ["姓名", "原名称"].includes(field.label)
+          && field.text.split(/[\s,.-]+/).some(word => customerSearchNearWord(word, query)));
+        if (field) return {score:40, field};
+      }
+    }
+    return null;
+  }
+
+  function searchSavedCustomers(query = "", exact = false, tagId = "") {
+    const index = customerSearchIndex();
+    const normalized = normalizeCustomerSearchText(query).slice(0, 180);
+    const queryKey = JSON.stringify([normalized, Boolean(exact), tagId]);
+    if (index.queryKey === queryKey) return index.matches;
+    const matches = [];
+    for (const entry of index.entries) {
+      if (tagId && !entry.profile.tagIds?.includes(tagId)) continue;
+      const match = matchCustomerSearch(entry, normalized, exact);
+      if (match) matches.push({...entry, ...match});
+    }
+    if (normalized) matches.sort((a, b) => b.score - a.score || (b.profile.updatedAt || 0) - (a.profile.updatedAt || 0));
+    index.queryKey = queryKey;
+    index.matches = matches;
+    return matches;
+  }
+
+  function selectSavedCustomer(key) {
+    if (!contactProfiles[key] || (remoteSync.enabled && !remoteSync.ready)) return false;
+    customerSelection = {key, account:remoteSync.enabled ? remoteSync.accountId : "local"};
+    customerSections.add("profile");
+    return true;
+  }
+
+  async function locateSavedCustomer(key, scope = customerSearchScope(), stillCurrent = () => true) {
+    const valid = () => stillCurrent() && scope === customerSearchScope() && !runtimeState.invalidated && Boolean(contactProfiles[key]);
+    if (!valid() || !selectSavedCustomer(key)) return "客户或账号已切换，请重新搜索。";
+    const findRow = () => contactListRows().find(row => {
+      const name = nativeTitleText(titleTextElement(contactRowTitle(row)));
+      return contactProfileForRow(row, name) === contactProfiles[key];
+    });
+    const reveal = row => {
+      contactFilter = {query:"", tagId:""};
+      scanContactList();
+      row.scrollIntoView?.({block:"nearest", behavior:"instant"});
+      row.classList.add("shardx-contact-row-target");
+      clearTimeout(contactFilterFocusTimer);
+      contactFilterFocusTimer = setTimeout(() => row.classList.remove("shardx-contact-row-target"), 1800);
+      row.click();
+      return "已定位并打开对应会话。";
+    };
+    const row = findRow();
+    if (row) return reveal(row);
+    // WhatsApp virtualizes off-screen rows. Use its search to load the target,
+    // then open only a row that resolves back to the selected stable customer key.
+    const entry = customerSearchIndex().entries.find(item => item.key === key);
+    const term = entry?.phone || (remoteSync.chats || []).find(chat => `wa:${chat.id}` === key)?.name || contactProfiles[key].name;
+    const nativeSearch = document.querySelector('#side [contenteditable="true"][role="textbox"], #side input[type="text"], #side input[type="search"]');
+    if (term && nativeSearch) {
+      nativeSearch.focus();
+      if (nativeSearch instanceof HTMLInputElement) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(nativeSearch, term);
+        nativeSearch.dispatchEvent(new Event("input", {bubbles:true}));
+      } else {
+        const selection = window.getSelection(), range = document.createRange();
+        range.selectNodeContents(nativeSearch);
+        selection.removeAllRanges(); selection.addRange(range);
+        document.execCommand("insertText", false, term);
+      }
+      const found = await new Promise(resolve => {
+        const pane = document.querySelector("#pane-side");
+        if (!pane) { resolve(null); return; }
+        let timer;
+        const finish = value => { observer.disconnect(); clearTimeout(timer); resolve(value); };
+        const observer = new MutationObserver(() => {
+          if (!valid()) { finish(null); return; }
+          const target = findRow();
+          if (target) finish(target);
+        });
+        observer.observe(document.querySelector("#side") || pane.parentElement || pane, {childList:true, subtree:true, attributes:true, attributeFilter:["data-id"]});
+        timer = setTimeout(() => finish(null), 1800);
+        const target = findRow();
+        if (target) finish(target);
+      });
+      if (!valid()) return "客户或账号已切换，请重新搜索。";
+      if (found?.isConnected) return reveal(found);
+    }
+    if (!valid()) return "客户或账号已切换，请重新搜索。";
+    panel.classList.remove("hidden");
+    panel.querySelector('[data-tab="customer"]')?.click();
+    renderCustomerManagement();
+    panel.querySelector(".customer-name")?.scrollIntoView?.({block:"nearest"});
+    return "已定位客户资料；对应会话尚未加载，可在左侧原生搜索结果中打开。";
+  }
+
+  function mountCustomerSearch() {
+    if (runtimeState.invalidated) { customerSearchController?.hide(); return; }
+    const pane = document.querySelector("#pane-side");
+    if (!pane?.parentElement) { customerSearchController?.hide(); return; }
+    if (customerSearchController) { customerSearchController.mount(pane); return; }
+    const root = document.createElement("div");
+    root.id = "shardx-customer-search";
+    root.style.cssText = "position:relative;z-index:5;flex:0 0 auto;min-width:0;width:100%;";
+    const ui = root.attachShadow({mode:"open"});
+    ui.innerHTML = `<style>
+      :host{font:13px/1.45 system-ui,sans-serif;color:var(--primary,#172b2b);color-scheme:light dark}
+      *{box-sizing:border-box} [hidden]{display:none!important}
+      .bar{display:flex;align-items:center;gap:6px;padding:6px 12px;background:var(--panel-background,#fff);border-bottom:1px solid var(--border-list,#d9e2e0)}
+      input{flex:1;min-width:0;width:0;font:inherit;border:0;background:var(--search-input-background,#eef3f1);color:inherit;border-radius:8px;padding:9px 10px;outline-offset:2px}
+      input::-webkit-search-cancel-button{-webkit-appearance:none}
+      button{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--border-list,#ccd8d4);border-radius:7px;background:var(--panel-background,#fff);min-height:36px;padding:5px 8px}
+      button:focus-visible,input:focus-visible{outline:2px solid #008069;outline-offset:2px}
+      .mode[aria-pressed="true"]{background:#006c59;color:#fff;border-color:#006c59}
+      .popup{position:absolute;inset-inline:8px;top:100%;background:var(--panel-background,#fff);border:1px solid var(--border-list,#ccd8d4);border-radius:10px;box-shadow:0 8px 24px #0002;padding:6px;max-height:min(420px,60vh);overflow:auto;overscroll-behavior:contain}
+      .status{font-size:12px;color:var(--secondary,#526660);padding:6px 8px;overflow-wrap:anywhere}
+      .result{display:block;width:100%;text-align:start;border:0;border-radius:7px;padding:9px 10px;margin:2px 0}
+      .result:hover,.result:focus-visible{background:var(--search-input-background,#eef3f1)}
+      strong,small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      small{color:var(--secondary,#526660);margin-top:3px}mark{background:#fff0a6;color:#433700;border-radius:3px;padding:0 3px}
+      @media(prefers-color-scheme:dark){:host{color:var(--primary,#e6eeea)}.bar,.popup,button{background:var(--panel-background,#172422);border-color:var(--border-list,#40534d)}input,.result:hover{background:var(--search-input-background,#293c35)}small,.status{color:var(--secondary,#b5c5bd)}}
+      @media(max-width:480px){.bar{padding-inline:6px}.popup{inset-inline:4px}}
+    </style><div class="bar" role="search" aria-label="搜索已保存客户资料">
+      <input type="search" aria-label="搜索客户资料" placeholder="客户姓名 / 备注 / 手机号 / 尾号4位" maxlength="180" autocomplete="off" aria-controls="customer-search-results" aria-expanded="false">
+      <button class="mode" type="button" aria-pressed="false" title="切换模糊或精准匹配；手机号忽略空格和符号">模糊</button>
+      <button class="clear" type="button" aria-label="清除客户搜索" hidden>×</button>
+    </div><div class="popup" id="customer-search-results" hidden><div class="status" role="status" aria-live="polite"></div><div class="results"></div></div>`;
+    const input = ui.querySelector("input"), popup = ui.querySelector(".popup"), status = ui.querySelector(".status");
+    const results = ui.querySelector(".results"), mode = ui.querySelector(".mode"), clear = ui.querySelector(".clear");
+    let timer = 0, exact = false, composing = false, limit = 30, rendered = "", scope = customerSearchScope(), navigation = 0;
+    const close = () => { popup.hidden = true; input.setAttribute("aria-expanded", "false"); };
+    const render = () => {
+      clearTimeout(timer);
+      if (scope !== customerSearchScope()) { scope = customerSearchScope(); input.value = ""; rendered = ""; customerSearchCache = null; results.replaceChildren(); }
+      clear.hidden = !input.value;
+      if (!input.value.trim() || !contactStoreModeReady || (remoteSync.enabled && !remoteSync.ready)) { close(); return; }
+      const matches = searchSavedCustomers(input.value, exact);
+      const html = matches.slice(0, limit).map(entry => `<button type="button" class="result" data-key="${escapeHtml(entry.key)}"><strong>${escapeHtml(entry.profile.name || entry.phone || entry.key)}</strong><small>${entry.phone ? escapeHtml(`+${entry.phone}`) + " · " : ""}${escapeHtml(entry.profile.stage || "")}</small>${entry.field ? `<small>${escapeHtml(entry.field.label)}：<mark>${escapeHtml(entry.field.value)}</mark></small>` : ""}</button>`).join("")
+        + (matches.length > limit ? '<button type="button" data-more>显示更多客户</button>' : "");
+      if (html !== rendered) { results.innerHTML = html; rendered = html; }
+      const message = matches.length ? `找到 ${matches.length} 位客户 · 点击打开并定位会话` : "未找到匹配客户；可尝试姓名、备注或手机号尾号4位";
+      if (status.textContent !== message) status.textContent = message;
+      popup.hidden = false; input.setAttribute("aria-expanded", "true");
+    };
+    const schedule = () => { clearTimeout(timer); if (!composing) timer = setTimeout(render, 80); };
+    const activate = async button => {
+      if (!button?.dataset.key) return;
+      const operation = ++navigation;
+      status.textContent = "正在定位对应客户…";
+      try {
+        const message = await locateSavedCustomer(button.dataset.key, scope, () => operation === navigation);
+        if (operation !== navigation) return;
+        if (scope !== customerSearchScope()) { render(); return; }
+        status.textContent = message;
+        if (message === "已定位并打开对应会话。") close();
+      } catch (_) { if (operation === navigation) status.textContent = "会话尚未就绪，请点击结果重试。"; }
+    };
+    input.addEventListener("input", () => { navigation++; limit = 30; schedule(); });
+    input.addEventListener("compositionstart", () => { navigation++; composing = true; clearTimeout(timer); });
+    input.addEventListener("compositionend", () => { composing = false; schedule(); });
+    input.addEventListener("focus", render);
+    input.addEventListener("keydown", event => {
+      if (event.isComposing || composing) return;
+      if (event.key === "ArrowDown") { event.preventDefault(); render(); results.querySelector("[data-key]")?.focus(); }
+      if (event.key === "Enter") { event.preventDefault(); render(); activate(results.querySelector("[data-key]")); }
+    });
+    ui.addEventListener("keydown", event => {
+      if (event.key === "Escape") { navigation++; event.preventDefault(); close(); input.focus(); close(); }
+      if (event.target.matches?.("[data-key]") && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+        event.preventDefault();
+        const buttons = [...results.querySelectorAll("[data-key]")], index = buttons.indexOf(event.target);
+        (buttons[index + (event.key === "ArrowDown" ? 1 : -1)] || input).focus();
+      }
+    });
+    mode.addEventListener("click", () => { navigation++; exact = !exact; mode.textContent = exact ? "精准" : "模糊"; mode.setAttribute("aria-pressed", String(exact)); render(); });
+    clear.addEventListener("click", () => { navigation++; input.value = ""; render(); input.focus(); });
+    results.addEventListener("click", event => {
+      if (event.target.closest("[data-more]")) { limit += 30; render(); return; }
+      activate(event.target.closest("[data-key]"));
+    });
+    document.addEventListener("pointerdown", event => { if (!event.composedPath().includes(root)) { navigation++; close(); } }, true);
+    customerSearchController = {
+      mount(target) { if (root.parentElement !== target.parentElement || root.nextElementSibling !== target) target.before(root); root.hidden = false; if (scope !== customerSearchScope()) render(); },
+      refresh() { if (!popup.hidden) schedule(); },
+      hide() { root.hidden = true; close(); },
+    };
+    customerSearchController.mount(pane);
+  }
+
+  function contactMatchesFilter(profile, name, tagOnly = false) {
+    const query = tagOnly ? "" : normalizeCustomerSearchText(contactFilter.query);
+    const index = query ? customerSearchIndex() : null;
+    const entry = index?.byProfile.get(profile);
+    const matchesQuery = !query || (entry
+      ? Boolean(matchCustomerSearch(entry, query, contactFilter.exact))
+      : normalizeCustomerSearchText(name).includes(query));
     const matchesTag = !contactFilter.tagId || profile?.tagIds?.includes(contactFilter.tagId);
     return matchesQuery && matchesTag;
   }
@@ -2137,7 +2433,7 @@
       const name = nativeTitleText(titleElement);
       if (!title || !name) continue;
       const profile = contactProfileForRow(row, name);
-      contactLayoutStyle(row, "display", contactMatchesFilter(profile, name) ? null : "none");
+      contactLayoutStyle(row, "display", contactMatchesFilter(profile, name, true) ? null : "none");
       setConversationTitle(titleElement, name, contactTitleForProfile(profile, name));
       let meta = row.querySelector("[data-shardx-contact-meta]");
       let avatarMeta = row.querySelector("[data-shardx-contact-avatar-meta]");
@@ -2350,10 +2646,13 @@
   function renderCustomerResults() {
     const target=panel.querySelector("[data-customer-results]");
     if (!target) return;
-    const matches=Object.entries(contactProfiles).filter(([key,profile])=>contactMatchesFilter(profile,`${profile.name} ${key}`))
-      .sort((a,b)=>(b[1].updatedAt || 0)-(a[1].updatedAt || 0));
+    const matches=searchSavedCustomers(contactFilter.query, contactFilter.exact, contactFilter.tagId);
     const count=panel.querySelector("[data-customer-total]");if(count)count.textContent=`${Object.keys(contactProfiles).length} 位`;
-    target.innerHTML=`<p class="hint" role="status">匹配 ${matches.length} 位 · 显示 ${Math.min(matches.length,customerResultLimit)} 位。点击展开对应客户资料。</p><div class="customer-results">${matches.slice(0,customerResultLimit).map(([key,profile])=>`<button type="button" class="customer-result" data-customer-key="${escapeHtml(key)}" aria-current="${customerConversation().key===key}"><strong>${escapeHtml(profile.name || key)}</strong><small>${escapeHtml(profile.stage || "")} · ${escapeHtml(profile.intent || "")} · ${profile.tagIds?.length || 0} 个标签</small></button>`).join("")}</div>${matches.length>customerResultLimit?'<button type="button" class="button secondary" data-more-customers>显示更多客户</button>':""}`;
+    const selectedKey=customerConversation().key;
+    const markup=`<p class="hint" role="status">匹配 ${matches.length} 位 · 显示 ${Math.min(matches.length,customerResultLimit)} 位。点击展开对应客户资料。</p><div class="customer-results">${matches.slice(0,customerResultLimit).map(({key,profile,phone,field})=>`<button type="button" class="customer-result" data-customer-key="${escapeHtml(key)}" aria-current="${selectedKey===key}"><strong>${escapeHtml(profile.name || phone || key)}</strong><small>${phone ? escapeHtml(`+${phone}`)+" · " : ""}${escapeHtml(profile.stage || "")} · ${escapeHtml(profile.intent || "")} · ${profile.tagIds?.length || 0} 个标签</small>${field?`<small>${escapeHtml(field.label)}：<mark>${escapeHtml(field.value)}</mark></small>`:""}</button>`).join("")}</div>${matches.length>customerResultLimit?'<button type="button" class="button secondary" data-more-customers>显示更多客户</button>':""}`;
+    if(target.customerSearchMarkup===markup)return;
+    target.customerSearchMarkup=markup;
+    target.innerHTML=markup;
     target.querySelectorAll("[data-customer-key]").forEach(button=>button.addEventListener("click",()=>{
       customerSelection={key:button.dataset.customerKey,account:remoteSync.enabled?remoteSync.accountId:"local"};
       customerSections.delete("library");customerSections.add("profile");
@@ -2444,7 +2743,8 @@
   function contactFilterForm() {
     return customerSection("library","已保存客户",`
       <section class="shardx-contact-filter" aria-label="${copy.filterContacts}">
-        <label class="label">${copy.filterContacts}<input data-contact-query type="search" value="${escapeHtml(contactFilter.query)}" placeholder="${copy.filterContactsPlaceholder}" /></label>
+        <label class="label">搜索客户资料<input data-contact-query type="search" maxlength="180" value="${escapeHtml(contactFilter.query)}" placeholder="姓名、备注、完整手机号或尾号4位" /></label>
+        <label class="check-row"><input data-contact-exact type="checkbox" ${contactFilter.exact?"checked":""}>精准匹配（默认模糊匹配）</label>
         <label class="label">按当前客户标签筛选<select data-contact-tag-filter aria-label="${copy.filterTag}"><option value="">${copy.allTags}</option>${customerTagCatalog().map((tag) => `<option value="${escapeHtml(tag.id)}" ${tag.id === contactFilter.tagId ? "selected" : ""}>${escapeHtml(tag.name)}</option>`).join("")}</select></label>
         <button class="button secondary clear-contact-filter" type="button">${copy.clearFilter}</button>
         <div data-customer-results></div>
@@ -2649,7 +2949,10 @@
     function refresh() {
       const binding=currentCustomerIdentity(),profile=contactProfiles[binding.key] || defaultContactProfile(binding),displayConfig=contactDisplayConfigForProfile(profile);
       const visible=displayConfig.floatingEnabled!==false && !runtimeState.invalidated && !!document.querySelector("#main header");
-      root.hidden=!visible;if(!visible){close();return;}
+      if(root.hidden===visible)root.hidden=!visible;
+      if(!visible){close();return;}
+      // Closed popovers render fresh on open; avoid serializing the tag catalog on idle ticks.
+      if(!opened){signature="";return;}
       const next=JSON.stringify([binding,remoteSync.ready,profile?.tagIds,profile?.stage,profile?.important,profile?.note,profile?.source,profile?.intent,profile?.displayConfig,tagCatalog]);
       if(next!==signature){signature=next;if(opened)renderPopover();}
     }
@@ -3171,9 +3474,18 @@
     });
     panel.querySelector("[data-contact-query]")?.addEventListener("input", (event) => {
       contactFilter.query = event.target.value.trim();
+      clearTimeout(customerSearchTimer);
+      if(event.isComposing)return;
+      customerSearchTimer=setTimeout(()=>{customerResultLimit=50;renderCustomerResults();},80);
+    });
+    panel.querySelector("[data-contact-query]")?.addEventListener("compositionend", event => {
+      contactFilter.query=event.target.value.trim();
+      clearTimeout(customerSearchTimer);
       customerResultLimit=50;renderCustomerResults();
-      scanContactList();
-      focusFirstFilteredContact();
+    });
+    panel.querySelector("[data-contact-exact]")?.addEventListener("change", event => {
+      contactFilter.exact=event.target.checked;
+      customerResultLimit=50;renderCustomerResults();
     });
     panel.querySelector("[data-contact-tag-filter]")?.addEventListener("change", (event) => {
       contactFilter.tagId = event.target.value;
@@ -4087,7 +4399,7 @@
   function aiResultStorageKey(node, text) {
     const account = remoteSync.enabled ? remoteSync.accountId : "local";
     const id = messageId(node);
-    const conversation = currentConversation();
+    const conversation = id ? null : currentConversation();
     return JSON.stringify(["v2", account, id || conversation.key || conversation.name, String(text || "").trim()]);
   }
 
@@ -4102,13 +4414,30 @@
   function readAiMessageResult(node, text) {
     const entries = readJson(STORAGE.aiResults, {});
     const key = aiResultStorageKey(node, text);
-    const id = messageId(node);
-    const account = remoteSync.enabled ? remoteSync.accountId : "local";
-    const legacyKey = `${account}|${currentConversation().key}|${id}|${String(text || "").trim()}`;
-    const compatibleKey = id ? Object.keys(entries).find((storedKey) =>
-      storedKey.startsWith(account + "|") && storedKey.endsWith(`|${id}|${String(text || "").trim()}`)) : "";
-    const item = entries[key] || entries[legacyKey] || entries[compatibleKey]
-      || (!remoteSync.enabled ? entries[legacyKey.slice("local|".length)] : null);
+    let item = entries[key];
+    if (!item) {
+      const id = messageId(node);
+      const account = remoteSync.enabled ? remoteSync.accountId : "local";
+      const body = String(text || "").trim();
+      const legacyKey = `${account}|${currentConversation().key}|${id}|${body}`;
+      item = entries[legacyKey];
+      if (!item && id) {
+        const indexes = readAiMessageResult.legacyIndexes ||= new WeakMap();
+        let index = indexes.get(entries);
+        if (!index) {
+          index = { keys: Object.keys(entries).filter(storedKey => !storedKey.startsWith("[")), matches: new Map() };
+          indexes.set(entries, index);
+        }
+        const lookup = JSON.stringify([account, id, body]);
+        if (!index.matches.has(lookup)) {
+          if (index.matches.size >= 500) index.matches.delete(index.matches.keys().next().value);
+          index.matches.set(lookup, index.keys.find(storedKey =>
+            storedKey.startsWith(account + "|") && storedKey.endsWith(`|${id}|${body}`)) || "");
+        }
+        item = entries[index.matches.get(lookup)];
+      }
+      if (!item && !remoteSync.enabled) item = entries[legacyKey.slice("local|".length)];
+    }
     const result = item?.result;
     if (!result || typeof result !== "object" || !String(result.translated || "").trim()
       || /^翻译失败[：:]/.test(result.translated)) return null;
@@ -4130,9 +4459,10 @@
 
   function restoreAiMessageResult(node) {
     const text = messageText(node);
+    const existing = node.querySelector(":scope > .shardx-ai-result");
+    if (existing?.dataset.resultKey === aiResultStorageKey(node, text)) return true;
     const saved = readAiMessageResult(node, text);
     if (!saved) return false;
-    const existing = node.querySelector(":scope > .shardx-ai-result");
     if (existing?.dataset.resultKey !== aiResultStorageKey(node, text)) {
       renderAiMessageResult(node, saved, text, { persist: false });
     }
@@ -4155,8 +4485,9 @@
     restoreAiMessageResult(node);
     const existing = node.querySelector(".shardx-message-action");
     if (existing) {
-      existing.title = `${copy.translateOne}: ${languageLabel(source)} → ${languageLabel(target)}`;
-      existing.setAttribute("aria-label", existing.title);
+      const title = `${copy.translateOne}: ${languageLabel(source)} → ${languageLabel(target)}`;
+      if (existing.title !== title) existing.title = title;
+      if (existing.getAttribute("aria-label") !== title) existing.setAttribute("aria-label", title);
       return;
     }
     if (node.dataset.shardxTranslatedAction === "1") return;
@@ -4244,8 +4575,9 @@
 
   function updateVoiceDirectionStyle(root, element, prefix) {
     const direction = messageDirection(root);
-    element.classList.toggle(prefix + "-outgoing", direction === "out");
-    element.classList.toggle(prefix + "-incoming", direction === "in");
+    for (const [suffix, active] of [["-outgoing", direction === "out"], ["-incoming", direction === "in"]]) {
+      if (element.classList.contains(prefix + suffix) !== active) element.classList.toggle(prefix + suffix, active);
+    }
   }
 
   function renderVoiceResult(root, value) {
@@ -4436,15 +4768,16 @@
     if (!aiConfig.voiceEnabled) return;
     const root = voiceMessageRoot(sourceNode);
     if (!(root instanceof HTMLElement) || root.closest("header, footer, #shardx-web-assistant")) return;
-    root.classList.add("shardx-voice-message");
+    if (!root.classList.contains("shardx-voice-message")) root.classList.add("shardx-voice-message");
     updateVoiceDirectionStyle(root, root, "shardx-voice-message");
     root.querySelectorAll(":scope > .shardx-voice-result").forEach((result) => {
       updateVoiceDirectionStyle(root, result, "shardx-voice-result");
     });
     const existing = root.querySelector(".shardx-voice-action");
     if (existing) {
-      existing.title = `翻译语音为${languageLabel(aiConfig.targetLanguage)}`;
-      existing.setAttribute("aria-label", existing.title);
+      const title = `翻译语音为${languageLabel(aiConfig.targetLanguage)}`;
+      if (existing.title !== title) existing.title = title;
+      if (existing.getAttribute("aria-label") !== title) existing.setAttribute("aria-label", title);
       const player = voicePlayerContainer(root);
       const row = existing.closest(".shardx-voice-actions");
       if (row) updateVoiceDirectionStyle(root, row, "shardx-voice-actions");
@@ -6440,8 +6773,8 @@
   function scanMessages() {
     if (runtimeState.invalidated) return;
     if (!document.querySelector("#main") && !document.querySelector('[data-testid="chat-list"]')) return;
-    // Reuse decoded storage/text only within this synchronous scan. Releasing
-    // both caches also releases large histories and detached message nodes.
+    // Per-scan lookups avoid repeated storage reads and text clones. Only bounded,
+    // raw-validated result histories survive; detached message nodes are released.
     readJson.scanCache = new Map();
     messageText.scanCache = new WeakMap();
     try {
@@ -6532,7 +6865,7 @@
     if (!(node instanceof Element)) return false;
     // Native rows/columns also carry layout classes. They must still report
     // new messages, title changes and drafts; only injected UI is excluded.
-    return Boolean(node.closest("#shardx-web-assistant, #shardx-translation-floating-clock, #shardx-quick-scroll-controls, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status"));
+    return Boolean(node.closest("#shardx-web-assistant, #shardx-customer-search, #shardx-translation-floating-clock, #shardx-quick-scroll-controls, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status"));
   }
 
   function isAssistantMutation(record) {
@@ -6559,6 +6892,7 @@
   let observedRoots = [];
 
   function observeWhatsAppRoots() {
+    mountCustomerSearch();
     const main = document.querySelector("#main");
     const chatList = document.querySelector('[data-testid="chat-list"]');
     const roots = [main, chatList].filter(Boolean).filter((root, index, list) =>
