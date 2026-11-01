@@ -2,7 +2,19 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前源码版本：程序 **2.1.21**、内置插件 **1.7.67**。内置插件包含整体流畅性优化及客户资料快速搜索。新版本补丁日志在 Windows 任务栏和 macOS Dock 显示未读数字并请求系统 attention，离开补丁日志后清除徽标。代理位置读取失败时自动时区会回退为 Asia/Shanghai，而不会采用本机时区。此前版本并行启动代理 UDP 与自动定位检查，启动 Geo 查询最多等待 5 秒、SOCKS5 UDP 探测最多等待 5 秒，直发 UDP 能力补测最多等待 2 秒；WebRTC 复用本次 Geo 结果，避免失败后重复请求。构建产物及实际验证状态以当前版本的 provenance 和本次打包记录为准。Windows x64 使用 Apple Silicon Mac 本地 GNU ABI 交叉编译，尚未经过 Windows 实机启动验收。默认命令为 `npm run package:win` 与 `npm run package:dmg`，均按 `package.json` 版本写入标准归档名。分支用途及历史保留依据见 [分支导航](../../BRANCHES.md)。授权服务快速网络配置同步需要 **1.3.5 或更新版本**；较旧服务仍可通过标准启动续验更新授权，但不会热同步路由。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+当前源码版本：程序 **2.1.23**、内置插件 **1.7.69**。新增浏览器配置专属的本地未读消息通道，在 Windows 任务栏与 macOS Dock 显示当前活动浏览器配置的 WhatsApp 未读数量；更新日志增加常驻入口和已有工作区首次提示；客户搜索随当前账号及会话列表动态刷新，并将目标会话居中。此前插件版本包含整体流畅性优化及客户资料搜索。代理位置读取失败时自动时区回退为 Asia/Shanghai；WebRTC 复用 Geo 结果并跳过不必要查询。构建产物及实际验证状态以当前版本的 provenance 和本次打包记录为准。Windows x64 使用 Apple Silicon Mac 本地 GNU ABI 交叉编译。默认命令为 `npm run package:win` 与 `npm run package:dmg`，均按 `package.json` 版本写入标准归档名。Windows 尚待实机启动验收。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+
+## 2.1.23 插件 1.7.69
+
+- 浏览器扩展将当前配置的 WhatsApp 未读数量经配置专属令牌发送至本机回环服务；桌面端在任务栏或 Dock 显示该浏览器配置的数字徽标和新消息提醒。
+- 客户搜索索引跟踪原生会话行和账号状态，搜索随虚拟会话列表加载与变化更新。
+- Mac 本地构建双端包；发布前校验两个 provenance、独立插件包和嵌入资源哈希。
+
+## 2.1.22 插件 1.7.68
+
+- 客户搜索合并已保存的客户资料、当前账号 WhatsApp 会话目录和原生会话行；按稳定会话 JID 校验账号与目标，支持定位未保存为客户资料的会话，并把选中行滚动至列表中央。
+- 更新日志加入系统侧栏固定入口；已有工作区首次升级时补显示更新提示，新工作区不展示无关提示。
+- Mac 本地构建双端包，发布前逐文件核对独立插件源、桌面内嵌插件与 DMG/EXE provenance。
 
 ## 2.1.21 插件 1.7.67
 
@@ -65,7 +77,7 @@
 
 | 分支 | 用途 | 状态 |
 | --- | --- | --- |
-| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.21 / 插件 1.7.67；日常开发、测试及发布来源 |
+| `main` | GitHub 默认主线与当前产品源码 | niuniu 2.1.23 / 插件 1.7.69；日常开发、测试及发布来源 |
 | `codex/package-niuniu-2.0.4-1724` | Windows workflow 与长期 Cargo 缓存 | 固定打包基础设施分支；手动触发时传入产品分支和 SHA |
 
 整理前的九个旧分支 tip 已分别归档为 `archive/2026-10-22/<原分支名>` 标签，并保存在仓库外 Git bundle；不需要用多个活动分支维持历史。

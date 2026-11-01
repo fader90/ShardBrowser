@@ -3,6 +3,70 @@
   "repoUrl": "https://github.com/ProxyShard/ShardBrowser",
   "releases": [
     {
+      "version": "2.1.23",
+      "date": "2026-11-01",
+      "entries": [
+        {
+          "id": "desktop-native-browser-unread-badge-2123",
+          "title": "Unread chats appear on the app icon",
+          "lead": "The active browser profile now reports unread WhatsApp chats to the desktop taskbar or Dock.",
+          "tag": "new",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "Unread counts from the active browser profile are verified over a profile-bound local channel before the desktop app updates its taskbar or Dock badge. Other browser profiles do not contribute their unread counts."
+            }
+          ]
+        },
+        {
+          "id": "extension-customer-search-session-1769",
+          "title": "Customer search updates with the conversation list",
+          "lead": "Search follows currently visible chats and account state as conversations load and change.",
+          "tag": "fix",
+          "scope": "extension",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "The customer search index now tracks native conversation row identity and current account availability while searching WhatsApp's virtualized chat list."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "2.1.22",
+      "date": "2026-11-01",
+      "entries": [
+        {
+          "id": "extension-customer-session-search-1768",
+          "title": "Customer search now finds unprofiled conversations",
+          "lead": "Built-in extension 1.7.68 searches account conversations and centers the selected result in the list.",
+          "tag": "new",
+          "scope": "extension",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "Search now combines saved customer profiles with the current account's WhatsApp conversations and visible native rows. A result opens only after its account and conversation identity are verified, and the selected row scrolls to the center of the conversation list."
+            }
+          ]
+        },
+        {
+          "id": "desktop-whats-new-navigation-2122",
+          "title": "Release notes are easier to find",
+          "lead": "Open What's new from the system section in the sidebar; existing workspaces receive a catch-up notice.",
+          "tag": "new",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "The release log now has a permanent sidebar entry. Existing workspaces without a recorded release-log version are directed to the current notes once, while a fresh workspace starts without an unnecessary notice."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.1.21",
       "date": "2026-10-30",
       "entries": [

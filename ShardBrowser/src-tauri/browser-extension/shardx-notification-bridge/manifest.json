@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "ShardX WhatsApp Notifications",
+  "version": "1.0.0",
+  "description": "Reports WhatsApp Web unread message counts to the ShardX browser window.",
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["unread-count.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

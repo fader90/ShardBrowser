@@ -8,6 +8,7 @@ import {
   NavExtensionsIcon,
   NavBookmarksIcon,
   NavTrashIcon,
+  NavPatchLogIcon,
   ShardLogo,
 } from "../../shared/icons";
 import type { Section } from "../../shared/types";
@@ -39,6 +40,7 @@ export function Sidebar() {
     {
       label: t("sidebar.groupSystem"),
       items: [
+        { id: "patchlog", label: t("sidebar.navPatchLog"), svg: <NavPatchLogIcon className="size-[18px]" /> },
         { id: "trash", label: t("sidebar.navTrash"), svg: <NavTrashIcon className="size-[18px]" /> },
         { id: "settings", label: t("sidebar.navSettings"), svg: <NavSettingsIcon className="size-[18px]" /> },
       ],

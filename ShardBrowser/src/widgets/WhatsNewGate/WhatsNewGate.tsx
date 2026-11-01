@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { profileList } from "../../entities/profile";
 import { useNav } from "../../shared/model/navigation";
 import { setLatestNewsBadge, UNREAD_NEWS_COUNT_KEY } from "../../shared/lib/latestNewsBadge";
 
@@ -21,9 +22,26 @@ export function WhatsNewGate() {
       }
       if (cancelled) return;
       const seen = localStorage.getItem(SEEN_KEY);
-      // A fresh install has nothing to catch up on — record the version and
-      // leave the operator on the profile list.
-      if (seen && seen !== version) {
+      let shouldAnnounce = Boolean(seen && seen !== version);
+      // Older app builds shipped this gate without mounting it. Existing
+      // workspaces therefore have no seen-version marker and need one catch-up.
+      if (!seen) {
+        let hasProfiles: boolean;
+        try {
+          hasProfiles = (await profileList()).length > 0;
+        } catch {
+          return;
+        }
+        if (cancelled) return;
+        shouldAnnounce = hasProfiles;
+        if (!shouldAnnounce) {
+          localStorage.setItem(SEEN_KEY, version);
+          const unreadCount = Number(localStorage.getItem(UNREAD_NEWS_COUNT_KEY)) || 0;
+          await setLatestNewsBadge(unreadCount);
+          return;
+        }
+      }
+      if (shouldAnnounce) {
         localStorage.setItem(UNREAD_NEWS_COUNT_KEY, "1");
         localStorage.setItem(SEEN_KEY, version);
         setSection("patchlog");

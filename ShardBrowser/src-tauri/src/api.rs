@@ -4,7 +4,7 @@
 use std::sync::{OnceLock, RwLock};
 
 use axum::{
-    extract::{Path, Query, Request},
+    extract::{DefaultBodyLimit, Path, Query, Request},
     http::{header::AUTHORIZATION, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -13,6 +13,41 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+static NOTIFICATION_PORT: OnceLock<u16> = OnceLock::new();
+
+/// Start the profile-token-only status channel separately from the configurable automation API.
+pub fn notification_port() -> Option<u16> {
+    NOTIFICATION_PORT.get().copied()
+}
+
+pub fn start_notification_server() -> Result<u16, String> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| error.to_string())?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| error.to_string())?
+        .port();
+    NOTIFICATION_PORT
+        .set(port)
+        .map_err(|_| "notification server already started".to_string())?;
+    tauri::async_runtime::spawn(async move {
+        let listener = match tokio::net::TcpListener::from_std(listener) {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("[launcher] notification listener failed: {error}");
+                return;
+            }
+        };
+        if let Err(error) = axum::serve(listener, notification_router()).await {
+            eprintln!("[launcher] notification server error: {error}");
+        }
+    });
+    Ok(port)
+}
 
 // ---- HS256 secret (process-global so live rotation invalidates old tokens) ----
 
@@ -624,6 +659,41 @@ async fn list_running() -> Json<Value> {
     Json(json!(crate::process::Tracker::shared().running()))
 }
 
+#[derive(Deserialize)]
+struct UnreadNotificationReq {
+    profile_id: String,
+    token: String,
+    unread: u32,
+}
+
+async fn update_unread_notification(Json(body): Json<UnreadNotificationReq>) -> ApiResult {
+    if body.profile_id.is_empty()
+        || body.profile_id.len() > 128
+        || body.token.len() < 32
+        || body.token.len() > 128
+        || body.unread > 9999
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid unread notification"));
+    }
+    let update = crate::process::Tracker::shared()
+        .update_unread(&body.profile_id, &body.token, body.unread)
+        .map_err(|_| {
+            err(
+                StatusCode::UNAUTHORIZED,
+                "browser notification session expired",
+            )
+        })?;
+    if let Some((pid, previous)) = update {
+        crate::browser_notifications::update(
+            pid,
+            &body.profile_id,
+            body.unread,
+            body.unread > previous,
+        );
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn list_fingerprints() -> ApiResult {
     let all = crate::fingerprints::list_all()
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -1197,7 +1267,15 @@ fn router() -> Router {
         .route("/automation/modules/:id", delete(remove_module))
         .route_layer(middleware::from_fn(auth));
 
-    Router::new().route("/health", get(health)).merge(protected)
+    Router::new()
+        .route("/health", get(health))
+        .merge(protected)
+}
+
+fn notification_router() -> Router {
+    Router::new()
+        .route("/notification/unread", post(update_unread_notification))
+        .layer(DefaultBodyLimit::max(1024))
 }
 
 #[cfg(test)]
@@ -1234,6 +1312,29 @@ mod tests {
                 "{method} {path} answered without a token"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn unread_notification_route_requires_a_live_browser_token() {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/notification/unread")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"profile_id":"not-running","token":"runtime-token-12345678901234567890","unread":1}"#))
+            .unwrap();
+        let res = notification_router().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn notification_route_is_not_exposed_on_the_automation_api() {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/notification/unread")
+            .body(Body::empty())
+            .unwrap();
+        let res = router().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     /// `/health` is the one route that stays open, for probing before a token.

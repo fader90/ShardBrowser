@@ -5,7 +5,7 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.7.67";
+  const ASSISTANT_VERSION = "1.7.69";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
@@ -2025,11 +2025,31 @@
     return remoteSync.enabled ? `remote:${remoteSync.accountId}:${Boolean(remoteSync.ready)}` : "local";
   }
 
+  function customerSearchKeyForRow(row, name, profileKeys) {
+    const profile = contactProfileForRow(row, name);
+    if (profile) {
+      const key = profileKeys?.get(profile);
+      if (key) return key;
+    }
+    const raw = row.getAttribute("data-id") || row.querySelector("[data-id]")?.getAttribute("data-id") || "";
+    const jid = canonicalSyncJid(raw);
+    if (jid) return `wa:${jid}`;
+    const phone = cleanConversationTitle(name).replace(/\D/g, "");
+    if (isPhoneTitle(name) && phone) return `phone:${phone}`;
+    return contactRowKeys(row, name)[0] || "";
+  }
+
   function customerSearchIndex() {
     const scope = customerSearchScope();
+    const nativeRows = typeof document === "undefined" ? [] : contactListRows();
+    const rowsSignature = nativeRows.map(row => [
+      row.getAttribute("data-id") || row.querySelector("[data-id]")?.getAttribute("data-id") || "",
+      nativeTitleText(titleTextElement(contactRowTitle(row))),
+    ].join("\u0000")).join("\u0001");
     if (customerSearchCache?.profiles === contactProfiles && customerSearchCache.tags === tagCatalog
       && customerSearchCache.chats === remoteSync.chats && customerSearchCache.revision === customerSearchRevision
-      && customerSearchCache.scope === scope && customerSearchCache.modeReady === contactStoreModeReady) return customerSearchCache;
+      && customerSearchCache.scope === scope && customerSearchCache.modeReady === contactStoreModeReady
+      && customerSearchCache.rowsSignature === rowsSignature) return customerSearchCache;
     const tags = new Map(tagCatalog.map(tag => [tag.id, tag.name]));
     const chats = new Map((remoteSync.chats || []).map(chat => [`wa:${chat.id}`, chat.name]));
     const byProfile = new WeakMap();
@@ -2050,8 +2070,47 @@
         byProfile.set(profile, entry);
       }
     }
-    entries.sort((a, b) => (b.profile.updatedAt || 0) - (a.profile.updatedAt || 0) || a.key.localeCompare(b.key));
-    customerSearchCache = {profiles:contactProfiles, tags:tagCatalog, chats:remoteSync.chats, revision:customerSearchRevision, scope, modeReady:contactStoreModeReady, entries, byProfile, queryKey:null, matches:[]};
+    const byKey = new Map(entries.map(entry => [entry.key, entry]));
+    const profileKeys = new WeakMap(Object.entries(contactProfiles).map(([key, profile]) => [profile, key]));
+    const addNativeCandidate = (key, nativeName) => {
+      if (!key) return;
+      const existing = byKey.get(key);
+      if (existing) {
+        if (nativeName && nativeName !== existing.profile?.name
+          && !existing.fields.some(field => field.label === "原名称" && field.value === nativeName)) {
+          const field = {label:"原名称",value:nativeName,text:normalizeCustomerSearchText(nativeName)};
+          existing.fields.push(field);
+          existing.text += " " + field.text;
+        }
+        return;
+      }
+      const profile = contactProfiles[key] || null;
+      const phone = key.match(/^wa:(\d+)@(?:c\.us|s\.whatsapp\.net)$/)?.[1]
+        || (isPhoneTitle(nativeName) ? cleanConversationTitle(nativeName).replace(/\D/g, "") : "");
+      const fields = [
+        ["姓名", profile?.name || nativeName], ["备注", profile?.note], ["原名称", ""],
+        ["手机号", phone ? "+" + phone : ""], ["来源", profile?.source],
+        ["阶段", profile?.stage], ["意向", profile?.intent],
+        ["标签", (profile?.tagIds || []).map(id => tags.get(id) || "").join(" ")],
+      ].filter(([, value]) => value).map(([label, value]) => ({label, value, text:normalizeCustomerSearchText(value)}));
+      const entry = {key, profile, nativeName, displayName:profile?.name || nativeName || phone, phone, fields, text:fields.map(field => field.text).join(" ")};
+      byKey.set(key, entry);
+      entries.push(entry);
+      if (profile) byProfile.set(profile, entry);
+    };
+    if (contactStoreModeReady && (!remoteSync.enabled || remoteSync.ready)) {
+      for (const chat of remoteSync.chats || []) {
+        const jid = canonicalSyncJid(chat.id);
+        if (jid) addNativeCandidate("wa:" + jid, chat.name || "");
+      }
+      for (const row of nativeRows) {
+        const title = contactRowTitle(row);
+        const name = nativeTitleText(titleTextElement(title));
+        if (name) addNativeCandidate(customerSearchKeyForRow(row, name, profileKeys), name);
+      }
+    }
+    entries.sort((a, b) => (b.profile?.updatedAt || 0) - (a.profile?.updatedAt || 0) || a.key.localeCompare(b.key));
+    customerSearchCache = {profiles:contactProfiles, tags:tagCatalog, chats:remoteSync.chats, revision:customerSearchRevision, scope, modeReady:contactStoreModeReady, rowsSignature, entries, byProfile, byKey, queryKey:null, matches:[]};
     return customerSearchCache;
   }
 
@@ -2099,34 +2158,37 @@
     if (index.queryKey === queryKey) return index.matches;
     const matches = [];
     for (const entry of index.entries) {
-      if (tagId && !entry.profile.tagIds?.includes(tagId)) continue;
+      if (tagId && !entry.profile?.tagIds?.includes(tagId)) continue;
       const match = matchCustomerSearch(entry, normalized, exact);
       if (match) matches.push({...entry, ...match});
     }
-    if (normalized) matches.sort((a, b) => b.score - a.score || (b.profile.updatedAt || 0) - (a.profile.updatedAt || 0));
+    if (normalized) matches.sort((a, b) => b.score - a.score || (b.profile?.updatedAt || 0) - (a.profile?.updatedAt || 0));
     index.queryKey = queryKey;
     index.matches = matches;
     return matches;
   }
 
   function selectSavedCustomer(key) {
-    if (!contactProfiles[key] || (remoteSync.enabled && !remoteSync.ready)) return false;
+    if ((!contactProfiles[key] && !customerSearchIndex().byKey.has(key)) || (remoteSync.enabled && !remoteSync.ready)) return false;
     customerSelection = {key, account:remoteSync.enabled ? remoteSync.accountId : "local"};
     customerSections.add("profile");
     return true;
   }
 
   async function locateSavedCustomer(key, scope = customerSearchScope(), stillCurrent = () => true) {
-    const valid = () => stillCurrent() && scope === customerSearchScope() && !runtimeState.invalidated && Boolean(contactProfiles[key]);
+    const valid = () => stillCurrent() && scope === customerSearchScope() && !runtimeState.invalidated
+      && (Boolean(contactProfiles[key]) || customerSearchIndex().byKey.has(key));
     if (!valid() || !selectSavedCustomer(key)) return "客户或账号已切换，请重新搜索。";
     const findRow = () => contactListRows().find(row => {
       const name = nativeTitleText(titleTextElement(contactRowTitle(row)));
-      return contactProfileForRow(row, name) === contactProfiles[key];
+      const profile = contactProfileForRow(row, name);
+      return (contactProfiles[key] && profile === contactProfiles[key])
+        || customerSearchKeyForRow(row, name, customerSearchIndex().byProfile) === key;
     });
     const reveal = row => {
       contactFilter = {query:"", tagId:""};
       scanContactList();
-      row.scrollIntoView?.({block:"nearest", behavior:"instant"});
+      row.scrollIntoView?.({block:"center", behavior:"instant"});
       row.classList.add("shardx-contact-row-target");
       clearTimeout(contactFilterFocusTimer);
       contactFilterFocusTimer = setTimeout(() => row.classList.remove("shardx-contact-row-target"), 1800);
@@ -2138,7 +2200,7 @@
     // WhatsApp virtualizes off-screen rows. Use its search to load the target,
     // then open only a row that resolves back to the selected stable customer key.
     const entry = customerSearchIndex().entries.find(item => item.key === key);
-    const term = entry?.phone || (remoteSync.chats || []).find(chat => `wa:${chat.id}` === key)?.name || contactProfiles[key].name;
+    const term = entry?.phone || entry?.nativeName || (remoteSync.chats || []).find(chat => "wa:" + canonicalSyncJid(chat.id) === key)?.name || contactProfiles[key]?.name;
     const nativeSearch = document.querySelector('#side [contenteditable="true"][role="textbox"], #side input[type="text"], #side input[type="search"]');
     if (term && nativeSearch) {
       nativeSearch.focus();
@@ -2170,6 +2232,7 @@
       if (found?.isConnected) return reveal(found);
     }
     if (!valid()) return "客户或账号已切换，请重新搜索。";
+    if (!contactProfiles[key]) return "会话暂未载入；已尝试使用手机号在 WhatsApp 中查找，请稍后重试。";
     panel.classList.remove("hidden");
     panel.querySelector('[data-tab="customer"]')?.click();
     renderCustomerManagement();
@@ -2218,7 +2281,7 @@
       clear.hidden = !input.value;
       if (!input.value.trim() || !contactStoreModeReady || (remoteSync.enabled && !remoteSync.ready)) { close(); return; }
       const matches = searchSavedCustomers(input.value, exact);
-      const html = matches.slice(0, limit).map(entry => `<button type="button" class="result" data-key="${escapeHtml(entry.key)}"><strong>${escapeHtml(entry.profile.name || entry.phone || entry.key)}</strong><small>${entry.phone ? escapeHtml(`+${entry.phone}`) + " · " : ""}${escapeHtml(entry.profile.stage || "")}</small>${entry.field ? `<small>${escapeHtml(entry.field.label)}：<mark>${escapeHtml(entry.field.value)}</mark></small>` : ""}</button>`).join("")
+      const html = matches.slice(0, limit).map(entry => `<button type="button" class="result" data-key="${escapeHtml(entry.key)}"><strong>${escapeHtml(entry.profile?.name || entry.displayName || entry.nativeName || entry.phone || entry.key)}</strong><small>${entry.phone ? escapeHtml(`+${entry.phone}`) + " · " : ""}${escapeHtml(entry.profile?.stage || "WhatsApp会话")}</small>${entry.field ? `<small>${escapeHtml(entry.field.label)}：<mark>${escapeHtml(entry.field.value)}</mark></small>` : ""}</button>`).join("")
         + (matches.length > limit ? '<button type="button" data-more>显示更多客户</button>' : "");
       if (html !== rendered) { results.innerHTML = html; rendered = html; }
       const message = matches.length ? `找到 ${matches.length} 位客户 · 点击打开并定位会话` : "未找到匹配客户；可尝试姓名、备注或手机号尾号4位";

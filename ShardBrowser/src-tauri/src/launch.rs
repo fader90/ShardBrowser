@@ -10,6 +10,8 @@ use std::process::Stdio;
 
 static EMBEDDED_EXTENSION: Dir<'_> =
     include_dir!("$CARGO_MANIFEST_DIR/browser-extension/shardx-web-assistant");
+static EMBEDDED_NOTIFICATION_BRIDGE: Dir<'_> =
+    include_dir!("$CARGO_MANIFEST_DIR/browser-extension/shardx-notification-bridge");
 
 const LAUNCH_GEO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const LAUNCH_UDP_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -177,6 +179,40 @@ fn extract_embedded_extension_at(root: &Path, version: &str) -> Result<PathBuf> 
     Ok(path)
 }
 
+fn stage_notification_bridge(
+    user_data_dir: &Path,
+    profile_id: &str,
+    port: u16,
+    token: &str,
+) -> Result<PathBuf> {
+    let path = user_data_dir.join("ShardXWhatsAppNotificationBridge");
+    if path.exists() {
+        std::fs::remove_dir_all(&path).context("replace profile WhatsApp notification bridge")?;
+    }
+    std::fs::create_dir_all(&path)
+        .context("create profile WhatsApp notification bridge")?;
+    for file in EMBEDDED_NOTIFICATION_BRIDGE.files() {
+        let destination = path.join(file.path());
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).context("create notification bridge directory")?;
+        }
+        std::fs::write(destination, file.contents())
+            .context("write notification bridge file")?;
+    }
+    let settings = serde_json::json!({
+        "enabled": true,
+        "port": port,
+        "profileId": profile_id,
+        "token": token,
+    });
+    std::fs::write(
+        path.join("settings.js"),
+        format!("globalThis.SHARDX_NOTIFICATION_SETTINGS = Object.freeze({settings});\n"),
+    )
+    .context("write notification bridge settings")?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod embedded_extension_tests {
     use super::*;
@@ -223,6 +259,30 @@ mod embedded_extension_tests {
             std::fs::read_to_string(rebuilt.join(".complete")).unwrap(),
             version
         );
+    }
+
+    #[test]
+    fn notification_bridge_is_profile_scoped_and_uses_a_fresh_runtime_token() {
+        let temp = TempDir::new();
+        let path = stage_notification_bridge(
+            &temp.0,
+            "profile-a",
+            41234,
+            "runtime-token-12345678901234567890",
+        )
+        .unwrap();
+        let settings = std::fs::read_to_string(path.join("settings.js")).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path.join("manifest.json")).unwrap()).unwrap();
+
+        assert!(settings.contains("\"port\":41234"));
+        assert!(settings.contains("\"profileId\":\"profile-a\""));
+        assert!(settings.contains("runtime-token-12345678901234567890"));
+        assert_eq!(manifest["background"]["service_worker"], "background.js");
+        assert!(manifest["host_permissions"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("http://127.0.0.1/*")));
     }
 }
 
@@ -378,7 +438,8 @@ pub async fn launch_profile_synced(
     let phase_started = std::time::Instant::now();
     // A profile made on another machine carries that machine's screen; on Win/Linux
     // the window has to fit this monitor. "real" mode skips — the core drops it anyway.
-    if settings::load()?.screen_resolution_mode.as_deref() != Some("real") {
+    let s = settings::load()?;
+    if s.screen_resolution_mode.as_deref() != Some("real") {
         if let Some(w) = crate::main_window() {
             crate::clamp_screen_to_real_display(&w, &mut raw);
         }
@@ -445,6 +506,14 @@ pub async fn launch_profile_synced(
     if !ext_paths.iter().any(|item| item == &path) {
         ext_paths.push(path.clone());
     }
+    let notification_token = if let Some(port) = crate::api::notification_port() {
+        let token = uuid::Uuid::new_v4().to_string();
+        let bridge = stage_notification_bridge(&udd, profile_id, port, &token)?;
+        ext_paths.push(bridge.display().to_string());
+        Some(token)
+    } else {
+        None
+    };
     eprintln!(
         "[launcher] loading {} extension(s); built-in path: {}",
         ext_paths.len(),
@@ -564,7 +633,6 @@ pub async fn launch_profile_synced(
     }
 
     // Screen resolution mode: presence-only switch to use host monitor.
-    let s = settings::load()?;
     if s.screen_resolution_mode.as_deref() == Some("real") {
         cmd.arg("--shardx-real-screen");
     }
@@ -641,7 +709,13 @@ pub async fn launch_profile_synced(
     }
     let spawn_started = std::time::Instant::now();
     let child = cmd.spawn().context("spawn niuniu")?;
-    let pid = Tracker::shared().track(profile_id.to_string(), child, stored.meta.temporary, proxy_shutdown);
+    let pid = Tracker::shared().track(
+        profile_id.to_string(),
+        child,
+        stored.meta.temporary,
+        proxy_shutdown,
+        notification_token,
+    );
     eprintln!(
         "[launcher] launch phase=spawn elapsed_ms={} total_ms={}",
         spawn_started.elapsed().as_millis(),

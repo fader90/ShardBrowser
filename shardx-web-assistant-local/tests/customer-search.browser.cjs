@@ -13,7 +13,7 @@ function production(name) {
 }
 const names=['cleanConversationTitle','normalizeContactKeyPart','isPhoneTitle','escapeHtml','canonicalSyncJid',
   'nativeTitleText','titleTextElement','contactRowTitle','contactListRows','contactProfileForRow',
-  'normalizeCustomerSearchText','customerSearchScope','customerSearchIndex','customerSearchNearWord',
+  'normalizeCustomerSearchText','customerSearchScope','customerSearchKeyForRow','customerSearchIndex','customerSearchNearWord',
   'matchCustomerSearch','searchSavedCustomers','selectSavedCustomer','locateSavedCustomer','mountCustomerSearch'];
 
 (async()=>{
@@ -39,7 +39,8 @@ const names=['cleanConversationTitle','normalizeContactKeyPart','isPhoneTitle','
       const remoteSync={enabled:true,ready:true,accountId:'10001@c.us',chats:[
         {id:'5218114663824@c.us',name:'SAMPLE Alice'}, {id:'8613812349082@c.us',name:'SAMPLE 李先生'},
         {id:'8613811112233@c.us',name:'SAMPLE 未加载客户'},
-        {id:'1112223334@c.us',name:'SAMPLE 同名'}, {id:'1112225555@c.us',name:'SAMPLE 同名'}, {id:'8613811116677@c.us',name:'SAMPLE 延迟客户'}]};
+        {id:'1112223334@c.us',name:'SAMPLE 同名'}, {id:'1112225555@c.us',name:'SAMPLE 同名'}, {id:'8613811116677@c.us',name:'SAMPLE 延迟客户'},
+        {id:'8613999912344@c.us',name:'+86 13999912344'}]};
       let contactProfiles={
         'wa:5218114663824@c.us':{name:'SAMPLE Alice',note:'SAMPLE 张女士 墨西哥',stage:'已联系',tagIds:['a']},
         'wa:8613812349082@c.us':{name:'SAMPLE 李先生',note:'SAMPLE 需回访',stage:'新客户',tagIds:[]},
@@ -48,21 +49,22 @@ const names=['cleanConversationTitle','normalizeContactKeyPart','isPhoneTitle','
         'wa:1112225555@c.us':{name:'SAMPLE 同名',note:'第二个',tagIds:[]},
         'wa:8613811116677@c.us':{name:'SAMPLE 延迟客户',note:'用于取消过期导航',tagIds:[]}};
       const panel=document.querySelector('#fixture-panel');
-      window.scanCalls=0;window.openedKeys=[];window.profileRenders=0;
+      window.scanCalls=0;window.openedKeys=[];window.profileRenders=0;window.scrollCalls=[];
       function scanContactList(){window.scanCalls++;}
       function renderCustomerManagement(){window.profileRenders++;panel.querySelector('.customer-name').textContent=contactProfiles[customerSelection.key]?.name || '';}
       ${names.map(production).join('\n')}
       function addRow(jid,name){const row=document.createElement('div');row.dataset.testid='cell-frame-container';row.dataset.id=jid;
+        row.scrollIntoView=options=>window.scrollCalls.push({jid,options});
         const title=document.createElement('div');title.dataset.testid='cell-frame-title';const span=document.createElement('span');span.title=name;span.textContent=name;title.append(span);row.append(title);
         row.addEventListener('click',()=>{window.openedKeys.push('wa:'+jid);document.querySelector('#main h2').textContent=name;});document.querySelector('#pane-side').append(row);}
       addRow('5218114663824@c.us','SAMPLE Alice');addRow('8613812349082@c.us','SAMPLE 李先生');
-      document.querySelector('#native-search').addEventListener('input',event=>{if(event.target.value==='8613811112233')setTimeout(()=>addRow('8613811112233@c.us','SAMPLE 未加载客户'),30);if(event.target.value==='8613811116677')setTimeout(()=>addRow('8613811116677@c.us','SAMPLE 延迟客户'),250);});
+      document.querySelector('#native-search').addEventListener('input',event=>{if(event.target.value==='8613811112233')setTimeout(()=>addRow('8613811112233@c.us','SAMPLE 未加载客户'),30);if(event.target.value==='8613811116677')setTimeout(()=>addRow('8613811116677@c.us','SAMPLE 延迟客户'),250);if(event.target.value==='8613999912344')setTimeout(()=>addRow('8613999912344@c.us','+86 13999912344'),30);});
       window.fixture={mountCustomerSearch,searchSavedCustomers,locateSavedCustomer,remoteSync,get controller(){return customerSearchController;},
         edit(){contactProfiles['wa:5218114663824@c.us'].note='SAMPLE 新备注';customerSearchRevision++;customerSearchController.refresh();},
         switchAccount(){remoteSync.accountId='10002@c.us';remoteSync.ready=false;contactProfiles={};customerSearchController.mount(document.querySelector('#pane-side'));},
         seedMany(){for(let i=0;i<200;i++)contactProfiles['wa:'+String(8613900000000+i)+'@c.us']={name:'SAMPLE 客户'+i,note:'SAMPLE 多结果',tagIds:[]};customerSearchRevision++;},
         injectMarkup(){contactProfiles['wa:5218114663824@c.us'].note='<img src=x onerror="window.injected=true">';customerSearchRevision++;},
-        addRow,selection(){return customerSelection;}};
+        addRow,selection(){return customerSelection;},scrollCalls(){return window.scrollCalls;}};
       mountCustomerSearch();
     `});
     const input=page.getByRole('searchbox',{name:'搜索客户资料',exact:true});
@@ -97,6 +99,18 @@ const names=['cleanConversationTitle','normalizeContactKeyPart','isPhoneTitle','
     await results.locator('[data-key="wa:8613811112233@c.us"]').click();
     await page.waitForFunction(()=>openedKeys.includes('wa:8613811112233@c.us'));
     assert.equal(await page.locator('#native-search').inputValue(),'8613811112233','offscreen navigation must search exact target number');
+    await input.fill('2344');
+    await page.waitForFunction(()=>document.querySelector('#shardx-customer-search').shadowRoot.querySelectorAll('[data-key]').length===1);
+    assert.equal(await results.locator('[data-key]').getAttribute('data-key'),'wa:8613999912344@c.us','an unprofiled chat from the native chat directory remains searchable');
+    assert.match(await results.innerText(),/12344/);
+    assert.equal(await page.evaluate(()=>contactProfiles['wa:8613999912344@c.us']),undefined,'search index must not create a customer profile');
+    await results.locator('[data-key=\"wa:8613999912344@c.us\"]').click();
+    await page.waitForFunction(()=>openedKeys.includes('wa:8613999912344@c.us'));
+    assert.equal(await page.evaluate(()=>fixture.scrollCalls().at(-1).options.block),'center','the selected chat row must be centered in the list');
+    await page.evaluate(()=>fixture.addRow('8613999912348@c.us','+86 13999912348'));
+    await input.fill('2348');
+    await page.waitForFunction(()=>document.querySelector('#shardx-customer-search').shadowRoot.querySelector('[data-key="wa:8613999912348@c.us"]'));
+    assert.equal(await results.locator('[data-key]').getAttribute('data-key'),'wa:8613999912348@c.us','a visible phone-only native row is indexed without profile metadata');
     await page.evaluate(()=>{fixture.addRow('1112223334@c.us','SAMPLE 同名');fixture.addRow('1112225555@c.us','SAMPLE 同名');});
     await input.fill('同名');await page.waitForFunction(()=>document.querySelector('#shardx-customer-search').shadowRoot.querySelectorAll('[data-key]').length===2);
     await results.locator('[data-key="wa:1112225555@c.us"]').click();

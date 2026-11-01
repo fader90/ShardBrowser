@@ -11,9 +11,11 @@ import { ExtensionsPage } from "../pages/extensions";
 import { BookmarksPage } from "../pages/bookmarks";
 import { TrashPage } from "../pages/trash";
 import { SettingsPage } from "../pages/settings";
+import { PatchLogPage } from "../pages/patchlog";
 import { useNav } from "../shared/model/navigation";
 import { useLauncherWarning } from "../shared/hooks/useLauncherWarning";
 import { LicenseNotice } from "../widgets/LicenseNotice/LicenseNotice";
+import { WhatsNewGate } from "../widgets/WhatsNewGate";
 import packageInfo from "../../package.json";
 
 export function App() {
@@ -25,6 +27,7 @@ export function App() {
     <>
       <TitleBar />
       <HelperWatcher />
+      <WhatsNewGate />
       <FirstRunGate>
         <div
           className="grid overflow-hidden bg-bg-weak-50 [grid-template-columns:240px_1fr] [@media(min-width:1700px)]:[grid-template-columns:280px_1fr]"
@@ -39,6 +42,7 @@ export function App() {
             {section === "extensions" && <ExtensionsPage />}
             {section === "bookmarks" && <BookmarksPage />}
             {section === "trash" && <TrashPage />}
+            {section === "patchlog" && <PatchLogPage />}
             {section === "settings" && <SettingsPage />}
           </main>
           <div

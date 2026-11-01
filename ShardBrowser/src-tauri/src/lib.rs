@@ -8,6 +8,7 @@ mod bookmarks;
 mod chain_proxy;
 mod proxy_engine;
 mod brand_browser;
+mod browser_notifications;
 mod cdp;
 mod cookies;
 mod db;
@@ -2445,6 +2446,14 @@ pub fn run() {
             }
 
             // API task on the shared tokio runtime.
+            match api::start_notification_server() {
+                Ok(port) => eprintln!(
+                    "[launcher] browser notifications listening on 127.0.0.1:{port}"
+                ),
+                Err(e) => eprintln!(
+                    "[launcher] browser notification server failed to start: {e}"
+                ),
+            }
             match settings::ensure_secret() {
                 Ok(s) if s.api_enabled => {
                     let (secret, port) = (s.api_secret.clone(), s.api_port);

@@ -15,7 +15,9 @@ use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 mod pe;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const BRANDING_VERSION: &str = "niuniu-browser-brand-v6-macos";
+#[cfg(not(any(windows, target_os = "macos")))]
 const BRANDING_VERSION: &str = "niuniu-browser-brand-v5";
 #[cfg(windows)]
 const BRANDING_VERSION: &str = "niuniu-browser-brand-v7-windows";
@@ -77,6 +79,7 @@ pub fn ensure_current() -> Result<()> {
     {
         let app = prepare_macos_bundle(&current)?;
         ensure!(app.is_dir(), "niuniu browser app bundle is missing");
+        install_macos_dock_tile_plugin(&app)?;
         sign_macos_bundle(&app)?;
     }
 
@@ -728,6 +731,70 @@ fn prepare_macos_bundle(root: &Path) -> Result<std::path::PathBuf> {
     Ok(branded)
 }
 
+#[cfg(target_os = "macos")]
+fn install_macos_dock_tile_plugin(app: &Path) -> Result<()> {
+    const PLUGIN_NAME: &str = "ShardXDockBadge.docktileplugin";
+    const PLUGIN_SOURCE: &[u8] = include_bytes!("../resources/ShardXDockBadge.m");
+    const PLUGIN_INFO: &[u8] = include_bytes!("../resources/ShardXDockBadge-Info.plist");
+
+    let app_info = app.join("Contents/Info.plist");
+    let existing = std::process::Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", "Print :NSDockTilePlugIn"])
+        .arg(&app_info)
+        .output()
+        .context("read browser Dock tile plugin setting")?;
+    if existing.status.success() {
+        let current = String::from_utf8_lossy(&existing.stdout).trim().to_string();
+        if current != PLUGIN_NAME {
+            eprintln!("[niuniu] keeping existing Dock tile plugin {current}");
+            return Ok(());
+        }
+    } else {
+        let inserted = std::process::Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", &format!("Add :NSDockTilePlugIn string {PLUGIN_NAME}")])
+            .arg(&app_info)
+            .output()
+            .context("configure browser Dock tile plugin")?;
+        ensure!(inserted.status.success(), "could not configure browser Dock tile plugin: {}", String::from_utf8_lossy(&inserted.stderr).trim());
+    }
+
+    let plugin_contents = app
+        .join("Contents/PlugIns")
+        .join(PLUGIN_NAME)
+        .join("Contents");
+    let macos_dir = plugin_contents.join("MacOS");
+    fs::create_dir_all(&macos_dir).context("create browser Dock tile plugin bundle")?;
+    fs::write(plugin_contents.join("Info.plist"), PLUGIN_INFO)
+        .context("write browser Dock tile plugin manifest")?;
+    let executable = macos_dir.join("ShardXDockBadge");
+    let mut compiler = std::process::Command::new("clang")
+        .args([
+            "-dynamiclib",
+            "-fobjc-arc",
+            "-mmacosx-version-min=11.0",
+            "-framework",
+            "AppKit",
+            "-framework",
+            "Foundation",
+            "-o",
+        ])
+        .arg(&executable)
+        .args(["-x", "objective-c", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("compile browser Dock tile plugin")?;
+    compiler
+        .stdin
+        .take()
+        .context("open Dock tile plugin compiler input")?
+        .write_all(PLUGIN_SOURCE).context("write Dock tile plugin source")?;
+    let output = compiler.wait_with_output().context("finish Dock tile plugin compiler")?;
+    ensure!(output.status.success(), "Dock tile plugin compilation failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+    Ok(())
+}
+
 fn sign_macos_bundle(app: &Path) -> Result<()> {
     let output = std::process::Command::new("codesign")
         .args([
@@ -859,6 +926,38 @@ fn update_windows_icon(executable: &Path, ico: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn browser_dock_badge_plugin_compiles_and_is_registered_in_the_bundle() {
+        let root = std::env::temp_dir()
+            .join(format!("niuniu-dock-plugin-test-{}", uuid::Uuid::new_v4()));
+        let app = root.join("niuniu.app");
+        let contents = app.join("Contents");
+        fs::create_dir_all(&contents).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            br#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.niuniu.browser</string></dict></plist>"#,
+        )
+        .unwrap();
+
+        install_macos_dock_tile_plugin(&app).unwrap();
+        let plugin = contents.join(
+            "PlugIns/ShardXDockBadge.docktileplugin/Contents/MacOS/ShardXDockBadge",
+        );
+        assert!(plugin.is_file());
+        let setting = std::process::Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :NSDockTilePlugIn"])
+            .arg(contents.join("Info.plist"))
+            .output()
+            .unwrap();
+        assert!(setting.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&setting.stdout).trim(),
+            "ShardXDockBadge.docktileplugin"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn png_icon_resource_is_replaced_and_pack_round_trips() {

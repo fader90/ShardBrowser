@@ -11,8 +11,9 @@ function functionSource(name) {
   assert.ok(start >= 0, `production function ${name}`);
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 }
-const functions = ['cleanConversationTitle', 'isPhoneTitle', 'normalizeCustomerSearchText', 'customerSearchScope',
-  'customerSearchIndex', 'customerSearchNearWord', 'matchCustomerSearch', 'searchSavedCustomers', 'selectSavedCustomer'];
+const functions = ['cleanConversationTitle', 'isPhoneTitle', 'canonicalSyncJid', 'normalizeContactKeyPart', 'contactRowKeys',
+  'normalizeCustomerSearchText', 'customerSearchScope', 'customerSearchIndex', 'customerSearchNearWord',
+  'matchCustomerSearch', 'searchSavedCustomers', 'selectSavedCustomer'];
 function fixture() {
   const c = vm.createContext({
     contactSearchCache:null, customerSearchCache:null, customerSearchRevision:0, contactStoreModeReady:true,
@@ -44,6 +45,19 @@ test('完整手机号忽略国际前缀符号和分隔符，支持连续片段�
     assert.deepEqual(keys(c.searchSavedCustomers(query)), ['wa:5218114663824@c.us'], query);
   }
   assert.deepEqual(keys(c.searchSavedCustomers('9082')), ['wa:8613812349082@c.us'], 'LID和群组ID不能冒充手机号');
+});
+
+test('没有客户资料的 WhatsApp 会话仍按手机号、尾号和原生显示名搜索，并可稳定选中', () => {
+  const c = fixture();
+  c.remoteSync.chats = [...c.remoteSync.chats, {id:'8613999912344@c.us',name:'+86 13999912344'}];
+  for (const query of ['8613999912344', '+86 139 9991 2344', '2344']) {
+    assert.deepEqual(keys(c.searchSavedCustomers(query)), ['wa:8613999912344@c.us'], query);
+  }
+  assert.equal(c.searchSavedCustomers('2344', true).length, 1);
+  assert.equal(c.searchSavedCustomers('13999').length, 1);
+  assert.equal(c.selectSavedCustomer('wa:8613999912344@c.us'), true);
+  assert.equal(c.customerSelection.key, 'wa:8613999912344@c.us');
+  assert.equal(c.contactProfiles['wa:8613999912344@c.us'], undefined, 'search must not create a customer profile');
 });
 
 test('精准模式匹配整字段，4位手机号按尾号精准匹配', () => {
@@ -80,6 +94,7 @@ test('相同快照和查询复用索引与结果，资料编辑和远程快照�
   assert.equal(c.searchSavedCustomers('新备注').length, 1);
   assert.notStrictEqual(c.customerSearchIndex(), index);
   c.contactProfiles={};
+  c.remoteSync.chats=[];
   assert.equal(c.searchSavedCustomers('Alice').length, 0);
 });
 
@@ -89,7 +104,7 @@ test('账号切换、未完成初始化和远程未就绪不返回旧账号资�
   c.remoteSync.ready=false;
   assert.equal(c.searchSavedCustomers('Alice').length, 0);
   assert.equal(c.selectSavedCustomer('wa:5218114663824@c.us'), false);
-  c.remoteSync.accountId='10002@c.us';c.remoteSync.ready=true;c.contactProfiles={};
+  c.remoteSync.accountId='10002@c.us';c.remoteSync.ready=true;c.contactProfiles={};c.remoteSync.chats=[];
   assert.equal(c.searchSavedCustomers('Alice').length, 0);
   c.contactStoreModeReady=false;
   assert.equal(c.customerSearchIndex().entries.length, 0);
