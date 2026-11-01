@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "ShardX WhatsApp Notifications",
+  "name": "niuniu",
   "version": "1.0.0",
-  "description": "Reports WhatsApp Web unread message counts to the ShardX browser window.",
+  "description": "Shows WhatsApp Web unread message counts on the browser icon.",
   "host_permissions": [
     "http://127.0.0.1/*"
   ],

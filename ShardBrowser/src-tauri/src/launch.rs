@@ -278,6 +278,13 @@ mod embedded_extension_tests {
         assert!(settings.contains("\"port\":41234"));
         assert!(settings.contains("\"profileId\":\"profile-a\""));
         assert!(settings.contains("runtime-token-12345678901234567890"));
+        assert_eq!(manifest["name"], "niuniu");
+        assert_eq!(
+            manifest["description"],
+            "Shows WhatsApp Web unread message counts on the browser icon."
+        );
+        assert!(!manifest["name"].as_str().unwrap().contains("ShardX"));
+        assert!(!manifest["description"].as_str().unwrap().contains("ShardX"));
         assert_eq!(manifest["background"]["service_worker"], "background.js");
         assert!(manifest["host_permissions"]
             .as_array()
