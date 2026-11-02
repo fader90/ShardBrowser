@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>niuniu · 客户资料中心</title>
-  <link rel="icon" href="/admin/favicon.svg?v=1.6.42" type="image/svg+xml">
-  <link rel="stylesheet" href="/admin/admin.css?v=1.6.42">
-  <script src="/admin/admin.js?v=1.6.42" defer></script>
+  <link rel="icon" href="/admin/favicon.svg?v=1.6.45" type="image/svg+xml">
+  <link rel="stylesheet" href="/admin/admin.css?v=1.6.45">
+  <script src="/admin/admin.js?v=1.6.45" defer></script>
 </head>
 <body data-authenticated="false">
   <a class="skip" href="#main-content">跳到主要内容</a>
@@ -27,7 +27,7 @@
         <div class="account-heading"><h2 id="accounts-title">登录账号</h2><span id="account-count" class="count"></span></div>
         <form id="account-form" class="search"><label class="sr-only" for="account-query">查找登录账号或所属客户</label><input type="search" id="account-query" maxlength="300" placeholder="账号 / 客户 / 手机号"><button type="submit" aria-label="搜索登录账号">⌕</button></form>
         <div id="accounts" class="account-list" aria-label="登录账号列表"></div><button id="accounts-retry" class="more" hidden>重试读取账号</button><button id="more-accounts" class="more" hidden>加载更多账号</button>
-        <p class="sidebar-note">选择账号后，资料和聊天均在该账号范围内查询。</p>
+        <p class="sidebar-note">选择账号后，资料和聊天均在该账号范围内查询。封号、退出或网页清空不会删除服务器已备份记录；旧账号仍可在这里查看。</p>
       </aside>
       <div class="workspace-main">
         <h1 id="console-title" class="sr-only">客户资料</h1><span id="view-caption" class="sr-only">CUSTOMERS</span>
@@ -91,6 +91,12 @@
               <p class="hint">三套连接独立配置。客户资料与聊天备份共用资料同步连接。</p>
               <div id="connections-status" role="status" aria-live="polite">等待连接状态。</div>
               <div id="connections-list"></div>
+            </section>
+            <section class="connection-overview" aria-labelledby="snapshots-title">
+              <div class="config-card-heading"><div><p class="eyebrow">DATABASE SNAPSHOTS</p><h4 id="snapshots-title">聊天数据快照</h4></div><div><button id="snapshots-reload" class="secondary" type="button">刷新快照状态</button> <button id="snapshots-create" type="button">立即创建快照</button></div></div>
+              <p class="hint">启动、首次聊天上传后和定时保存可完整恢复的快照；内容压缩去重，旧记录不自动删除。日志仅记录备份事件，不能代替数据库。快照仅包含已上传数据。下载时一并保留 objects 共享数据块，或先导出独立备份包；请另存异机副本。</p>
+              <p id="snapshots-status" role="status" aria-live="polite">等待快照状态。</p>
+              <div id="snapshots-list"></div>
             </section>
             <div class="config-mode-switch" role="tablist" aria-label="配置编辑方式">
               <button id="config-form-mode" class="mode-button is-active" type="button" role="tab" aria-selected="true" aria-controls="config-explicit-view">显式配置</button>

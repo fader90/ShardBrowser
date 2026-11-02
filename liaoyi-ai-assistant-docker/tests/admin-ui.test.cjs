@@ -25,6 +25,7 @@ function boot(override) {
     let data=override?await override(route,body):undefined;
     if(data===undefined){
       if(route==='connections')data={reports:[]};
+      if(route==='snapshots')data={enabled:true,intervalMinutes:60,directory:'/snapshots',total:1,recent:[{name:'snapshot-test',createdAt:'2026-11-02T00:00:00Z',sha256:'abc',bytes:1000}]};
       if(route==='overview')data={workspace:'default',accountCount:2,conversationCount:2,messageCount:104,lastBackupAt:Date.now()};
       if(route==='runtime-config')data={pathConfigured:true,stale:false,config:{ai:{contextMessageCount:'all'},backup:{enabled:true,autoBackup:true,intervalSeconds:5}}};
       if(route==='secrets')data={pathConfigured:true,stale:false,configured:{},overridden:{}};
@@ -439,4 +440,41 @@ test('后台私有编辑取消不写入；退出清空私有草稿并关闭窗�
     assert.equal(f.$('private-editor').open,false);assert.equal(f.$('private-editor-fields').textContent,'');
     assert.doesNotMatch(f.$('accounts').textContent,/敏感草稿/);
   }finally{f.dom.window.close();}
+});
+
+test('聊天历史版本按需读取并转义旧正文与译文，快捷跳转只计当前消息',async()=>{
+ const f=boot((route,body)=>{
+  if(route==='messages')return {accountId:body.accountId,chatId:chat,messages:Array.from({length:100},(_,i)=>({id:'m'+i,text:'当前正文'+i,direction:'incoming',historyCount:i===0?1:0})),total:102,cursor:100,hasMore:true,customer:{accountId:body.accountId,chatId:chat,profile:{},tags:[]}};
+  if(route==='message-history')return {versions:[{versionId:1,capturedAt:123,message:{id:'m0',direction:'incoming',text:'修改前正文<script>alert(1)</script>',translations:[{label:'旧译文',text:'Hola anterior'}]}}],total:1,cursor:1,hasMore:false};
+ });try{
+  await f.login();
+  f.$('open-messages').click();await wait(()=>f.calls.some(c=>c.route==='messages' && c.body.latest) && !f.w.document.querySelector('[data-message-jump="10"]').disabled);
+  assert.equal(f.calls.filter(c=>c.route==='message-history').length,0);
+  const history=f.$('messages').querySelector('.message-history');history.open=true;history.dispatchEvent(new f.w.Event('toggle'));
+  await wait(()=>history.textContent.includes('Hola anterior'));
+  assert.match(history.textContent,/修改前正文/);assert.equal(history.querySelector('script'),null);
+  const request=f.calls.find(c=>c.route==='message-history');assert.equal(request.body.accountId,a);assert.equal(request.body.chatId,chat);assert.equal(request.body.messageId,'m0');
+  assert.equal(history.querySelector('button').hidden,true);
+  // Expanded versions are not live chat rows for the +/-10/20/30 shortcuts.
+  const messages=f.$('messages');let jumpedTop;
+  messages.getBoundingClientRect=()=>({top:0});
+  [...messages.children].forEach((item,i)=>{item.getBoundingClientRect=()=>({top:i*100,bottom:(i+1)*100});});
+  messages.scrollTo=options=>{jumpedTop=options.top;};
+  f.w.document.querySelector('[data-message-jump="10"]').click();await wait(()=>jumpedTop!==undefined);
+  assert.equal(jumpedTop,1000);
+ }finally{f.dom.window.close();}
+});
+
+
+test('快照面板展示目录、时间、失败状态；手动创建、关闭和退出清理',async()=>{
+ let enabled=true;const f=boot((route,body)=>route==='snapshots'?{storageMode:'compressed-dedup',enabled,intervalMinutes:60,total:2,directory:'/snapshots',eventLog:'/snapshots/events/backup-events.jsonl',lastErrorCode:body.create?'':'ENOSPC',recent:[{name:'snapshot-real',createdAt:'2026-11-02T00:00:00Z',sha256:'a'.repeat(64),bytes:4096,addedBytes:128}]}:undefined);
+ try{
+  await f.login();f.$('config-nav').click();await wait(()=>f.$('snapshots-status').textContent.includes('ENOSPC'));
+  assert.match(f.$('snapshots-list').textContent,/snapshot-real|snapshot/);
+  assert.match(f.$('snapshots-list').textContent,/4096|4,096/);assert.match(f.$('snapshots-status').textContent,/压缩去重/);assert.match(f.$('snapshots-list').textContent,/新增压缩块 128 字节/);
+  await wait(()=>!f.$('snapshots-create').disabled);f.$('snapshots-create').click();await wait(()=>f.calls.some(c=>c.route==='snapshots'&&c.body.create===true));await wait(()=>!f.$('snapshots-status').textContent.includes('ENOSPC') && !f.$('snapshots-reload').disabled);
+  enabled=false;f.$('snapshots-reload').click();await wait(()=>f.$('snapshots-status').textContent.includes('已关闭'));
+  assert.equal(f.$('snapshots-create').disabled,true);
+  f.$('logout').click();assert.equal(f.$('snapshots-list').textContent,'');
+ }finally{f.dom.window.close();}
 });

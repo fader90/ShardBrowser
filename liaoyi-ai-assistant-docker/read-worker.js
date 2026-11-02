@@ -25,7 +25,7 @@ if(!isMainThread){
       let result;
       if(method==='publicChats')result=store.chats(...args);
       else if(method==='publicMessages')result=store.messages(...args);
-      else if(['overview','accounts','chats','customers','customer','messages'].includes(method))result=admin[method](...args);
+      else if(['overview','accounts','chats','customers','customer','messages','messageHistory'].includes(method))result=admin[method](...args);
       else throw Object.assign(new Error('查询接口不存在'),{statusCode:400});
       parentPort.postMessage({id,result});
     }catch(error){parentPort.postMessage({id,error:{message:error.statusCode?error.message:'读取备份失败',statusCode:error.statusCode || 500}});}

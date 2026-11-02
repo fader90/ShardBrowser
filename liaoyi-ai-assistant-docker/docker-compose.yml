@@ -10,6 +10,12 @@ services:
     # 默认只监听本机；公网必须放在 HTTPS 反向代理后面。
     ports:
       - "${PUBLISH_ADDRESS:-127.0.0.1}:${PUBLISH_PORT:-8787}:8787"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    stop_grace_period: 30s
     # 下列带“冷启动”性质的环境变量改变后需要 --force-recreate；热配置请改挂载目录中的文件。
     environment:
       CACHE_API_TOKEN: ${CACHE_API_TOKEN:?请在 .env 中设置 CACHE_API_TOKEN}
@@ -50,12 +56,17 @@ services:
       RUNTIME_CONFIG_PATH: /app/config/host/config/runtime.json
       # 工作空间影响所有客户/聊天归属，启动固定；变更后需重建容器，旧数据不会自动迁移。
       WORKSPACE_ID: ${WORKSPACE_ID:-default}
+      BACKUP_SNAPSHOT_ENABLED: ${BACKUP_SNAPSHOT_ENABLED:-true}
+      BACKUP_SNAPSHOT_INTERVAL_MINUTES: ${BACKUP_SNAPSHOT_INTERVAL_MINUTES:-60}
+      BACKUP_SNAPSHOT_DIR: /snapshots
       CACHE_DEFAULT_TTL_DAYS: ${CACHE_DEFAULT_TTL_DAYS:-15}
       CACHE_MAX_ENTRIES_PER_NAMESPACE: ${CACHE_MAX_ENTRIES_PER_NAMESPACE:-100000}
     volumes:
       # bind mount 保存在宿主机目录。删除或重建容器不会删除数据库。
       # 本部署目录 /app/ws-ai-docker/liaoyi-ai-assistant-docker 默认对应 /app/ws-ai-docker/data。
       - ${DATA_DIR:-../data}:/data
+      # 独立宿主机快照目录；不与部署代码或主数据库混放。
+      - ${SNAPSHOT_DATA_DIR:-../snapshots}:/snapshots
       # 整个目录挂载支持编辑器原子替换 .env/runtime.json；不是从该路径执行代码。
       # 此目录包含 .env/runtime.json，仅允许受管理令牌保护的接口修改白名单配置；不通过HTTP公开文件。
       - .:/app/config/host

@@ -1,6 +1,6 @@
 {
   "name": "liaoyi-ai-gateway",
-  "version": "1.6.42",
+  "version": "1.6.45",
   "private": true,
   "type": "module",
   "scripts": {

@@ -9,6 +9,7 @@ import { createConnectionReports } from "./connections.js";
 import { createRuntimeConfig, validateConfig, backupPolicy, resolveAiPrompt } from "./runtime-config.js";
 import { translateText } from "./translation.js";
 import { ReadWorker } from "./read-worker.js";
+import { SnapshotService, snapshotSettings } from "./snapshots.js";
 import { fetchWithSocks5, socks5ProxyStatus } from "./proxy.js";
 import { validBearer, createAuthGuard, createCaptchaGuard, allowAdminOrigin } from "./security.js";
 
@@ -17,7 +18,7 @@ const GOOGLE_CLOUD_TTS_PROVIDER = "google-cloud";
 const OPENAI_RESPONSES_PROVIDER = "openai-responses";
 const OPENAI_CHAT_PROVIDER = "openai-chat";
 const PROVIDERS = new Set([GEMINI_PROVIDER, OPENAI_RESPONSES_PROVIDER, OPENAI_CHAT_PROVIDER]);
-const SERVICE_VERSION = "1.6.42";
+const SERVICE_VERSION = "1.6.45";
 const runtime = createRuntimeConfig(process.env.RUNTIME_CONFIG_PATH || "");
 
 const PORT = normalizeInteger(process.env.PORT, 8787, 1, 65535);
@@ -106,6 +107,7 @@ const permanentStore = createStore(db, process.env.WORKSPACE_ID || "default");
 const adminWriter = createAdminWriter(db, process.env.WORKSPACE_ID || "default");
 const connectionReports = createConnectionReports(db, process.env.WORKSPACE_ID || "default");
 const adminReader = new ReadWorker(DB_PATH,process.env.WORKSPACE_ID || "default");
+const snapshots = new SnapshotService(DB_PATH,snapshotSettings(process.env,DB_PATH),logEvent);
 const adminAssets = new Map([
   ["/admin/",["index.html","text/html; charset=utf-8"]],
   ["/admin/admin.css",["admin.css","text/css; charset=utf-8"]],
@@ -204,6 +206,7 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
       if(!body || typeof body!=="object" || Array.isArray(body))throw createHttpError(400,"查询参数必须为对象");
       let data;
       if(url.pathname==="/admin/api/overview")data=await adminReader.query("overview",[]);
+      else if(url.pathname==="/admin/api/snapshots")data=body.create===true?await snapshots.run():await snapshots.status();
       else if(url.pathname==="/admin/api/connections")data=connectionReports.list(body.accountId);
       else if(url.pathname==="/admin/api/runtime-config"){
         if(request.method==="POST" && body.config)data=runtime.saveEditable(body.config);
@@ -239,6 +242,7 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
       else if(url.pathname==="/admin/api/customers")data=await adminReader.query("customers",[body.accountId,body]);
       else if(url.pathname==="/admin/api/customer")data={customer:await adminReader.query("customer",[body.accountId,body.chatId])};
       else if(url.pathname==="/admin/api/messages")data=await adminReader.query("messages",[body.accountId,body.chatId,body]);
+      else if(url.pathname==="/admin/api/message-history")data=await adminReader.query("messageHistory",[body.accountId,body.chatId,body]);
       else {sendJson(response,404,{ok:false,error:"管理接口不存在"});return;}
       sendJson(response,200,{ok:true,...data});
     } catch(error) {sendJson(response,Number(error.statusCode) || 500,{ok:false,error:error.statusCode?error.message:"读取备份失败"});}
@@ -278,7 +282,9 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
           if (!policy.includeAttachments) delete value.attachments;
           return value;
         });
-        sendJson(response,200,{ok:true,...permanentStore.backup(body.accountId,body.chatId,body.name,messages,body.capturedAt)});
+        const result=permanentStore.backup(body.accountId,body.chatId,body.name,messages,body.capturedAt);
+        snapshots.recordBackup({accountId:body.accountId,written:result.written,count:messages.length});
+        sendJson(response,200,{ok:true,...result});
       } else if (url.pathname === "/v1/chats/list") sendJson(response,200,{ok:true,...await adminReader.query("publicChats",[body.accountId,body.after,body])});
       else sendJson(response,200,{ok:true,...await adminReader.query("publicMessages",[body.accountId,body.chatId,body.after,body])});
       return;
@@ -457,6 +463,8 @@ server.requestTimeout=30000;
 server.keepAliveTimeout=5000;
 server.maxHeadersCount=100;
 server.maxRequestsPerSocket=1000;
+// Capture the existing database before accepting new uploads; failures stay visible in admin/logs.
+await snapshots.start().catch(()=>logEvent("snapshot_start_failed",{code:"WORKER_UNAVAILABLE"}));
 server.listen(PORT, "0.0.0.0", () => {
   logEvent("service_started", {
     port: PORT,
@@ -474,7 +482,8 @@ cleanupTimer.unref();
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
-    server.close(() => {
+    server.close(async () => {
+      await snapshots.close();
       void adminReader.close();
       db.close();
       process.exit(0);

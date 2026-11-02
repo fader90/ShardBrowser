@@ -161,6 +161,20 @@ export function createAdminStore(db, workspace, store) {
         })};
     },
     chats(accountId, value = {}) {return {accountId:canonicalJid(accountId),...store.chats(accountId,value.after,value)};},
-    messages(accountId, chatId, value = {}) {return {accountId:canonicalJid(accountId),...store.messages(accountId,chatId,value.after,value),customer:this.customer(accountId,chatId)};},
+    messages(accountId, chatId, value = {}) {
+      const account=canonicalJid(accountId),chat=canonicalJid(chatId),page=store.messages(account,chat,value.after,value);
+      const count=db.prepare("SELECT COUNT(*) AS n FROM chat_message_versions WHERE workspace=? AND account=? AND chat=? AND message_id=?");
+      return {accountId:account,...page,messages:page.messages.map(m=>({...m,historyCount:count.get(workspace,account,chat,m.id).n})),customer:this.customer(account,chat)};
+    },
+    messageHistory(accountId, chatId, value = {}) {
+      const account=canonicalJid(accountId),chat=canonicalJid(chatId),{messageId,after=0}=value;
+      if(typeof messageId!=="string" || !messageId || messageId.length>500 || /[\r\n\0]/.test(messageId))throw Object.assign(new Error("消息 ID 无效"),{statusCode:400});
+      if(!Number.isSafeInteger(after) || after<0)throw Object.assign(new Error("历史版本游标无效"),{statusCode:400});
+      const rows=db.prepare(`SELECT version_id AS versionId,value,captured_at AS capturedAt,archived_at AS archivedAt FROM chat_message_versions
+        WHERE workspace=? AND account=? AND chat=? AND message_id=? AND version_id<? ORDER BY version_id DESC LIMIT 101`).all(workspace,account,chat,messageId,after || Number.MAX_SAFE_INTEGER);
+      const total=db.prepare("SELECT COUNT(*) AS n FROM chat_message_versions WHERE workspace=? AND account=? AND chat=? AND message_id=?").get(workspace,account,chat,messageId).n;
+      return {accountId:account,chatId:chat,messageId,total,hasMore:rows.length>100,cursor:rows.slice(0,100).at(-1)?.versionId || after,
+        versions:rows.slice(0,100).map(({value,...row})=>({...row,message:JSON.parse(value)}))};
+    },
   };
 }

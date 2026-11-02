@@ -111,14 +111,23 @@
       const config={...BACKUP_DEFAULTS,...policy};
       if (!config.enabled) throw new Error("Docker 已关闭聊天备份。");
       let next=null;
+      const latest=new Map();
+      for(const item of Object.values(this.state.pending))latest.set(item.chatId+"\n"+item.value.id,item);
       for (const raw of messages) {
         if (!raw.id) continue; // A text/index fallback would merge unrelated messages.
         const value=backupMessage(raw,config);
         const key=chatId+"\n"+value.id, hash=await this.fingerprint(JSON.stringify(value));
         const state=next || this.state;
-        if (state.pending[key]?.hash===hash || (!state.pending[key] && state.seen[key]===hash)) continue;
+        if (latest.get(key)?.hash===hash || (!latest.has(key) && state.seen[key]===hash)) continue;
         next ||= clone(this.state);
-        next.pending[key]={chatId,name,value,capturedAt,hash};
+        // Preserve every unacknowledged snapshot; a later redraw/edit must not
+        // overwrite an original that has never reached the server.
+        let pendingKey=key;
+        if(next.pending[pendingKey]){
+          let suffix=0;
+          do {pendingKey=key+"\nversion:"+capturedAt+":"+(++suffix);}while(next.pending[pendingKey]);
+        }
+        next.pending[pendingKey]={chatId,name,value,capturedAt,hash};latest.set(key,next.pending[pendingKey]);
       }
       if (!next) return this.snapshot();
       if (Object.keys(next.pending).length>2000 || JSON.stringify(next).length>4*1024*1024) throw new Error("离线备份队列已满，请联网完成备份后再重试；本次采集未入队。");
@@ -132,11 +141,15 @@
       // Bound one worker invocation; later sync ticks continue the durable queue.
       for (let round=0;round<5;round++) {
         const first=Object.values(this.state.pending)[0];if (!first) break;
-        const batch=Object.entries(this.state.pending).filter(([,v])=>v.chatId===first.chatId && v.capturedAt===first.capturedAt).slice(0,Math.max(1,Math.min(100,config.batchSize)));
+        const batch=[];
+        for(const entry of Object.entries(this.state.pending)){
+          if(entry[1].chatId!==first.chatId || entry[1].capturedAt!==first.capturedAt || batch.length>=Math.max(1,Math.min(100,config.batchSize)))break;
+          batch.push(entry);
+        }
         const messages=batch.map(([,v])=>backupMessage(v.value,config));
         await this.request("/v1/chats/backup",{chatId:first.chatId,name:first.name,capturedAt:first.capturedAt,messages});
         const next=clone(this.state);
-        for (const [index,[key]] of batch.entries()) {delete next.pending[key];delete next.seen[key];next.seen[key]=await this.fingerprint(JSON.stringify(messages[index]));}
+        for (const [index,[key,item]] of batch.entries()) {const seenKey=item.chatId+"\n"+item.value.id;delete next.pending[key];delete next.seen[seenKey];next.seen[seenKey]=await this.fingerprint(JSON.stringify(messages[index]));}
         const keys=Object.keys(next.seen);for (const key of keys.slice(0,Math.max(0,keys.length-5000))) delete next.seen[key];
         await this.save(next);this.state=next;this.uploaded+=batch.length;
       }

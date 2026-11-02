@@ -1,4 +1,4 @@
-# niuniu 统一 Docker 部署（1.6.42）
+# niuniu 统一 Docker 部署（1.6.45）
 
 从1.6.35起只发布一份服务ZIP；本地与远程使用相同代码、相同Compose文件，地址与端口由`.env`决定。一份插件默认普通翻译与AI使用`http://10.0.0.10:8999`，客户资料/聊天同步使用`https://browser.88honpay.com`。
 
@@ -70,7 +70,7 @@ COMPOSE_PROJECT_NAME=niuniu-remote-ai
 
 ```sh
 cd /app/ws-ai-docker
-unzip -o liaoyi-ai-assistant-docker-server-1.6.42.zip \
+unzip -o liaoyi-ai-assistant-docker-server-1.6.45.zip \
   -x 'liaoyi-ai-assistant-docker/.env' 'liaoyi-ai-assistant-docker/config/runtime.json'
 cd /app/ws-ai-docker/liaoyi-ai-assistant-docker
 sh scripts/migrate-data-volume.sh liaoyi-shared-cache /app/ws-ai-docker/data
@@ -294,3 +294,10 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 ## 多套Docker部署（1.6.34）
 
 A、B服务均部署同一份服务端代码，分别配置自己的.env、runtime.json、Compose项目和数据卷；不要复用数据卷。插件只加载一份，普通翻译与AI填写A地址/令牌，客户资料与聊天同步填写B地址/令牌。两项缓存分别跟随普通翻译与AI服务，不走客户同步服务。运行本地8999包时默认监听所有网卡，填写本机实际IP；远程包可继续使用127.0.0.1:8787配合原HTTPS反向代理。
+
+
+## 数据库快照（1.6.45压缩去重）
+
+默认启动、首次聊天上传后及每60分钟创建可完整恢复的时间点快照；256KiB块gzip压缩去重，旧快照不自动删除。宿主机默认 `/app/ws-ai-docker/snapshots`，容器 `/snapshots`；通过 `.env` 的SNAPSHOT_DATA_DIR改宿主机位置。BACKUP_SNAPSHOT_ENABLED和BACKUP_SNAPSHOT_INTERVAL_MINUTES控制开启和间隔，修改需重建容器。旧.env保留不覆盖，新选项默认生效。后台“系统配置 → 聊天数据快照”显示状态并支持立即创建。事件日志 `/snapshots/events/backup-events.jsonl`不含正文或密钥；日志轮转不会清除快照。监控磁盘并另存异机。详见DATA-MIGRATION.md的自动快照与封号前数据保全章节。
+
+1.6.45起新快照只有完整块索引，压缩数据在同级objects共享目录。下载整个快照目录树需包含objects；单个时间点可用data-transfer.mjs portable导出独立全量包后下载。旧版全量快照继续读取，可用compact逐份校验转换。转换只移除可重建且校验一致的重复全库，不删唯一消息或任何时间点。新版恢复工具支持旧格式；旧工具不识别新格式，回滚服务时保留新版恢复工具。详见DATA-MIGRATION.md。

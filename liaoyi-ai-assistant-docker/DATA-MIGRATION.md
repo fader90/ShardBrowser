@@ -77,3 +77,62 @@ docker compose up -d
 5. 在线备份不会自动停止插件继续上传。最终切换时先暂停上传/旧入口，生成最后快照，验证目标后再恢复上传，避免两个服务器各自接收一部分新记录。工具不自动合并两个运行中的数据库。
 
 快照与 JSONL 含客户数据以及授权凭据摘要，权限默认 600/700。数据库与配置均应保存在受控备份位置，不放入公开部署 ZIP。迁移期间保留原卷和原配置；不要执行 `docker compose down -v`。
+
+## 压缩去重快照与封号前数据保全（服务端1.6.45）
+
+Docker日志不代替聊天数据库。默认启动接收请求前、本次启动首次聊天上传后、之后每60分钟生成可完整恢复的时间点快照。1.6.45不再给每个时间点永久保存一整份SQLite文件：数据库按256KiB固定块切分，块内容用SHA256标识并gzip压缩；相同块在整个快照目录仅保存一次，每个时间点保留完整块索引。每份快照无需依赖前一份的索引，不是容易因中间一份缺失而断链的增量链。
+
+### 占用与保留原则
+
+- 新消息、新客户和真实修改版本继续保存；不删除封号账号、唯一历史正文、消息旧版本或已完成的快照索引来压低占用。
+- 相同内容块复用，新增变化块压缩；每个索引仍占少量空间。真实数据增加、消息更新、SQLite页移动等仍会增加块，节省比例取决于数据，零存储和无限数据同时保留不是实际可实现的目标。
+- 主库仍是完整SQLite。备份和校验期间会产生临时完整库，需预留临时空间（约两份数据库大小外加新增压缩块，分别位于快照目录与容器临时目录）；完成后不永久保留重复全库。当前任务失败会清理自己创建的临时全库；进程崩溃留下的.partial不列为成功快照，不自动触碰其他任务遗留数据。
+- 压缩去重不自动删快照或共享块；失败时已写入的不可变块可能被后续重用。旧1.6.44完整快照继续兼容，默认不批量改写，可按下方compact命令逐份验证转换。
+- 每次保存先做SQLite在线备份（包含已提交WAL数据），随后验证块、完整重建SHA256、SQLite完整性与表统计；共享块和索引同步到磁盘后发布。已有块若损坏则报错，不静默覆盖。只有验证过的重复全库才移除；新增唯一记录不删除。
+- 这是同机副本，磁盘/主机损毁仍需异机备份。共享块损坏可能影响使用该块的多个时间点，恢复会重新验证而不输出错误正文。请将完整快照目录树定期复制到异机；日志不包含可恢复的聊天正文。
+- 定时快照存在间隔，最新一份之后的数据仍依赖主库；只保存实际已上传内容，不补全从未采集的历史，附件只保存链接。
+
+.env已有值保留，不要覆盖，新增项未填时默认生效；修改后重建容器：
+
+```dotenv
+BACKUP_SNAPSHOT_ENABLED=true
+BACKUP_SNAPSHOT_INTERVAL_MINUTES=60
+SNAPSHOT_DATA_DIR=/app/ws-ai-docker/snapshots
+```
+
+主库保持原DATA_DIR（通常/app/ws-ai-docker/data/cache.db），工作空间保持原WORKSPACE_ID。Compose将独立快照目录挂载到/snapshots；非Compose使用BACKUP_SNAPSHOT_DIR指定容器内持久路径，默认DB_PATH旁的snapshots目录。关闭BACKUP_SNAPSHOT_ENABLED也关闭该线程的持久事件日志，但不会清除旧快照。
+
+目录结构：
+
+```text
+/app/ws-ai-docker/snapshots/
+  objects/ab/<64位内容SHA256>.gz   # 所有时间点共享的压缩块，不要单独删除
+  snapshot-时间-随机ID/manifest.json  # v2时间点完整索引，没有重复全库
+  snapshot-旧版时间-随机ID/database.sqlite  # 旧版v1仍可读取
+  events/backup-events.jsonl
+```
+
+后台“系统配置 → 聊天数据快照”可查看状态/立即创建，展开每项可看到原始大小和本次新增压缩块字节。索引本身占用不包含在“新增压缩块”中。日志记上传账号和条数、快照开始/成功/失败，不写正文或令牌；10MiB轮转并保留5个历史文件。Docker日志另设10m/5轮转，不影响聊天或快照。
+
+### 下载、校验与恢复
+
+**v2只下载某一个manifest目录不完整，必须连同同级objects目录一起保留；或先导出一份独立全量包再下载。** 不要单独清理共享块。下列示例在原部署目录执行，名称替换为实际完成目录。恢复目标必须全新，既有库拒绝覆盖；不要覆盖运行中的主库。
+
+```sh
+# 原地校验v1/v2均支持（v2会临时解压校验，完成后清理临时重建库）。
+docker compose exec -T liaoyi-cache node scripts/data-transfer.mjs verify /snapshots/<快照目录名>
+# 导出可单独下载的全量备份目录，不依赖共享objects；目标目录必须不存在。
+docker compose exec -T liaoyi-cache node scripts/data-transfer.mjs portable /snapshots/<快照目录名> /data/recovery/download-before-ban
+# 从任意旧v1或新v2时间点恢复到独立数据库分析。
+docker compose exec -T liaoyi-cache node scripts/data-transfer.mjs restore /snapshots/<快照目录名> /data/recovery/restore-before-ban.db
+# 包含客户资料、旧消息版本和后台私有记录的逻辑导出。
+docker compose exec -T liaoyi-cache node scripts/data-transfer.mjs export /snapshots/<快照目录名> /data/recovery/restore-before-ban.jsonl
+# 可选：逐份转换旧v1完整快照。先验证原库和新块重建完全一致，持久化v2索引后才移除重复全库；不删除任何时间点。
+docker compose exec -T liaoyi-cache node scripts/data-transfer.mjs compact /snapshots/<旧版完整快照目录名>
+# 仅诊断日志，不用于恢复正文。
+docker compose logs --tail=100 liaoyi-cache
+```
+
+下载portable输出的完整目录后，可以不携带objects；下载原v2目录树时必须包含objects。保留恢复工具1.6.45及以上，1.6.44的旧工具只认识v1；若回滚服务端，保留新版恢复工具单独读取v2，也可先portable输出v1。portable是另外一个独立全量副本，下载归档后可按自身管理流程清理该临时导出，避免长期再重复保存。
+
+已被覆盖且从未留有任何旧副本的内容不会由新版本自动重建；保留原主库、WAL和旧卷，先从独立副本分析，勿删除或覆盖生产数据。

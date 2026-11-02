@@ -37,6 +37,10 @@ try{
     secureFile(file);
     console.log(JSON.stringify({event:"config_permissions_ready",file,uid,gid}));
   }
+  if(!["false","0"].includes(String(process.env.BACKUP_SNAPSHOT_ENABLED ?? "true").trim().toLowerCase())){
+    const snapshots=path.resolve(process.env.BACKUP_SNAPSHOT_DIR || path.join(path.dirname(process.env.DB_PATH || "/data/cache.db"),"snapshots"));
+    directory(snapshots);directory(path.join(snapshots,"events"));
+  }
   const db=path.resolve(process.env.DB_PATH || "/data/cache.db");
   directory(path.dirname(db));
   for(const file of [db,db+"-wal",db+"-shm"])if(fs.existsSync(file))secureFile(file);

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
 // Permanent account-scoped data; deliberately independent of cache_entries/TTL.
 const JID = /^[0-9]+(?:-[0-9]+)?@(c\.us|s\.whatsapp\.net|lid|g\.us)$/;
 export function canonicalJid(value) {
@@ -114,11 +115,19 @@ export function createStore(db, workspace = "default") {
     CREATE TABLE IF NOT EXISTS chat_conversations (
     workspace TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL,
     updated_at INTEGER NOT NULL, PRIMARY KEY(workspace,account,chat));`);
+  db.exec(`CREATE TABLE IF NOT EXISTS chat_message_versions (
+    version_id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL,
+    message_id TEXT NOT NULL, content_hash TEXT NOT NULL, value TEXT NOT NULL,
+    captured_at INTEGER NOT NULL, archived_at INTEGER NOT NULL,
+    UNIQUE(workspace,account,chat,message_id,content_hash));
+    CREATE INDEX IF NOT EXISTS chat_version_page ON chat_message_versions(workspace,account,chat,message_id,version_id);`);
   migrateMessageSearch(db);
   const messageGet = db.prepare("SELECT rowid,* FROM chat_messages WHERE workspace=? AND account=? AND chat=? AND message_id=?");
   const messagePut = db.prepare(`INSERT INTO chat_messages VALUES(?,?,?,?,?,?,?)
     ON CONFLICT(workspace,account,chat,message_id) DO UPDATE SET value=excluded.value,captured_at=excluded.captured_at,updated_at=excluded.updated_at`);
   const messageTouch = db.prepare("UPDATE chat_messages SET captured_at=? WHERE workspace=? AND account=? AND chat=? AND message_id=?");
+  const archiveMessage = db.prepare(`INSERT OR IGNORE INTO chat_message_versions
+    (workspace,account,chat,message_id,content_hash,value,captured_at,archived_at) VALUES(?,?,?,?,?,?,?,?)`);
   const backupWrite = db.transaction((account, chat, name, messages, capturedAt) => {
     let written = 0;
     for (const input of messages) {
@@ -142,14 +151,26 @@ export function createStore(db, workspace = "default") {
       if (previous && previous.captured_at > capturedAt) continue;
       const old = previous ? JSON.parse(previous.value) : {};
       if (old.isRevoked && !value.isRevoked) continue;
-      // A DOM redraw can omit a cached translation; do not erase it. Edited/revoked text invalidates it.
-      if (old.text === value.text && !value.isRevoked) for (const key of ["originalText","translationText","contextNote","replySuggestion","translations"]) {
-        if (!value[key]?.length && old[key]?.length) value[key] = old[key];
+      // This is an archive, not a mirror: sparse DOM snapshots and revocations
+      // must not erase previously captured content. Real edits retain a prior version.
+      const edited=typeof value.text==="string" && value.text.trim()!=="" && value.text!==old.text && !value.isRevoked;
+      if ((!value.text?.trim() || value.isRevoked) && old.text?.trim()) value.text=old.text;
+      if(value.direction==="unknown" && old.direction)value.direction=old.direction;
+      for(const key of ["sender","time","operator","quote"])if(!value[key]?.trim() && old[key]?.length)value[key]=old[key];
+      if(!value.status?.trim() && old.status?.length)value.status=old.status;
+      if(!edited || value.isRevoked)for(const key of ["originalText","translationText","contextNote","replySuggestion","translations","attachments"]) {
+        if(!value[key]?.length && old[key]?.length)value[key]=old[key];
+      }
+      // An empty field newly introduced by a sparse redraw carries no new data.
+      // Do not manufacture a historical revision for absent-versus-empty values.
+      if(previous)for(const key of ["sender","time","operator","status","quote",...(!edited?["text","originalText","translationText","contextNote","replySuggestion","translations","attachments"]:[])]) {
+        if(old[key]===undefined && (Array.isArray(value[key])?value[key].length===0:typeof value[key]==="string" && !value[key].trim()))delete value[key];
       }
       if (isDeepStrictEqual(old,value)) {
         messageTouch.run(capturedAt,workspace,account,chat,input.id);
         continue;
       }
+      if(previous)archiveMessage.run(workspace,account,chat,input.id,createHash("sha256").update(previous.value).digest("hex"),previous.value,previous.captured_at,Date.now());
       messagePut.run(workspace,account,chat,input.id,JSON.stringify(value),capturedAt,Date.now());
       written++;
     }

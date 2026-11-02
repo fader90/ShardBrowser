@@ -202,7 +202,7 @@
     placeContextActions(fullView);
     if(write && location.hash!=="#"+state.view)history.pushState(null,"","#"+state.view);
     sidebar(false);updateExportScope();
-    if(state.view==="config"){loadRuntimeConfig();loadModelConfig();loadSecretStatus();loadConnectionReports();}
+    if(state.view==="config"){loadRuntimeConfig();loadModelConfig();loadSecretStatus();loadConnectionReports();loadSnapshotStatus();}
   }
   function openView(view,write=true){const hasChat=Boolean(state.chat || $("customer-id")?.textContent.trim() && $("customer-id").textContent.trim()!=="—");state.detail=hasChat;if(view==="messages" && hasChat)state.messageLatest=true;setView(view,write);if(hasChat && (view==="messages" || view==="export"))$("workbench").dataset.detail="true";if(view==="messages" && hasChat)loadMessages(false);}
   function updateExportScope(){
@@ -238,7 +238,7 @@
   }
   async function jumpMessages(delta){
     if(loading.has("messages") || messageJumpBusy || !state.messageReady)return;
-    const messages=$("messages"),items=[...messages.querySelectorAll(".message")],top=messages.getBoundingClientRect().top+messages.clientTop;
+    const messages=$("messages"),items=[...messages.querySelectorAll(":scope > .message")],top=messages.getBoundingClientRect().top+messages.clientTop;
     const index=items.findIndex(item=>item.getBoundingClientRect().bottom>top+1);
     if(index<0)return;
     const anchorId=items[index].dataset.messageId,version=++messageJumpVersion;
@@ -254,7 +254,7 @@
         if(state.messages.length===count)return;
       }
       if(version!==messageJumpVersion || state.view!=="messages")return;
-      const current=[...messages.querySelectorAll(".message")],item=current[Math.max(0,Math.min(current.length-1,target))];
+      const current=[...messages.querySelectorAll(":scope > .message")],item=current[Math.max(0,Math.min(current.length-1,target))];
       if(item){messages.scrollTo({top:messages.scrollTop+item.getBoundingClientRect().top-messages.getBoundingClientRect().top-messages.clientTop,behavior:"instant"});updateMessageScrollControl();}
     }finally{if(version===messageJumpVersion){messageJumpBusy=false;updateMessageScrollControl();}}
   }
@@ -315,6 +315,30 @@
       }
     }catch(error){if(session===state.session && $("connections-status"))$("connections-status").textContent="读取连接报告失败："+error.message;}
     finally{connectionLoadBusy=false;}
+  }
+  let snapshotBusySession=null;
+  async function loadSnapshotStatus(create=false){
+    if(snapshotBusySession===state.session || !state.token)return;
+    const session=state.session;snapshotBusySession=session;
+    $("snapshots-create").disabled=true;$("snapshots-reload").disabled=true;
+    $("snapshots-status").textContent=create?"正在创建并校验数据库快照…":"正在读取快照状态…";
+    try{
+      const result=await api("snapshots",create?{create:true}:{});
+      if(session!==state.session)return;
+      const root=$("snapshots-list");root.replaceChildren();
+      $("snapshots-create").dataset.enabled=String(result.enabled===true);
+      if(!result.enabled){$("snapshots-status").textContent="自动快照已关闭，请在 .env 中开启 BACKUP_SNAPSHOT_ENABLED 并重建容器。";return;}
+      const error=result.lastErrorCode?" · 最近失败："+result.lastErrorCode:"";
+      const logError=result.logErrorCode?" · 事件日志写入失败："+result.logErrorCode:"";
+      $("snapshots-status").textContent=`${result.running?"快照进行中":"快照已开启"} · 每 ${result.intervalMinutes} 分钟 · 已保存 ${number(result.total)} 份${result.storageMode==="compressed-dedup"?" · 压缩去重":""}${error}${logError}`;
+      root.append(node("p","容器目录："+result.directory,"hint"),node("p","事件日志："+(result.eventLog || "—"),"hint"));
+      for(const item of result.recent || []){
+        const details=node("details"),summary=node("summary",date(item.createdAt)+" · 原始 "+number(item.bytes)+" 字节"+(typeof item.addedBytes==="number"?" · 新增压缩块 "+number(item.addedBytes)+" 字节":" · 旧版完整副本"));
+        details.append(summary,node("p",item.name,"hint"),node("p","SHA256："+item.sha256,"hint"));root.append(details);
+      }
+      if(!result.total)root.append(node("p","尚无成功快照，请检查目录权限和磁盘空间。","hint"));
+    }catch(error){if(session===state.session){$("snapshots-status").textContent="快照状态异常："+error.message+"。可刷新状态确认任务结果。";$("snapshots-create").dataset.enabled="false";}}
+    finally{if(snapshotBusySession===session)snapshotBusySession=null;if(session===state.session){$("snapshots-reload").disabled=false;$("snapshots-create").disabled=$("snapshots-create").dataset.enabled!=="true";}}
   }
   async function loadRuntimeConfig(force=false){
     if(!force && (loading.has("config") || state.runtimeConfigLoaded))return;
@@ -573,7 +597,7 @@
     showAuthenticatedNavigation(false);
     for(const controller of readControllers.values())controller.abort();readControllers.clear();
     versions.refresh++;loading.clear();
-    state.session++;state.token="";state.captchaId="";state.captchaAnswer="";writeSessionToken("");state.accounts=[];state.accountCursor="";clearChats();$("connections-list").replaceChildren();$("connections-status").textContent="等待连接状态。";
+    state.session++;state.token="";state.captchaId="";state.captchaAnswer="";writeSessionToken("");state.accounts=[];state.accountCursor="";clearChats();$("connections-list").replaceChildren();$("connections-status").textContent="等待连接状态。";$("snapshots-list").replaceChildren();$("snapshots-status").textContent="等待快照状态。";$("snapshots-create").disabled=true;
     state.runtimeConfigLoaded=false;state.runtimeConfig={};state.modelConfigLoaded=false;state.modelConfig={};state.configFormDirty.clear();state.modelConfigDirty.clear();secretStatusLoaded=false;
     runtimeDefaults={};runtimeConfigStale=false;$('runtime-config-health').textContent='';$('model-config-health').textContent='';
     for(const field of document.querySelectorAll("[data-secret-field]"))field.value="";
@@ -668,13 +692,13 @@
     $("customer-profile").prepend(privateSection);
     $("profile-error").textContent="";$("profile-retry").hidden=true;state.profileReady=true;updateExportScope();
   }
-  function appendMessages(messages) {
+  function appendMessages(messages,target=$("messages"),historical=false) {
     const fragment=document.createDocumentFragment();
     for(const message of messages) {
       const article=node("article",undefined,"message "+(["incoming","outgoing"].includes(message.direction)?message.direction:"unknown"));
       article.dataset.messageId=message.id;
       const header=node("header");header.append(node("strong",({incoming:"对方",outgoing:"我方",unknown:"方向未识别"}[message.direction] || "方向未识别")+(message.sender?" · "+message.sender:"")),node("time",message.time || "未备份时间"));article.append(header);
-      if(message.isRevoked)article.append(node("span","已撤回消息","revoked"));
+      if(message.isRevoked)article.append(node("span","已撤回消息 · 已备份正文仍保留","revoked"));
       article.append(node("div",message.text || "（未备份正文或正文为空）","body"));
       const detail=node("details"),dl=node("dl");detail.append(node("summary","补充信息 · 引用 / AI / 附件"));
       const translations=[...(message.translations || []).map(t=>`${t.label || "译文"}：${t.text || ""}`)];
@@ -688,9 +712,28 @@
         dl.append(node("dt","附件链接"),dd);
       }
       if(dl.children.length){detail.append(dl);article.append(detail);}
+      if(!historical && message.historyCount){
+        const history=node("details",undefined,"message-history"),summary=node("summary",`修改前版本（${message.historyCount}）`),list=node("div"),more=node("button","读取历史版本","secondary");
+        more.type="button";history.append(summary,node("p","网页修改、撤回不会删除此前已备份的版本；以下为服务器收到的历史快照。","hint"),list,more);
+        const accountId=state.account,chatId=state.chat;let cursor=0,busy=false,loaded=false;
+        const load=async()=>{
+          if(busy)return;busy=true;more.disabled=true;more.textContent="正在读取…";
+          try{
+            const result=await api("message-history",{accountId,chatId,messageId:message.id,after:cursor});
+            if(state.account!==accountId || state.chat!==chatId || !article.isConnected)return;
+            for(const version of result.versions){
+              list.append(node("p","历史采集时间 · "+date(version.capturedAt),"hint"));
+              appendMessages([version.message],list,true);
+            }
+            cursor=result.cursor;loaded=true;more.hidden=!result.hasMore;more.textContent="加载更多历史版本";
+          }catch(error){if(!error.stale){more.textContent="重试读取历史版本";status(error.message,true);}}
+          finally{busy=false;more.disabled=false;}
+        };
+        more.addEventListener("click",load);history.addEventListener("toggle",()=>{if(history.open && !loaded)load();});article.append(history);
+      }
       article.append(node("footer","消息 ID · "+message.id));fragment.append(article);
     }
-    $("messages").append(fragment);
+    target.append(fragment);
   }
   async function loadAccounts(more=false,preserve=false,options={}) {
     const previousAccount=preserve?state.account:null;
@@ -949,7 +992,7 @@
       && $("customer-kind").value===state.customerKind && $("message-query").value.trim()===state.query && $("direction").value===state.direction;
   }
   async function pollUpdates(){
-    if(state.view==="config" && !document.hidden)loadConnectionReports();
+    if(state.view==="config" && !document.hidden){loadConnectionReports();loadSnapshotStatus();}
     if(!state.token || !$("auto-refresh").checked || document.hidden || polling || loading.size)return;
     if(state.view==="messages" || (state.view==="customers" && state.messageReady)){
       $("auto-refresh-status").textContent="聊天记录保持当前阅读位置；点击“刷新数据”加载新消息。";
@@ -1010,6 +1053,8 @@
   $("runtime-config-form").addEventListener("input",markConfigFieldDirty);$("runtime-config-form").addEventListener("change",markConfigFieldDirty);
   $("runtime-config-form").addEventListener("input",markModelConfigDirty);$("runtime-config-form").addEventListener("change",markModelConfigDirty);
   $("connections-reload").addEventListener("click",loadConnectionReports);
+  $("snapshots-reload").addEventListener("click",()=>loadSnapshotStatus());
+  $("snapshots-create").addEventListener("click",()=>loadSnapshotStatus(true));
   $("runtime-config-form-reload").addEventListener("click",()=>loadRuntimeConfig(true));$("runtime-config-form-save").addEventListener("click",saveRuntimeConfigForm);
   $("model-config-reload").addEventListener("click",()=>loadModelConfig(true));$("model-config-save").addEventListener("click",saveModelConfigForm);
   $("load-text-models").addEventListener("click",()=>loadAvailableModels("text"));$("load-voice-models").addEventListener("click",()=>loadAvailableModels("voice"));
