@@ -16,7 +16,7 @@ use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 mod pe;
 
 #[cfg(target_os = "macos")]
-const BRANDING_VERSION: &str = "niuniu-browser-brand-v6-macos";
+const BRANDING_VERSION: &str = "niuniu-browser-brand-v7-macos";
 #[cfg(not(any(windows, target_os = "macos")))]
 const BRANDING_VERSION: &str = "niuniu-browser-brand-v5";
 #[cfg(windows)]

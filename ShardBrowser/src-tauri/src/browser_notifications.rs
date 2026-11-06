@@ -27,7 +27,7 @@ mod windows {
         UI::{
             Shell::TaskbarList,
             WindowsAndMessaging::{
-                CreateIconIndirect, DestroyIcon, EnumWindows, FlashWindowEx, GetWindowTextLengthW,
+                CreateIconIndirect, DestroyIcon, EnumWindows, FlashWindowEx,
                 GetWindowThreadProcessId, IsWindowVisible, FLASHWINFO, FLASHW_STOP,
                 FLASHW_TIMERNOFG, FLASHW_TRAY, HICON, ICONINFO,
             },
@@ -46,7 +46,10 @@ mod windows {
         let search = &mut *(data as *mut WindowSearch);
         let mut owner_pid = 0;
         GetWindowThreadProcessId(hwnd, &mut owner_pid);
-        if owner_pid == search.pid && IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+        // Chromium can create the top-level window before its title is populated.
+        // Filter only by process and visibility so the first unread update is
+        // not lost while WhatsApp is still loading.
+        if owner_pid == search.pid && IsWindowVisible(hwnd) != 0 {
             search.windows.push(hwnd);
         }
         1

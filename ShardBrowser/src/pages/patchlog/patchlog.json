@@ -3,6 +3,25 @@
   "repoUrl": "https://github.com/ProxyShard/ShardBrowser",
   "releases": [
     {
+      "version": "2.1.24",
+      "date": "2026-11-07",
+      "entries": [
+        {
+          "id": "desktop-native-browser-unread-badge-2124",
+          "title": "Browser unread reminders are more reliable",
+          "lead": "Unread counts retry after startup failures, cover untitled Windows windows, and aggregate macOS profiles with Dock attention feedback.",
+          "tag": "fix",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "The WhatsApp notification bridge now retries until the local notification channel accepts the count. Windows scans visible Chromium windows without requiring a populated title, while macOS sums active profiles and requests Dock attention when the unread count increases."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.1.23",
       "date": "2026-11-01",
       "entries": [

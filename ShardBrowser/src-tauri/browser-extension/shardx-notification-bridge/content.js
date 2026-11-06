@@ -7,9 +7,11 @@
   const rowSelector = '[role="listitem"], [data-testid="cell-frame-container"]';
   let observedPane = null;
   let observer = null;
-  let lastCount = -1;
-  let lastSentAt = 0;
+  let lastSentCount = -1;
+  let lastAttemptAt = 0;
+  let reportInFlight = false;
   let scanTimer = 0;
+  let retryTimer = 0;
 
   function visible(node) {
     const rect = node.getBoundingClientRect();
@@ -30,12 +32,31 @@
 
   function report() {
     const count = unreadCount();
-    if (count === lastCount && Date.now() - lastSentAt < 10000) return;
-    lastCount = count;
-    lastSentAt = Date.now();
+    const now = Date.now();
+    if (reportInFlight || (count === lastSentCount && now - lastAttemptAt < 10000)) return;
+    lastAttemptAt = now;
+    reportInFlight = true;
+    const retry = () => {
+      reportInFlight = false;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        retryTimer = 0;
+        scheduleReport();
+      }, 1000);
+    };
     try {
-      chrome.runtime.sendMessage({ type: "shardx-whatsapp-unread", unread: count });
-    } catch (_) {}
+      chrome.runtime.sendMessage({ type: "shardx-whatsapp-unread", unread: count }, response => {
+        if (chrome.runtime.lastError || !response?.ok) {
+          retry();
+          return;
+        }
+        reportInFlight = false;
+        lastSentCount = count;
+        if (unreadCount() !== count) scheduleReport();
+      });
+    } catch (_) {
+      retry();
+    }
   }
 
   function scheduleReport() {

@@ -38,14 +38,15 @@
     dispatch_async(dispatch_get_main_queue(), ^{
         if (count == 0) [self.unreadByProfile removeObjectForKey:profile];
         else self.unreadByProfile[profile] = @(count);
-        NSInteger maximum = 0;
+        NSInteger total = 0;
         for (NSNumber *value in self.unreadByProfile.allValues) {
-            maximum = MAX(maximum, value.integerValue);
+            total = MIN(total + value.integerValue, 9999);
         }
-        self.dockTile.badgeLabel = maximum > 0 ? [NSString stringWithFormat:@"%ld", (long)maximum] : nil;
+        self.dockTile.badgeLabel = total > 0 ? [NSString stringWithFormat:@"%ld", (long)total] : nil;
         [self.dockTile display];
         NSUInteger generation = ++self.flashGeneration;
-        if (parts[2].boolValue && maximum > 0) {
+        if (parts[2].boolValue && total > 0) {
+            [[NSApplication sharedApplication] requestUserAttention:NSInformationalRequest];
             [self pulseBadge:self.dockTile.badgeLabel generation:generation phase:0];
         }
     });
