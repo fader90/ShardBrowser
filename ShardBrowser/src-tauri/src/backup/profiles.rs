@@ -256,6 +256,33 @@ pub fn export_profiles(path: &Path, ids: &[String]) -> Result<u64> {
     export_at(path, &store::config_root()?, &store::data_root()?, ids)
 }
 
+fn retain_exportable_extensions(stored: &mut StoredProfile, data: &Path) -> Result<()> {
+    // The picker and launcher omit deleted library entries. Remove those
+    // stale bindings from the transfer copy only, never from the source profile.
+    let mut extensions = Vec::new();
+    for id in &stored.meta.extensions {
+        safe_id(id)?;
+        let directory = data.join("extensions").join(id);
+        reject_symlink_destination(data, &directory)?;
+        let metadata = match fs::metadata(&directory) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        anyhow::ensure!(metadata.is_dir(), "extension is not a directory: {id}");
+        let manifest = crate::extensions::manifest_root(&directory).join("manifest.json");
+        reject_symlink_destination(data, &manifest)?;
+        match fs::metadata(&manifest) {
+            Ok(metadata) => anyhow::ensure!(metadata.is_file(), "extension manifest is not a file: {id}"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+        extensions.push(id.clone());
+    }
+    stored.meta.extensions = extensions;
+    Ok(())
+}
+
 fn export_at(path: &Path, config: &Path, data: &Path, ids: &[String]) -> Result<u64> {
     validate_ids(ids)?;
     anyhow::ensure!(
@@ -267,7 +294,9 @@ fn export_at(path: &Path, config: &Path, data: &Path, ids: &[String]) -> Result<
     let mut contents = Contents::default();
     for id in ids {
         let body = read_regular(data, &PathBuf::from("profiles").join(format!("{id}.json")))?;
-        contents.insert(id.clone(), serde_json::from_slice(&body)?)?;
+        let mut stored = serde_json::from_slice(&body)?;
+        retain_exportable_extensions(&mut stored, data)?;
+        contents.insert(id.clone(), stored)?;
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;

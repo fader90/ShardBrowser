@@ -89,7 +89,7 @@ test('客户业务字段全量同步后可读取，零值/关闭开关不丢失�
  const db=new Database(':memory:');try{
   const store=createStore(db,'team'),admin=createAdminStore(db,'team',store);
   const c=fixture();c.DEFAULT_CONTACT_DISPLAY_CONFIG={showTags:true,showNote:true,showStage:true,showIntent:true,showSource:true,showStats:true,showImportant:true,floatingEnabled:true};
-  for(const name of ['cleanConversationTitle','normalizeContactKeyPart','normalizeContactDisplayConfig','personalCustomerFields','normalizeContactProfiles'])vm.runInContext(production(name),c);
+  for(const name of ['cleanConversationTitle','normalizePhoneIdentity','normalizeContactKeyPart','normalizeContactDisplayConfig','personalCustomerFields','normalizeContactProfiles'])vm.runInContext(production(name),c);
   const raw={name:'完整客户',nameKey:'完整客户索引',note:'保留多行备注\n第二行',stage:'跟进中',source:'官网来源',intent:'高意向',important:false,lastContactAt:1700000000000,messageCount:0,tagIds:['own'],updatedAt:1700000001000,displayConfig:{showTags:false,showNote:false,showStage:true,showIntent:false,showSource:true,showStats:false,showImportant:true,floatingEnabled:false}};
   const normalized=plain(c.normalizeContactProfiles({['wa:'+a]:raw})['wa:'+a]);
   store.push(account,[{key:'contact:'+a,baseRevision:0,value:normalized},{key:'tag:own',baseRevision:0,value:{name:'本人标签',customerKey:'wa:'+a,color:'#112233',order:0,custom:false}}]);

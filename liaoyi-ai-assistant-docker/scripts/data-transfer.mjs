@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
+import {withSnapshotLock} from './snapshot-lock.mjs';
 import { CHUNK_FORMAT, chunkDatabase, materializeChunks, syncFile } from './snapshot-chunks.mjs';
 
 const logicalTables = {
@@ -54,14 +55,16 @@ async function useVerifiedBundle(bundle,callback) {
     }finally{db.close();}
   }finally{if(temporary)rmSync(temporary,{recursive:true,force:true});}
 }
-export async function verifyBundle(bundle) {return useVerifiedBundle(bundle,manifest=>manifest);}
+export async function withVerifiedBundle(bundle,callback) {return withSnapshotLock(dirname(resolve(bundle)),()=>useVerifiedBundle(bundle,callback));}
+export async function verifyBundle(bundle) {return withVerifiedBundle(bundle,manifest=>manifest);}
 function matchesSnapshot(actual,expected) {
   // Older manifests did not list optional history/private tables, though their
   // SQLite snapshot may contain them. Verify every declared table unchanged.
   const tables={};for(const name of Object.keys(expected.tables))tables[name]=actual.tables[name];
   return JSON.stringify({...actual,tables})===JSON.stringify(expected);
 }
-export async function backupBundle(source,bundle,kind,{onCreate}={}) {
+export async function backupBundle(source,bundle,kind,options={}) {return withSnapshotLock(dirname(resolve(bundle)),()=>createBundle(source,bundle,kind,options));}
+async function createBundle(source,bundle,kind,{onCreate}={}) {
   if(!logicalTables[kind])throw new Error('kind must be license or chat');
   mkdirSync(bundle,{mode:0o700}); // Intentionally refuse an existing directory.
   onCreate?.();
@@ -76,7 +79,8 @@ export async function backupBundle(source,bundle,kind,{onCreate}={}) {
   await verifyBundle(bundle);
   return manifest;
 }
-export async function compactBundle(bundle) {
+export async function compactBundle(bundle) {return withSnapshotLock(dirname(resolve(bundle)),()=>packBundle(bundle));}
+async function packBundle(bundle) {
   const manifest=await verifyBundle(bundle);
   if(manifest.format===CHUNK_FORMAT){
     const redundant=join(bundle,'database.sqlite');
@@ -109,7 +113,7 @@ export async function restoreBundle(bundle,target) {
   mkdirSync(dirname(target),{recursive:true,mode:0o700});
   const temp=target+'.restoring-'+process.pid;
   if(existsSync(temp))throw new Error('Temporary restore path already exists');
-  return useVerifiedBundle(bundle,async(manifest,db,backup)=>{
+  return withVerifiedBundle(bundle,async(manifest,db,backup)=>{
     await backup(temp);
     const restored=await connect(temp,manifest.kind);
     try {if(!matchesSnapshot(inspect(restored.db,manifest.kind),manifest.data))throw new Error('Restored database verification failed');}
@@ -118,7 +122,7 @@ export async function restoreBundle(bundle,target) {
   });
 }
 export async function exportBundle(bundle,target) {
-  return useVerifiedBundle(bundle,async(manifest,db)=>{
+  return withVerifiedBundle(bundle,async(manifest,db)=>{
   const output=createWriteStream(target,{flags:'wx',mode:0o600});
   let streamError; output.on('error',error=>{streamError=error;});
   const write=async value=>{if(streamError)throw streamError;if(!output.write(JSON.stringify(value,(_,v)=>typeof v==='bigint'?{integer:String(v)}:v instanceof Uint8Array?{base64:Buffer.from(v).toString('base64')}:v)+'\n'))await once(output,'drain');};

@@ -332,6 +332,12 @@
       const logError=result.logErrorCode?" · 事件日志写入失败："+result.logErrorCode:"";
       $("snapshots-status").textContent=`${result.running?"快照进行中":"快照已开启"} · 每 ${result.intervalMinutes} 分钟 · 已保存 ${number(result.total)} 份${result.storageMode==="compressed-dedup"?" · 压缩去重":""}${error}${logError}`;
       root.append(node("p","容器目录："+result.directory,"hint"),node("p","事件日志："+(result.eventLog || "—"),"hint"));
+      if(result.cleanup){
+        const cleanup=result.cleanup,last=cleanup.lastRun;
+        root.append(node("p",cleanup.enabled?`自动清理：每 ${number(cleanup.intervalHours)} 小时 · 近 ${number(cleanup.keepHours)} 小时全部 / 近 ${number(cleanup.keepDays)} 天每日 / 更早每月；唯一业务记录额外保留。`:"自动清理已关闭。","hint"));
+        if(last&&!last.failed)root.append(node("p",`最近清理：${date(last.time)} · 移除 ${number(last.removedSnapshots)} 份冗余快照 / ${number(last.removedObjects)} 个无引用块 · 回收 ${number(last.reclaimedBytes)} 字节 · 额外保留 ${number(last.retainedUnique)} 份唯一历史。`,"hint"));
+        if(cleanup.errorCode)root.append(node("p","清理已暂停，本次未完成："+cleanup.errorCode+"。请检查快照完整性及临时目录；现有备份保留。","hint"));
+      }
       for(const item of result.recent || []){
         const details=node("details"),summary=node("summary",date(item.createdAt)+" · 原始 "+number(item.bytes)+" 字节"+(typeof item.addedBytes==="number"?" · 新增压缩块 "+number(item.addedBytes)+" 字节":" · 旧版完整副本"));
         details.append(summary,node("p",item.name,"hint"),node("p","SHA256："+item.sha256,"hint"));root.append(details);

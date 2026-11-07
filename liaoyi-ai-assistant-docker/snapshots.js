@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {Worker,isMainThread,parentPort,workerData} from 'node:worker_threads';
-import {backupBundle,compactBundle} from './scripts/data-transfer.mjs';
+import {cleanupSnapshots,retentionSettings} from './snapshot-retention.js';
+import {backupBundle,compactBundle,verifyBundle} from './scripts/data-transfer.mjs';
 import {CHUNK_FORMAT,validateChunks,chunkPath} from './scripts/snapshot-chunks.mjs';
 
 export function snapshotSettings(env={},file='/data/cache.db') {
@@ -10,7 +11,7 @@ export function snapshotSettings(env={},file='/data/cache.db') {
   if(!['true','false','1','0'].includes(enabled))throw new Error('BACKUP_SNAPSHOT_ENABLED 必须为 true 或 false');
   const minutes=Number(env.BACKUP_SNAPSHOT_INTERVAL_MINUTES || 60);
   if(!Number.isInteger(minutes) || minutes<1 || minutes>10080)throw new Error('BACKUP_SNAPSHOT_INTERVAL_MINUTES 必须为1至10080的整数');
-  return {enabled:['true','1'].includes(enabled),intervalMs:minutes*60000,directory:path.resolve(env.BACKUP_SNAPSHOT_DIR || path.join(path.dirname(file),'snapshots'))};
+  return {enabled:['true','1'].includes(enabled),intervalMs:minutes*60000,cleanup:retentionSettings(env),directory:path.resolve(env.BACKUP_SNAPSHOT_DIR || path.join(path.dirname(file),'snapshots'))};
 }
 const unavailable=()=>Object.assign(new Error('快照服务未就绪，请查看 Docker 快照日志。'),{statusCode:503});
 export class SnapshotService {
@@ -66,8 +67,9 @@ export function createEventJournal(directory,maxBytes=10*1024*1024,keep=5) {
 }
 if(!isMainThread && workerData?.snapshotWorker){
   const {file,settings}=workerData,{directory,intervalMs}=settings;
-  let journal,timer,active,started=false,stopped=false,lastErrorCode='',logErrorCode='',latest=null,total=0,firstBackupTaken=false;
-  let recent=[];
+  let journal,timer,cleanupTimer,active,started=false,stopped=false,lastErrorCode='',logErrorCode='',latest=null,total=0,firstBackupTaken=false;
+  let recent=[],lastCleanup=null,cleanupErrorCode='',activeReason='';
+  const cleanupSettings=settings.cleanup || retentionSettings();
   const code=error=>/^[A-Z][A-Z0-9_]{1,63}$/.test(error?.code || '')?error.code:'SNAPSHOT_ERROR';
   function event(name,details={}){
     const record={time:new Date().toISOString(),event:name,...details};
@@ -75,7 +77,7 @@ if(!isMainThread && workerData?.snapshotWorker){
     catch(error){logErrorCode=code(error);parentPort.postMessage({event:'backup_event_log_failed',details:{code:logErrorCode}});}
     parentPort.postMessage({event:name,details});
   }
-  function status(){return {storageMode:'compressed-dedup',enabled:true,running:Boolean(active),intervalMinutes:intervalMs/60000,directory,eventLog:path.join(directory,'events','backup-events.jsonl'),total,latest,recent,logErrorCode,lastErrorCode};}
+  function status(){return {storageMode:'compressed-dedup',enabled:true,running:Boolean(active),intervalMinutes:intervalMs/60000,directory,eventLog:path.join(directory,'events','backup-events.jsonl'),total,latest,recent,logErrorCode,lastErrorCode,cleanup:{...cleanupSettings,intervalHours:cleanupSettings.intervalMs/3600000,lastRun:lastCleanup,errorCode:cleanupErrorCode}};}
   function loadExisting(){
     fs.mkdirSync(directory,{recursive:true,mode:0o700});
     // Only completed, uniquely named bundles are listed. Interrupted .partial dirs remain diagnostic artifacts.
@@ -98,16 +100,38 @@ if(!isMainThread && workerData?.snapshotWorker){
     }
     latest=recent[0] || null;
   }
+  async function maintain(force=false){
+    if(!cleanupSettings.enabled || (!force && lastCleanup && Date.now()-Date.parse(lastCleanup.time)<cleanupSettings.intervalMs))return;
+    const begin=Date.now();
+    event('snapshot_cleanup_started');
+    try{
+      const result=await cleanupSnapshots(directory,cleanupSettings);
+      lastCleanup={time:new Date().toISOString(),...result};cleanupErrorCode='';loadExisting();
+      event('snapshot_cleanup_completed',{...lastCleanup,durationMs:Date.now()-begin});
+    }catch(error){
+      cleanupErrorCode=code(error);lastCleanup={time:new Date().toISOString(),failed:true};
+      event('snapshot_cleanup_failed',{code:cleanupErrorCode,durationMs:Date.now()-begin});
+    }
+  }
   function run(reason){
-    if(active)return active;
+    if(active){const previous=active;return reason!=='cleanup'&&activeReason==='cleanup'?previous.then(()=>run(reason)):previous;}
     if(stopped)return Promise.resolve(status());
     const name='snapshot-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+crypto.randomUUID();
     const partial=path.join(directory,'.'+name+'.partial'),target=path.join(directory,name),begin=Date.now();
+    activeReason=reason;
     active=Promise.resolve().then(async()=>{
       let ownedPartial=false;
       try{
+        if(reason==='cleanup'){await maintain();return status();}
         fs.mkdirSync(directory,{recursive:true,mode:0o700});event('snapshot_started',{name,reason});
-        await backupBundle(file,partial,'chat',{onCreate:()=>{ownedPartial=true;}});
+        const full=await backupBundle(file,partial,'chat',{onCreate:()=>{ownedPartial=true;}});
+        if(latest?.sha256===full.sha256){
+          // A hash match is only reused after the previous recovery point verifies.
+          await verifyBundle(path.join(directory,latest.name));
+          fs.rmSync(partial,{recursive:true});ownedPartial=false;lastErrorCode='';
+          event('snapshot_skipped',{reason,outcome:'unchanged',name:latest.name});
+          if(reason!=='startup')await maintain();return;
+        }
         const manifest=await compactBundle(partial);
         for(const file of ['manifest.json','']){
           const fd=fs.openSync(path.join(partial,file),'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
@@ -118,14 +142,15 @@ if(!isMainThread && workerData?.snapshotWorker){
         latest={name,createdAt:manifest.created_at,sha256:manifest.sha256,bytes:manifest.databaseBytes,addedBytes:manifest.addedBytes,format:manifest.format};
         recent=[latest,...recent].slice(0,10);total++;lastErrorCode='';
         event('snapshot_completed',{...latest,reason,durationMs:Date.now()-begin});
+        if(reason!=='startup')await maintain();
       }catch(error){
         lastErrorCode=code(error);event('snapshot_failed',{name,reason,code:lastErrorCode});
         // Remove only this worker's failed temporary full copy, never completed snapshots/objects.
         if(ownedPartial)try{fs.rmSync(partial,{recursive:true,force:true});}catch(cleanup){event('snapshot_temporary_cleanup_failed',{name,code:code(cleanup)});}
       }
-      finally{active=null;}
+      finally{active=null;activeReason='';}
       return status();
-    });
+    }).then(()=>status());
     return active;
   }
   parentPort.on('message',async({id,method,details})=>{
@@ -136,6 +161,7 @@ if(!isMainThread && workerData?.snapshotWorker){
           started=true;
           try{loadExisting();}catch(error){lastErrorCode=code(error);event('snapshot_initialization_failed',{code:lastErrorCode});}
           await run('startup');timer=setInterval(()=>{void run('scheduled');},intervalMs);timer.unref();
+          if(cleanupSettings.enabled){void run('cleanup');cleanupTimer=setInterval(()=>{void run('cleanup');},cleanupSettings.intervalMs);cleanupTimer.unref();}
         }
         result=status();
       }else if(method==='status')result=status();
@@ -152,7 +178,7 @@ if(!isMainThread && workerData?.snapshotWorker){
         }
         return;
       }else if(method==='stop'){
-        stopped=true;clearInterval(timer);if(active)await active;event('snapshot_service_stopped');result=status();
+        stopped=true;clearInterval(timer);clearInterval(cleanupTimer);if(active)await active;event('snapshot_service_stopped');result=status();
       }else throw Object.assign(new Error(),{code:'INVALID_SNAPSHOT_COMMAND'});
       if(id)parentPort.postMessage({id,result});
     }catch(error){if(id)parentPort.postMessage({id,error:code(error)});}

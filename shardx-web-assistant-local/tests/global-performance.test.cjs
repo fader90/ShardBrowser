@@ -86,13 +86,16 @@ test('repeated export settings avoid storage events; actual changes remain durab
  }finally{dom.window.close();}
 });
 test('unchanged backups skip writes, changed data persists, failed save leaves durable state intact',async()=>{
- const {BackupQueue}=require(path.join(root,'sync-client.js'));let writes=0,fail=false;
- const queue=new BackupQueue({save:async()=>{writes++;if(fail)throw Error('quota');},request:async()=>{},fingerprint:async x=>x});
+ const {BackupQueue}=require(path.join(root,'sync-client.js'));let writes=0,fail=false,saved;const uploaded=[];
+ const queue=new BackupQueue({save:async state=>{writes++;if(fail)throw Error('quota');saved=JSON.parse(JSON.stringify(state));},request:async(_,body)=>{uploaded.push(...body.messages.map(message=>message.text));},fingerprint:async x=>x});
  const sample={id:'native',text:'A'};await queue.stage('chat','SAMPLE',[sample],1);const original=queue.state;
  for(let i=0;i<8;i++)await queue.stage('chat','SAMPLE',[sample],2);assert.equal(writes,1);assert.equal(queue.state,original);
  fail=true;await assert.rejects(queue.stage('chat','SAMPLE',[{...sample,text:'B'}],3),/quota/);assert.equal(queue.state,original);
- fail=false;await queue.stage('chat','SAMPLE',[{...sample,text:'B'}],3);assert.equal(queue.state.pending['chat\nnative'].value.text,'B');
- await queue.flush();const before=writes;await queue.stage('chat','SAMPLE',[{...sample,text:'B'}],4);assert.equal(writes,before);
+ fail=false;await queue.stage('chat','SAMPLE',[{...sample,text:'B'}],3);
+ assert.deepEqual(Object.values(queue.state.pending).map(item=>item.value.text),['A','B']);
+ assert.deepEqual(saved,queue.state,'both unacknowledged versions must be durable');
+ await queue.flush();assert.deepEqual(uploaded,['A','B']);assert.equal(queue.snapshot().pending,0);
+ const before=writes;await queue.stage('chat','SAMPLE',[{...sample,text:'B'}],4);assert.equal(writes,before);
 });
 test('export visibility coalesces native changes, ignores owned changes and cancels pending work on destroy',async()=>{
  const dom=new JSDOM('<body><div id="main"><div data-testid="msg-container"><span id="text">SAMPLE</span><section class="shardx-translation">translation</section></div></div></body>',{runScripts:'outside-only',url:'https://web.whatsapp.com/'});

@@ -11,7 +11,7 @@ function functionSource(name) {
   assert.ok(start >= 0, `production function ${name}`);
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 }
-const functions = ['cleanConversationTitle', 'isPhoneTitle', 'canonicalSyncJid', 'normalizeContactKeyPart', 'contactRowKeys',
+const functions = ['cleanConversationTitle', 'isPhoneTitle', 'normalizePhoneIdentity', 'canonicalSyncJid', 'normalizeContactKeyPart', 'contactRowKeys',
   'normalizeCustomerSearchText', 'customerSearchScope', 'customerSearchIndex', 'customerSearchNearWord',
   'matchCustomerSearch', 'searchSavedCustomers', 'selectSavedCustomer'];
 function fixture() {

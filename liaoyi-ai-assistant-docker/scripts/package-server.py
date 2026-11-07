@@ -20,12 +20,17 @@ if version != service_version:
     raise SystemExit('package.json 与 server.js 版本不一致，停止打包。')
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output-dir', type=Path, help='覆盖默认正式归档中的服务分类目录')
+parser.add_argument('--extension-version', help='本次配套发布的插件版本；缺省读取工作区插件 manifest')
 args = parser.parse_args()
+if args.extension_version:
+    if not re.fullmatch(r'\d+\.\d+\.\d+(?:\.\d+)?', args.extension_version):
+        parser.error('--extension-version 必须为有效插件版本号')
+    extension_version = args.extension_version
 files = [
     '.dockerignore', '.env.example', 'DEPLOYMENT.md', 'Dockerfile', 'HOT_CONFIG.md', 'HOT_CONFIG_AUDIT.md', 'CONFIG_TRANSLATION_FIX.md', 'README.md', 'CUSTOMER_DATA_AUDIT.md', 'REALTIME_BACKUP_AUDIT.md', 'UNIFIED_DEPLOYMENT_AUDIT.md',
     'admin-store.js', 'read-worker.js', 'proxy.js', 'security.js', 'admin/admin.css', 'admin/admin.js', 'admin/index.html', 'admin/favicon.svg',
     'config/runtime.example.json', 'config/runtime.example.zh-CN.md', 'config/runtime.json',
-    'docker-compose.yml', 'package.json', 'package-lock.json', 'runtime-config.js', 'runtime-defaults.json', 'scripts/data-transfer.mjs', 'scripts/snapshot-chunks.mjs', 'scripts/migrate-data-volume.sh', 'DATA-MIGRATION.md', 'scripts/check-config.mjs', 'scripts/prepare-config.mjs', 'scripts/docker-entrypoint.sh', 'server.js', 'store.js', 'snapshots.js', 'translation.js', 'connections.js',
+    'docker-compose.yml', 'package.json', 'package-lock.json', 'runtime-config.js', 'runtime-defaults.json', 'scripts/data-transfer.mjs', 'scripts/snapshot-chunks.mjs', 'scripts/snapshot-lock.mjs', 'snapshot-retention.js', 'scripts/migrate-data-volume.sh', 'DATA-MIGRATION.md', 'scripts/check-config.mjs', 'scripts/prepare-config.mjs', 'scripts/docker-entrypoint.sh', 'server.js', 'store.js', 'snapshots.js', 'translation.js', 'connections.js',
 ]
 for rel in ['config/runtime.json', 'config/runtime.example.json']:
     config = json.loads((root / rel).read_text())
@@ -52,7 +57,7 @@ instructions = f'''# niuniu 统一服务部署包 · {version}
 
 首次部署复制.env.example为.env并填写至少24字符CACHE_API_TOKEN；已有部署不要复制覆盖原.env。旧版命名卷须先运行`sh scripts/migrate-data-volume.sh <旧容器名> /app/ws-ai-docker/data`，确认迁移成功并且原卷仍在，再在原目录执行`docker compose build --pull=false`和`docker compose up -d --force-recreate`。脚本执行顺序及验证方法见DEPLOYMENT.md。
 
-压缩去重数据库快照默认开启：启动、首次聊天上传后及每60分钟；宿主机SNAPSHOT_DATA_DIR默认/app/ws-ai-docker/snapshots，与主库分开。旧快照不自动删除；新快照256KiB块gzip压缩去重，共享数据保存在同级objects。下载须带objects，或先portable导出独立全量包。后台系统配置可查看状态/立即创建。日志不替代聊天数据库，请监控空间并另存异机。校验/恢复到独立副本的方法见DATA-MIGRATION.md。
+压缩去重数据库快照默认开启：启动、首次聊天上传后及每60分钟；宿主机SNAPSHOT_DATA_DIR默认/app/ws-ai-docker/snapshots，与主库分开。数据无变化时复用已有恢复点；默认每6小时清理，近24小时保留全部、近30天每日一份、更早每月一份，并额外保留包含唯一业务记录的快照。删除前完整校验及逐行覆盖核对，翻译缓存不作为永久历史保留；仅回收无人引用且满24小时的共享块。新快照256KiB块gzip压缩去重，共享数据保存在同级objects。下载须带objects，或先portable导出独立全量包。后台系统配置可查看状态/立即创建。日志不替代聊天数据库，请监控空间并另存异机。校验/恢复到独立副本的方法见DATA-MIGRATION.md。
 
 不要执行docker compose down -v。升级后/health应返回{version}，刷新/admin/，令牌为BACKUP_ADMIN_TOKEN（未独立设置时用CACHE_API_TOKEN）。插件更新到{extension_version}。
 

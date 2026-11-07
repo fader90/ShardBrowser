@@ -64,7 +64,7 @@ async function syncFetch(connection, route, body) {
     body: JSON.stringify(body), signal: AbortSignal.timeout(30000),
   });
   const data = await response.json().catch(()=>({}));
-  if (!response.ok || data.ok === false) throw new Error(response.status === 401 ? "访问令牌无效。" : data.error || "远程服务连接失败。");
+  if (!response.ok || data.ok === false) throw Object.assign(new Error(response.status === 401 ? "访问令牌无效。" : data.error || "远程服务连接失败。"),{status:response.status,route});
   return data;
 }
 function effectiveBackupPolicy(effective, state) {
@@ -95,8 +95,19 @@ async function syncHandle(message) {
   const key = "shardx.sync.state.v1:"+digest+":"+accountId;
   const backup = new ShardXSync.BackupQueue({state:await syncStorageGet(key+":backup"),save:state=>syncStorageSet(key+":backup",state),request:(route,body)=>syncFetch(connection,route,{...body,accountId}),fingerprint:syncDigest});
   if (message.type.startsWith("shardx-backup-")) {
+    if (message.type === "shardx-backup-match") {
+      const query=String(message.query || "").trim();
+      const limit=Number.isSafeInteger(message.limit)?Math.max(1,Math.min(50,message.limit)):10;
+      let result;
+      try{result=await syncFetch(connection,"/v1/chats/lookup",{query,limit});}
+      catch(error){
+        if(error.status!==404)throw error;
+        throw new Error(`当前同步服务 ${connection.url} 缺少历史匹配接口 /v1/chats/lookup（HTTP 404）；请将该服务更新至 1.6.47 或以上，并重新构建容器。`);
+      }
+      return {matches:Array.isArray(result.matches)?result.matches:[]};
+    }
     if (message.type === "shardx-backup-list") return syncFetch(connection,"/v1/chats/list",{accountId,after:message.after || "",query:message.query || ""});
-    if (message.type === "shardx-backup-read") return syncFetch(connection,"/v1/chats/messages",{accountId,chatId:message.chatId,after:message.after || 0,query:message.query || "",direction:message.direction || "all"});
+    if (message.type === "shardx-backup-read") return syncFetch(connection,"/v1/chats/messages",{accountId,chatId:message.chatId,after:message.after || 0,query:message.query || "",direction:message.direction || "all",latest:message.latest===true});
     let effective=await syncStorageGet(key+":config");
     // 入队先写本地持久化存储，不等待网络。上传时再应用最新服务器策略。
     if(message.type!=="shardx-backup-stage"){

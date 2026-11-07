@@ -724,6 +724,8 @@
     };
   }
 
+
+
   function syncIdentity() {
     const require = getRequire();
     if (!require) throw new Error("WhatsApp 页面模块尚未就绪。");

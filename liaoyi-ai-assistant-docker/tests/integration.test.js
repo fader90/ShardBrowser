@@ -194,6 +194,36 @@ test("聊天账号、会话和空间隔离，分页无遗漏，非法批次整�
   const chats=store.chats(account), next=store.chats(account,chats.cursor);
   assert.equal(chats.chats.length,100);assert.equal(chats.hasMore,true);assert.equal(next.chats.length,1);
 });
+test("历史匹配只返回有消息的会话，规范化JID并保留跨账号读取标识",t=>{
+  const {db,store}=fixture(t), other="10002@c.us", chat="20001@c.us";
+  store.backup(other,chat,"旧账号会话",[message("archived-1",{text:"封号前内容"})],Date.now());
+  store.backup(account,"120001@c.us","尾号重叠号码",[message("similar-phone")],Date.now());
+  store.backup(account,"525512345678@c.us","格式化手机号",[message("formatted-phone")],Date.now());
+  store.backup(account,"20002@lid","LID会话",[message("lid-1")],Date.now());
+  store.backup(account,"20003@lid","有手机号的LID会话",[message("lid-phone")],Date.now());
+  store.push(account,[{key:"contact:20003@lid",baseRevision:0,value:{name:"LID客户",phone:"+52 (55) 7654-3210"}}]);
+  db.prepare("DELETE FROM chat_messages WHERE workspace=? AND account=? AND chat=?").run("test-workspace",account,"20002@lid");
+  const byCanonical=store.lookupChats("20001@s.whatsapp.net");
+  assert.equal(byCanonical.matches.length,1);
+  assert.equal(byCanonical.matches[0].accountId,other);
+  assert.equal(byCanonical.matches[0].chatId,chat);
+  assert.equal(byCanonical.matches[0].messageCount,1);
+  assert.equal(byCanonical.matches[0].phone,"20001");
+  assert.equal(Object.hasOwn(byCanonical.matches[0],"profile"),false);
+  assert.equal(store.lookupChats("20002@lid").matches.length,0);
+  assert.equal(store.lookupChats("20001").matches[0].accountId,other);
+  assert.deepEqual(store.lookupChats("20001").matches.map(item=>item.chatId),[chat]);
+  assert.equal(store.lookupChats("+52 (55) 1234-5678").matches[0].chatId,"525512345678@c.us");
+  assert.equal(store.lookupChats("+52 55 7654 3210").matches[0].chatId,"20003@lid");
+  assert.equal(store.lookupChats("76543210").matches.length,0,"部分手机号不得匹配 LID 客户");
+  store.push(account,[{key:"contact:525512345678@c.us",baseRevision:0,value:{phone:"+52 55 0000 0000"}}]);
+  assert.equal(store.lookupChats("525500000000").matches.length,0,"错误资料手机号不能覆盖真实会话手机号");
+  assert.equal(store.lookupChats("525512345678").matches[0].phone,"525512345678");
+  const lid=store.pull(account).records.find(item=>item.key==="contact:20003@lid");
+  store.push(account,[{key:lid.key,baseRevision:lid.revision,value:{name:"旧插件更新备注",note:"不认识phone字段"}}]);
+  assert.equal(store.lookupChats("525576543210").matches[0].chatId,"20003@lid","旧插件省略字段不能擦除手机号关联");
+  assert.equal(createStore(db,"other-workspace").lookupChats("20001").matches.length,0);
+});
 test("聊天数据库重开可恢复，清理缓存不删除备份",t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"shardx-chat-persist-"));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -310,6 +340,9 @@ test("真实 HTTP 服务：鉴权、恢复、revision冲突、配置及缓存兼
   assert.equal((await post("/v1/chats/backup",backup)).written,1);
   assert.equal((await post("/v1/chats/backup",backup)).written,0);
   assert.equal((await post("/v1/chats/list",{accountId:account})).chats[0].messageCount,1);
+  const historyMatch=await post("/v1/chats/lookup",{query:chat});
+  assert.equal(historyMatch.matches[0].accountId,account);assert.equal(historyMatch.matches[0].chatId,chat);
+  assert.equal(historyMatch.matches[0].messageCount,1);assert.equal(Object.hasOwn(historyMatch.matches[0],"profile"),false);
   assert.equal((await post("/v1/chats/messages",{accountId:"10002@c.us",chatId:chat})).messages.length,0);
   hot.backup={enabled:false};fs.writeFileSync(file,JSON.stringify(hot));
   assert.equal((await post("/v1/chats/backup",backup)).status,409);

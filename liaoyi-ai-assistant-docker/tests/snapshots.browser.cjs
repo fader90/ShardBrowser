@@ -1,9 +1,9 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {execFileSync}=require('node:child_process'),{chromium}=require('playwright');
 const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8'}).trim();
-const image=process.env.ADMIN_TEST_IMAGE || 'niuniu-dedup:1.6.45';
+const image=process.env.ADMIN_TEST_IMAGE || 'niuniu-snapshot-retention:1.6.48';
 const token='test-only-snapshot-browser-1234567890',accountId='900000000001@c.us',chatId='5215500010001@c.us';
-const out=path.resolve(__dirname,'../../artifacts/dedup-snapshots-20261102');
+const out=path.resolve(process.env.SNAPSHOT_BROWSER_OUTPUT || path.join(__dirname,'../../artifacts/verification/snapshot-retention-1.6.48/browser'));
 (async()=>{
  const alive=setInterval(()=>{},1000),dir=fs.mkdtempSync(path.join(os.tmpdir(),'snapshot-browser-'));let cid,browser;
  try{
@@ -23,9 +23,11 @@ const out=path.resolve(__dirname,'../../artifacts/dedup-snapshots-20261102');
   await page.waitForFunction(()=>document.querySelector('#snapshots-status')?.textContent.includes('快照已开启'));
   assert.match(await page.locator('#snapshots-status').textContent(),/压缩去重/);
   assert.match(await page.locator('#snapshots-list').textContent(),/\/snapshots\/events\/backup-events.jsonl/);
+  assert.match(await page.locator('#snapshots-list').textContent(),/自动清理：每 6 小时/);
+  assert.match(await page.locator('#snapshots-list').textContent(),/最近清理/);
   const before=await post('/admin/api/snapshots',{});await page.locator('#snapshots-create').click();
   await page.waitForFunction(()=>document.querySelector('#snapshots-status')?.textContent.includes('快照已开启')&&!document.querySelector('#snapshots-create').disabled);
-  const after=await post('/admin/api/snapshots',{});assert.ok(after.total>before.total);
+  const after=await post('/admin/api/snapshots',{});assert.equal(after.total,before.total);
   await page.locator('#snapshots-list details').first().locator('summary').click();
   await page.locator('#snapshots-title').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,'snapshot-panel-desktop.png'),fullPage:true});
   await page.setViewportSize({width:390,height:844});await page.locator('#snapshots-title').scrollIntoViewIfNeeded();
@@ -33,14 +35,14 @@ const out=path.resolve(__dirname,'../../artifacts/dedup-snapshots-20261102');
   await page.screenshot({path:path.join(out,'snapshot-panel-mobile.png'),fullPage:true});
   // Remove/recreate the actual container while keeping both host bind directories.
   docker('stop',cid);cid=null;
-  const snapshots=fs.readdirSync(path.join(dir,'snapshots')).filter(name=>name.startsWith('snapshot-'));assert.ok(snapshots.length>=3);
+  const snapshots=fs.readdirSync(path.join(dir,'snapshots')).filter(name=>name.startsWith('snapshot-'));assert.ok(snapshots.length>=2);
   const saved=snapshots.at(-1);assert.ok(fs.existsSync(path.join(dir,'snapshots',saved,'manifest.json')));
-  url=await start();const rebooted=await post('/admin/api/snapshots',{});assert.ok(rebooted.total>after.total);
+  url=await start();const rebooted=await post('/admin/api/snapshots',{});assert.equal(rebooted.total,after.total);
   const messages=await post('/admin/api/messages',{accountId,chatId});assert.equal(messages.messages[0].text,'SAMPLE · 封号前正文');
   const recovered=JSON.parse(docker('exec',cid,'node','scripts/data-transfer.mjs','restore','/snapshots/'+saved,'/data/recovery/test.db'));
   assert.ok(recovered.data.tables.chat_messages.rows>=1);
   const query=docker('exec',cid,'node','--input-type=module','-e',"import D from 'better-sqlite3';const d=new D('/data/recovery/test.db',{readonly:true});console.log(JSON.parse(d.prepare('SELECT value FROM chat_messages LIMIT 1').get().value).text);d.close();");assert.equal(query,'SAMPLE · 封号前正文');
   assert.deepEqual(errors,[]);
-  console.log('PASS: Chrome compressed-dedup status/manual creation/desktop/mobile; bind-mount container deletion/recreation preserved chat and snapshots; restored copy contains pre-ban text; no browser errors.');
+  console.log('PASS: Chrome cleanup policy/status/manual dedup/desktop/mobile; bind-mount container deletion/recreation preserved chat and snapshots; restored copy contains pre-ban text; no browser errors.');
  }finally{if(browser)await browser.close();if(cid)docker('stop',cid);fs.rmSync(dir,{recursive:true,force:true});clearInterval(alive);}
 })().catch(e=>{console.error(e);process.exitCode=1;});

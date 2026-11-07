@@ -25,6 +25,14 @@ if(!isMainThread){
       let result;
       if(method==='publicChats')result=store.chats(...args);
       else if(method==='publicMessages')result=store.messages(...args);
+      else if(method==='lookupChats')result=store.lookupChats(...args);
+      else if(method==='lookupHistory')result=db.transaction(()=>{
+        const [query,limit,currentAccount,preferredChat]=args,found=store.lookupChats(query,limit);
+        const previous=found.matches.filter(item=>item.accountId!==currentAccount);
+        const candidates=previous.length?previous:found.matches;
+        const selected=candidates.find(item=>item.chatId===preferredChat)||candidates[0];
+        return {...found,...(selected?{history:{accountId:selected.accountId,...store.messages(selected.accountId,selected.chatId,0,{latest:true})}}:{})};
+      })();
       else if(['overview','accounts','chats','customers','customer','messages','messageHistory'].includes(method))result=admin[method](...args);
       else throw Object.assign(new Error('查询接口不存在'),{statusCode:400});
       parentPort.postMessage({id,result});

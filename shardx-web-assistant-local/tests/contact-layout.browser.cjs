@@ -13,6 +13,7 @@ function functionSource(name) {
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 }
 const functions = ['cleanConversationTitle', 'nativeTitleText', 'titleTextElement', 'setConversationTitle',
+  'isPhoneTitle', 'normalizeContactKeyPart', 'canonicalSyncJid', 'contactPhoneForRow',
   'contactTitleForProfile', 'contactRowTitle', 'contactListRows', 'escapeHtml', 'contactMetaMarkup',
   'contactLayoutStyle', 'updateContactListLayout', 'patchContactMeta', 'renderContactMeta', 'scheduleContactScan',
   'isAssistantNode', 'isAssistantMutation', 'handleObservedMutation'];
@@ -56,6 +57,7 @@ const html = `<!doctype html><meta charset="utf-8"><title>SAMPLE 联系人位置
       const copy={stage:'客户阶段',intent:'意向',source:'来源',important:'重点客户'};
       const CONTACT_STATUS_CLASSES={stage:{'新客户':'stage-new','已联系':'stage-contacted','跟进中':'stage-follow-up','已成交':'stage-won','已流失':'stage-lost'},intent:{'未评估':'intent-unassessed','低意向':'intent-low','中意向':'intent-medium','高意向':'intent-high'}};
       const contactListLayouts=new WeakMap(),contactLayoutObservedNodes=new Set(),contactMetaRenderStates=new WeakMap();
+      const remoteSync={enabled:false,chats:[]};
       let contactLayoutUpdating=false;
       let contactStoreModeReady=false;
       const contactListResizeObserver={observe(){},unobserve(){}};

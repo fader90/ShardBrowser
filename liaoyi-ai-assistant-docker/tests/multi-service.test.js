@@ -15,7 +15,11 @@ const extension=path.resolve(root,"../shardx-web-assistant-local");
 
 test("同一套插件连两套真实服务：AI提示词跟随Docker热配置，客户/聊天走B且数据隔离",async t=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),"niuniu-two-services-"));
-  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const children=[];
+  t.after(async()=>{
+    await Promise.all(children.map(async child=>{if(child.exitCode===null){const done=once(child,"exit");child.kill();await done;}}));
+    fs.rmSync(directory,{recursive:true,force:true});
+  });
   const upstreamCalls=[];
   const upstream=http.createServer(async(req,res)=>{
     let raw="";for await(const part of req)raw+=part;
@@ -31,7 +35,7 @@ test("同一套插件连两套真实服务：AI提示词跟随Docker热配置，
     fs.writeFileSync(config,JSON.stringify({ai:{apiFormat:"openai-chat",rolePrompt:"SERVER DEFAULT ROLE",replyPrompt:"SERVER DEFAULT REPLY",model:"test-model"},translationService:{provider:"zhipu",fallbackOrder:[],zhipuModel:"GLM-4-Flash"},backup:{enabled:true,autoBackup:true,includeText:true},secrets:{OPENAI_API_KEY:"SAMPLE-key",OPENAI_CHAT_URL:upstreamUrl+"/ai",ZHIPU_API_KEY:"SAMPLE-zhipu",ZHIPU_API_BASE_URL:upstreamUrl+"/translate"}}));
     const token=`SAMPLE-${name}-independent-service-token-1234567890`;
     const child=spawn(process.execPath,["server.js"],{cwd:root,env:{...process.env,PORT:String(port),DB_PATH:path.join(directory,`${name}.sqlite`),CACHE_API_TOKEN:token,BACKUP_ADMIN_TOKEN:token,RUNTIME_CONFIG_PATH:config,WORKSPACE_ID:name},stdio:"ignore"});
-    t.after(async()=>{if(child.exitCode===null){const done=once(child,"exit");child.kill();await done;}});
+    children.push(child);
     const url=`http://127.0.0.1:${port}`;
     for(let i=0;i<100;i++){try{if((await fetch(url+"/health")).ok)return {url,token};}catch{}await new Promise(resolve=>setTimeout(resolve,20));}
     throw Error("temporary service did not start");

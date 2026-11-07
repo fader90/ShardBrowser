@@ -296,8 +296,8 @@ SOCKS5_PROXY=socks5://127.0.0.1:1080
 A、B服务均部署同一份服务端代码，分别配置自己的.env、runtime.json、Compose项目和数据卷；不要复用数据卷。插件只加载一份，普通翻译与AI填写A地址/令牌，客户资料与聊天同步填写B地址/令牌。两项缓存分别跟随普通翻译与AI服务，不走客户同步服务。运行本地8999包时默认监听所有网卡，填写本机实际IP；远程包可继续使用127.0.0.1:8787配合原HTTPS反向代理。
 
 
-## 数据库快照（1.6.45压缩去重）
+## 数据库快照（1.6.48压缩去重与自动清理）
 
-默认启动、首次聊天上传后及每60分钟创建可完整恢复的时间点快照；256KiB块gzip压缩去重，旧快照不自动删除。宿主机默认 `/app/ws-ai-docker/snapshots`，容器 `/snapshots`；通过 `.env` 的SNAPSHOT_DATA_DIR改宿主机位置。BACKUP_SNAPSHOT_ENABLED和BACKUP_SNAPSHOT_INTERVAL_MINUTES控制开启和间隔，修改需重建容器。旧.env保留不覆盖，新选项默认生效。后台“系统配置 → 聊天数据快照”显示状态并支持立即创建。事件日志 `/snapshots/events/backup-events.jsonl`不含正文或密钥；日志轮转不会清除快照。监控磁盘并另存异机。详见DATA-MIGRATION.md的自动快照与封号前数据保全章节。
+默认启动、首次聊天上传后及每60分钟创建可完整恢复的时间点快照；256KiB块gzip压缩去重，数据完全相同的恢复点复用。1.6.48起默认每6小时清理冗余恢复点及无人引用满24小时的共享块；保留近24小时全部、近30天每日、更早每月恢复点，包含唯一业务记录的快照额外保留。宿主机默认 `/app/ws-ai-docker/snapshots`，容器 `/snapshots`；通过 `.env` 的SNAPSHOT_DATA_DIR改宿主机位置。BACKUP_SNAPSHOT_ENABLED和BACKUP_SNAPSHOT_INTERVAL_MINUTES控制开启和间隔；BACKUP_SNAPSHOT_CLEANUP_ENABLED、BACKUP_SNAPSHOT_CLEANUP_INTERVAL_HOURS、BACKUP_SNAPSHOT_KEEP_HOURS和BACKUP_SNAPSHOT_KEEP_DAYS控制清理，修改需重建容器。旧.env保留不覆盖，新选项默认生效。后台“系统配置 → 聊天数据快照”显示状态并支持立即创建。事件日志 `/snapshots/events/backup-events.jsonl`不含正文或密钥；日志轮转不会清除快照。监控磁盘并另存异机。详见DATA-MIGRATION.md的自动快照与封号前数据保全章节。
 
-1.6.45起新快照只有完整块索引，压缩数据在同级objects共享目录。下载整个快照目录树需包含objects；单个时间点可用data-transfer.mjs portable导出独立全量包后下载。旧版全量快照继续读取，可用compact逐份校验转换。转换只移除可重建且校验一致的重复全库，不删唯一消息或任何时间点。新版恢复工具支持旧格式；旧工具不识别新格式，回滚服务时保留新版恢复工具。详见DATA-MIGRATION.md。
+1.6.45起新快照只有完整块索引，压缩数据在同级objects共享目录。下载整个快照目录树需包含objects；单个时间点可用data-transfer.mjs portable导出独立全量包后下载。旧版全量快照继续读取，可用compact逐份校验转换。格式转换只移除可重建且校验一致的重复全库；另行定时清理只处理通过完整校验和数据覆盖核对的冗余时间点，不删除唯一业务记录。新版恢复工具支持旧格式；旧工具不识别新格式，回滚服务时保留新版恢复工具。详见DATA-MIGRATION.md。

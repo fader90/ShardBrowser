@@ -8,6 +8,12 @@ export function canonicalJid(value) {
   return jid;
 }
 const fail = (message) => { throw Object.assign(new Error(message), { statusCode: 400 }); };
+function normalizedPhone(value) {
+  const text=String(value || "").trim();
+  if(text && !/^\+?[\d\s().-]+$/.test(text))return "";
+  const digits=text.replace(/\D/g,"");
+  return digits.length>=7 && digits.length<=15 ? digits : "";
+}
 function searchOptions(options = {}) {
   const {query = "", direction = "all", latest = false} = options;
   if (typeof query !== "string" || query.length > 300) fail("搜索关键词最多300字");
@@ -98,6 +104,15 @@ export function createStore(db, workspace = "default") {
     const value = assertPublic(change.value || {});
     const current = decode(select.get(workspace, account, recordKey));
     if ((current?.revision || 0) !== change.baseRevision) return { key: recordKey, conflict: true, current };
+    if(recordKey.startsWith("contact:") && !change.deleted){
+      const jidPhone=recordKey.match(/^contact:(\d+)@c\.us$/)?.[1];
+      if(jidPhone && Object.hasOwn(value,"phone"))value.phone=jidPhone;
+      else if(Object.hasOwn(value,"phone")){
+        const phone=normalizedPhone(value.phone);
+        if(String(value.phone || "").trim() && !phone)fail("客户手机号格式无效");
+        value.phone=phone;
+      }else if(!current?.deleted && current?.value?.phone)value.phone=current.value.phone;
+    }
     if(recordKey.startsWith("tag:") && !change.deleted){
       const owner=value.customerKey || (value.customerJid?"wa:"+value.customerJid:"");
       if(owner && (!owner.startsWith("wa:") || owner!=="wa:"+canonicalJid(owner.slice(3))))fail("标签必须绑定有效客户 JID");
@@ -223,6 +238,54 @@ export function createStore(db, workspace = "default") {
       const total=db.prepare(`SELECT COUNT(*) AS n FROM chat_messages m WHERE ${where}`).get(params).n;
       const page=rows.slice(0,100),cursor=page.at(-1)?.rowid || after;
       return {chatId,total,messages:(latest?[...page].reverse():page).map(r=>JSON.parse(r.value)),cursor,hasMore:rows.length>100};
+    },
+    lookupChats(query = "", limit = 20) {
+      if (typeof query !== "string" || query.trim().length < 3 || query.length > 180) fail("历史会话匹配关键词无效");
+      const raw = query.trim();
+      const exactJid = /^\d+(?:-\d+)?@(c\.us|s\.whatsapp\.net|lid|g\.us)$/.test(raw)
+        ? canonicalJid(raw)
+        : "";
+      const formattedPhone = /^\+?[\d\s().-]+$/.test(raw) ? raw.replace(/\D/g, "") : "";
+      const phone = formattedPhone.length >= 3 && formattedPhone.length <= 15
+        ? formattedPhone
+        : exactJid.match(/^(\d+)@c\.us$/)?.[1] || "";
+      const phoneCUs = phone ? `${phone}@c.us` : "";
+      const phoneSWhatsapp = phone ? `${phone}@s.whatsapp.net` : "";
+      const max = Number.isSafeInteger(limit) ? Math.max(1, Math.min(50, limit)) : 20;
+      const rows = db.prepare(`
+        SELECT c.account,c.chat,c.name,c.updated_at,
+          (SELECT json_extract(p.value,'$.phone') FROM customer_records p
+            WHERE p.workspace=c.workspace AND p.account=c.account
+              AND p.record_key='contact:' || c.chat AND p.deleted=0 LIMIT 1) AS profile_phone,
+          (SELECT COUNT(*) FROM chat_messages m
+            WHERE m.workspace=c.workspace AND m.account=c.account AND m.chat=c.chat) AS message_count
+        FROM chat_conversations c
+        WHERE c.workspace=@workspace AND EXISTS (
+          SELECT 1 FROM chat_messages present
+            WHERE present.workspace=c.workspace AND present.account=c.account AND present.chat=c.chat
+        ) AND (
+          (@exactJid<>'' AND c.chat=@exactJid) OR
+          (@phone<>'' AND c.chat IN (@phoneCUs,@phoneSWhatsapp)) OR
+          (@phone<>'' AND c.chat LIKE '%@lid' AND EXISTS(SELECT 1 FROM customer_records p
+            WHERE p.workspace=c.workspace AND p.account=c.account
+              AND p.record_key='contact:' || c.chat AND p.deleted=0
+              AND replace(replace(replace(replace(replace(replace(COALESCE(json_extract(p.value,'$.phone'),''),'+',''),' ',''),'-',''),'(',''),')',''),'.','')=@phone)) OR
+          (@phone='' AND @exactJid='' AND @text<>'' AND (instr(lower(c.name),lower(@text))>0 OR EXISTS(
+            SELECT 1 FROM customer_records p WHERE p.workspace=c.workspace AND p.account=c.account
+              AND p.record_key='contact:' || c.chat AND p.deleted=0
+              AND instr(lower(COALESCE(json_extract(p.value,'$.name'),'') || ' ' || COALESCE(json_extract(p.value,'$.note'),'')),lower(@text))>0
+          )))
+        )
+        ORDER BY CASE WHEN (@exactJid<>'' AND c.chat=@exactJid) OR (@phone<>'' AND c.chat IN (@phoneCUs,@phoneSWhatsapp)) THEN 0 ELSE 1 END,
+          c.updated_at DESC LIMIT @limit`).all({workspace,exactJid,phone,phoneCUs,phoneSWhatsapp,text:raw,limit:max});
+      return {matches:rows.map(row=>({
+        accountId:row.account,
+        chatId:row.chat,
+        phone:row.chat.match(/^(\d+)@c\.us$/)?.[1] || row.chat.match(/^(\d+)@s\.whatsapp\.net$/)?.[1] || (row.chat.endsWith("@lid") ? normalizedPhone(row.profile_phone) : ""),
+        name:row.name,
+        messageCount:row.message_count,
+        updatedAt:row.updated_at,
+      }))};
     },
     pull(accountId, since = 0) {
       const account = canonicalJid(accountId);

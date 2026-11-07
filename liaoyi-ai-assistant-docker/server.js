@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { createStore } from "./store.js";
+import { createStore, canonicalJid } from "./store.js";
 import { createAdminWriter } from "./admin-store.js";
 import { createConnectionReports } from "./connections.js";
 import { createRuntimeConfig, validateConfig, backupPolicy, resolveAiPrompt } from "./runtime-config.js";
@@ -18,7 +18,7 @@ const GOOGLE_CLOUD_TTS_PROVIDER = "google-cloud";
 const OPENAI_RESPONSES_PROVIDER = "openai-responses";
 const OPENAI_CHAT_PROVIDER = "openai-chat";
 const PROVIDERS = new Set([GEMINI_PROVIDER, OPENAI_RESPONSES_PROVIDER, OPENAI_CHAT_PROVIDER]);
-const SERVICE_VERSION = "1.6.45";
+const SERVICE_VERSION = "1.6.49";
 const runtime = createRuntimeConfig(process.env.RUNTIME_CONFIG_PATH || "");
 
 const PORT = normalizeInteger(process.env.PORT, 8787, 1, 65535);
@@ -263,8 +263,15 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
     if (request.method === "POST" && url.pathname === "/v1/connections/report") {
       sendJson(response,200,{ok:true,...connectionReports.save(await readJson(request))});return;
     }
-    if (request.method === "POST" && ["/v1/chats/backup","/v1/chats/list","/v1/chats/messages"].includes(url.pathname)) {
+    if (request.method === "POST" && ["/v1/chats/backup","/v1/chats/list","/v1/chats/messages","/v1/chats/lookup"].includes(url.pathname)) {
       const body = await readJson(request);
+      if (url.pathname === "/v1/chats/lookup") {
+        const query=String(body.query || body.phone || body.jid || "").trim();
+        const matches=body.includeMessages===true
+          ? await adminReader.query("lookupHistory",[query,body.limit,canonicalJid(body.accountId),body.preferredChatId?canonicalJid(body.preferredChatId):""])
+          : await adminReader.query("lookupChats",[query,body.limit]);
+        sendJson(response,200,{ok:true,...matches});return;
+      }
       const policy = backupPolicy(runtime.effective(permanentStore.settings(body.accountId)).config);
       if (url.pathname === "/v1/chats/backup") {
         if (!policy.enabled) {sendJson(response,409,{ok:false,error:"Docker 已关闭聊天备份，队列保留待恢复。"});return;}

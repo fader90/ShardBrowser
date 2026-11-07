@@ -12,9 +12,9 @@ import {CONFIG_FIELDS,createRuntimeConfig,validateConfig,resolveAiPrompt} from "
 import {translateText} from "../translation.js";
 
 const root=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-function directory(t) {
+function directory(t, cleanup = true) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"shardx-hot-settings-"));
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;
+  if(cleanup)t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;
 }
 function atomic(file,value) {fs.writeFileSync(file+".next",typeof value==="string"?value:JSON.stringify(value));fs.renameSync(file+".next",file);}
 
@@ -71,7 +71,7 @@ test("Groq与智谱Key/基础地址下一请求热更新，提供商模型生效
 });
 
 test("缓存TTL、容量和模型原子替换后不重启生效，错误值保留有效快照，裁剪不影响永久资料",async t=>{
-  const dir=directory(t),envFile=path.join(dir,"runtime.env"),jsonFile=path.join(dir,"runtime.json"),dbFile=path.join(dir,"cache.db");
+  const dir=directory(t,false),envFile=path.join(dir,"runtime.env"),jsonFile=path.join(dir,"runtime.json"),dbFile=path.join(dir,"cache.db");
   atomic(jsonFile,{});
   const env=(days,limit,model="test-model-one")=>`# 中文注释\nCACHE_DEFAULT_TTL_DAYS=${days}\nCACHE_MAX_ENTRIES_PER_NAMESPACE=${limit}\nOPENAI_DEFAULT_TEXT_MODEL=${model}\n`;
   atomic(envFile,env(2,1100));
@@ -79,7 +79,7 @@ test("缓存TTL、容量和模型原子替换后不重启生效，错误值保�
   const token="test-only-hot-configuration-1234567890";
   const child=spawn(process.execPath,["server.js"],{cwd:root,env:{...process.env,PORT:String(port),CACHE_API_TOKEN:token,BACKUP_ADMIN_TOKEN:token,DB_PATH:dbFile,WORKSPACE_ID:"hot-test",RUNTIME_CONFIG_PATH:jsonFile,RUNTIME_MODEL_CONFIG_PATH:envFile},stdio:["ignore","pipe","pipe"]});
   let logs="";child.stdout.on("data",data=>logs+=data);child.stderr.on("data",data=>logs+=data);
-  t.after(async()=>{if(child.exitCode===null){const ended=once(child,"exit");child.kill("SIGTERM");await ended;}});
+  t.after(async()=>{if(child.exitCode===null){const ended=once(child,"exit");child.kill("SIGTERM");await ended;}fs.rmSync(dir,{recursive:true,force:true});});
   const url="http://127.0.0.1:"+port;
   for(let i=0;i<100;i++){try{if((await fetch(url+"/health")).ok)break;}catch{}if(child.exitCode!==null)throw Error("服务启动失败 "+logs);await new Promise(r=>setTimeout(r,30));}
   const post=async(route,body={})=>{const response=await fetch(url+route,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify(body)});const result=await response.json();assert.equal(response.status,200,JSON.stringify(result));return result;};

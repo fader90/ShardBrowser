@@ -19,9 +19,9 @@ function fixture(t){
  return {dir,file,db,store};
 }
 const message=(text)=>({id:'one',direction:'incoming',text});
-test('快照配置默认开启且不带自动删除；显式关闭与错误参数',async()=>{
+test('快照配置默认开启并安全定时清理；显式关闭与错误参数',async()=>{
  const {snapshotSettings}=await import('../snapshots.js');
- assert.deepEqual(snapshotSettings({},'/data/cache.db'),{enabled:true,intervalMs:3600000,directory:'/data/snapshots'});
+ assert.deepEqual(snapshotSettings({},'/data/cache.db'),{enabled:true,intervalMs:3600000,cleanup:{enabled:true,intervalMs:21600000,keepHours:24,keepDays:30,objectGraceHours:24},directory:'/data/snapshots'});
  assert.equal(snapshotSettings({BACKUP_SNAPSHOT_ENABLED:'false'}).enabled,false);
  for(const env of [{BACKUP_SNAPSHOT_ENABLED:'maybe'},{BACKUP_SNAPSHOT_INTERVAL_MINUTES:'0'},{BACKUP_SNAPSHOT_INTERVAL_MINUTES:'1.5'}])assert.throws(()=>snapshotSettings(env));
 });
@@ -33,9 +33,9 @@ test('WAL在线快照：启动/首次上传/定时/手动；保留旧快照；�
  store.backup(account,chat,'客户',[message('编辑后的正文')],Date.now()+1);
  service.recordBackup({accountId:account,written:1,count:1,text:'绝不能写入日志的正文',token:'绝不能写入日志的令牌'});
  await until(()=>events.some(e=>e.event==='snapshot_completed'&&e.reason==='first_upload'));
- await until(()=>events.some(e=>e.event==='snapshot_completed'&&e.reason==='scheduled'));
+ await until(()=>events.some(e=>['snapshot_completed','snapshot_skipped'].includes(e.event)&&e.reason==='scheduled'));
  const [manual,coalesced]=await Promise.all([service.run(),service.run()]);assert.equal(manual.latest.name,coalesced.latest.name);
- assert.ok(manual.total>=4);assert.equal(fs.existsSync(original),true);
+ assert.ok(manual.total>=2);assert.equal(fs.existsSync(original),true);
  await verifyBundle(original);const restored=path.join(dir,'restore.db');await restoreBundle(original,restored);
  const old=new Database(restored);assert.equal(createStore(old,'team').messages(account,chat).messages[0].text,'封号前正文');old.close();
  const latest=path.join(directory,manual.latest.name);const m=await verifyBundle(latest);assert.equal(m.data.tables.chat_message_versions.rows,1);
@@ -46,7 +46,7 @@ test('WAL在线快照：启动/首次上传/定时/手动；保留旧快照；�
  const partial=path.join(directory,'.snapshot-interrupted.partial');fs.mkdirSync(partial);fs.writeFileSync(path.join(partial,'database.partial.sqlite'),'interrupted');
  const persisted=fs.readdirSync(directory).filter(name=>name.startsWith('snapshot-')&&name!==path.basename(incomplete)).length;
  const reopened=new SnapshotService(file,{enabled:true,directory,intervalMs:60000});t.after(()=>reopened.close());
- const restarted=await reopened.start();assert.equal(restarted.total,persisted+1);assert.equal(fs.existsSync(original),true);assert.equal(fs.existsSync(partial),true);
+ const restarted=await reopened.start();assert.equal(restarted.total,persisted);assert.equal(fs.existsSync(original),true);assert.equal(fs.existsSync(partial),true);
  const chunk=m.chunks[0],object=path.join(directory,'objects',chunk.sha256.slice(0,2),chunk.sha256+'.gz');fs.appendFileSync(object,'tamper');await assert.rejects(verifyBundle(latest),/mismatch/);
 });
 test('快照失败明确可见且不删除旧快照；目录修复后可重试；关闭不创建文件',async t=>{
@@ -91,7 +91,7 @@ test('HTTP：管理鉴权、手动创建、重启持久化；网页新消息不�
  assert.equal((await post('/v1/chats/backup',{accountId:account,chatId:chat,capturedAt:Date.now(),messages:[{...message('网页新消息'),id:'new'}]},token)).status,200);
  const manual=await post('/admin/api/snapshots',{create:true});assert.equal(manual.status,200);assert.ok(manual.data.total>=2);
  const saved=await post('/admin/api/messages',{accountId:account,chatId:chat});assert.equal(saved.data.total,2);
- await stop();await start();const after=await post('/admin/api/snapshots');assert.ok(after.data.total>manual.data.total);
+ await stop();await start();const after=await post('/admin/api/snapshots');assert.equal(after.data.total,manual.data.total);
  assert.equal(fs.existsSync(original),true);const manifest=await verifyBundle(original);assert.equal(manifest.data.tables.chat_messages.rows,1);
  const unsafe=await fetch(url+'/snapshots/'+before.data.latest.name+'/database.sqlite',{headers:{Authorization:'Bearer '+token}});assert.equal(unsafe.status,404);
  await stop();assert.match(fs.readFileSync(path.join(directory,'events/backup-events.jsonl'),'utf8'),/snapshot_service_stopped/);

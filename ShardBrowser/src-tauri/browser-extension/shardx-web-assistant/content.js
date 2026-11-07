@@ -5,10 +5,17 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.7.70";
+  const ASSISTANT_VERSION = "1.7.79";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
+  let archivedConversationKey = "";
+  let archivedAccountKey = "";
+  let archivedIdentityKey = "";
+  let archivedHistory = null;
+  let archivedHistoryBusy = false;
+  let archivedHistoryError = "";
+  let archivedHistoryRequestKey = "";
   var remoteSyncInitialized = false;
   const STORAGE = {
     translationConfig: "shardx.webAssistant.translationConfig",
@@ -859,6 +866,24 @@
     }
     .shardx-message-action.shardx-incoming-action { color: #4f7ecb !important; background: #edf4ff !important; }
     .shardx-message-action.shardx-outgoing-action { color: #b76b1b !important; background: #fff5df !important; }
+    .shardx-archived-history { display:flex !important; flex-direction:column !important; gap:8px !important; margin:8px 8px 14px !important; padding:2px 0 12px !important; border-bottom:1px solid rgba(80,100,88,.24) !important; font:12px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; }
+    .shardx-archived-history-label { align-self:center !important; margin:2px 0 4px !important; padding:4px 10px !important; border:1px solid #b9d4c2 !important; border-radius:999px !important; background:#eef9f1 !important; color:#597166 !important; font-size:10px !important; }
+    .shardx-archived-history-note { align-self:center !important; color:#74857b !important; font-size:10px !important; }
+    .shardx-archived-message { box-sizing:border-box !important; width:fit-content !important; max-width:min(72%,560px) !important; padding:8px 10px !important; border:1px solid #d5e8db !important; border-radius:9px !important; background:#fff !important; color:#263a31 !important; box-shadow:0 1px 2px rgba(0,0,0,.08) !important; white-space:pre-wrap !important; overflow-wrap:anywhere !important; user-select:text !important; }
+    .shardx-archived-message[data-direction="outgoing"] { align-self:flex-end !important; border-color:#c7e5bc !important; background:#dff5d4 !important; }
+    .shardx-archived-message[data-direction="incoming"] { align-self:flex-start !important; }
+    .shardx-archived-message-meta { display:flex !important; gap:8px !important; margin-bottom:3px !important; color:#7a8980 !important; font-size:10px !important; }
+    .shardx-archived-message-body { color:inherit !important; font:inherit !important; white-space:pre-wrap !important; overflow-wrap:anywhere !important; }
+    .shardx-archived-history-more { align-self:center !important; min-height:30px !important; padding:5px 10px !important; border:1px solid #91c4a9 !important; border-radius:7px !important; background:#fff !important; color:#176344 !important; font:11px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; cursor:pointer !important; }
+    .shardx-archived-history-status { align-self:center !important; color:#74857b !important; font-size:10px !important; }
+    #shardx-archived-history-dock { position:fixed !important; z-index:2147483000 !important; box-sizing:border-box !important; overflow:hidden !important; border:1px solid #b9d4c2 !important; border-radius:10px !important; background:#f7fbf8 !important; box-shadow:0 3px 14px rgba(26,61,43,.14) !important; color:#263a31 !important; font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; }
+    .shardx-archived-history-toggle { display:flex !important; align-items:center !important; justify-content:space-between !important; gap:8px !important; width:100% !important; min-height:38px !important; padding:8px 12px !important; border:0 !important; background:#f2f8f4 !important; color:#176344 !important; text-align:start !important; font:600 13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; cursor:pointer !important; }
+    .shardx-archived-history-toggle:focus-visible { outline:2px solid #168c68 !important; outline-offset:-3px !important; }
+    #shardx-archived-history-body { max-height:var(--shardx-history-height,320px) !important; overflow-y:auto !important; overscroll-behavior:contain !important; scrollbar-gutter:stable !important; background:#efe8df !important; }
+    #shardx-archived-history-body[hidden] { display:none !important; }
+    #shardx-archived-history-dock .shardx-archived-history { margin:0 !important; padding:12px !important; border:0 !important; }
+    .shardx-archived-history-sources { display:flex !important; justify-content:center !important; flex-wrap:wrap !important; gap:5px !important; }
+    @media(max-width:600px) { .shardx-archived-message { max-width:88% !important; } }
     .shardx-message-action:hover, .shardx-message-action:focus-visible { background: #e9f8f1 !important; outline: 2px solid #35b789 !important; outline-offset: 1px !important; }
     .shardx-translation {
       margin: 10px 8px 3px !important; padding: 8px 10px !important; border-radius: 8px !important;
@@ -1369,6 +1394,33 @@
     return /^\+?\d[\d\s().-]{5,}$/.test(cleanConversationTitle(value));
   }
 
+  function normalizePhoneIdentity(value) {
+    const text=String(value || "").trim();
+    if(text && !/^\+?[\d\s().-]+$/.test(text))return "";
+    const digits=text.replace(/\D/g,"");
+    return digits.length>=7 && digits.length<=15 ? digits : "";
+  }
+
+  function conversationPhoneIdentity(conversation, nativeName=conversation?.name) {
+    const boundJid=canonicalSyncJid(String(conversation?.key || "").replace(/^wa:/,""));
+    if(boundJid.endsWith("@g.us"))return "";
+    const boundPhone=boundJid.match(/^(\d+)@c\.us$/)?.[1];
+    if(boundPhone)return normalizePhoneIdentity(boundPhone);
+    const direct=cleanConversationTitle(nativeName);
+    if(isPhoneTitle(direct))return normalizePhoneIdentity(direct);
+    const profilePhone=normalizePhoneIdentity(contactProfiles?.[conversation?.key]?.phone);
+    if(profilePhone)return profilePhone;
+    const rawMessageId=document.querySelector('#main [data-testid^="conv-msg-"][data-id], #main [data-id^="true_"], #main [data-id^="false_"]')?.getAttribute("data-id") || "";
+    const messageJid=rawMessageId.match(/^(?:true|false)_([^_]+)_/)?.[1] || "";
+    const activeMatches=!boundJid || boundJid===canonicalSyncJid(remoteSync.activeId);
+    for(const candidate of activeMatches?[remoteSync.activeId,messageJid]:[]){
+      const jid=canonicalSyncJid(String(candidate || "").replace(/^wa:/,""));
+      const digits=jid.match(/^(\d+)@c\.us$/)?.[1];
+      if(digits)return normalizePhoneIdentity(digits);
+    }
+    return "";
+  }
+
   function conversationPhoneForDisplay(conversation, nativeName) {
     const direct = cleanConversationTitle(nativeName);
     if (isPhoneTitle(direct)) return direct;
@@ -1435,6 +1487,7 @@
       return [String(key), {
         name: cleanConversationTitle(item.name),
         nameKey: normalizeContactKeyPart(item.nameKey || item.name),
+        phone: String(key).match(/^wa:(\d+)@(?:c\.us|s\.whatsapp\.net)$/)?.[1] || normalizePhoneIdentity(item.phone),
         note: String(item.note || "").trim().slice(0, 1000),
         stage: CONTACT_STAGES.includes(item.stage) ? item.stage : CONTACT_STAGES[0],
         source: String(item.source || "").trim().slice(0, 120),
@@ -1654,6 +1707,8 @@
       remoteSync.timer = setTimeout(()=>runRemoteSync(),200);
     }).catch(error=>{if(remoteSync.accountId===accountId && remoteSync.url===serviceUrl){remoteSync.status = "待同步资料尚未写入扩展缓存："+error.message;updateSyncStatus();}});
   }
+
+
 
   async function refreshSyncIdentity() {
     const identityVersion=(remoteSync.identityVersion || 0)+1;
@@ -2017,6 +2072,22 @@
     return null;
   }
 
+  function contactPhoneForRow(row, name) {
+    const direct = cleanConversationTitle(name);
+    if (isPhoneTitle(direct)) return direct;
+    const raw = row?.getAttribute("data-id") || row?.querySelector("[data-id]")?.getAttribute("data-id") || "";
+    const candidates = [raw];
+    const normalizedName = normalizeContactKeyPart(name);
+    for (const chat of remoteSync.chats || []) {
+      if (normalizeContactKeyPart(chat.name) === normalizedName) candidates.push(chat.id);
+    }
+    for (const candidate of candidates) {
+      const digits = canonicalSyncJid(candidate).match(/^(\d+)@c\.us$/)?.[1];
+      if (digits) return `+${digits}`;
+    }
+    return "";
+  }
+
   function normalizeCustomerSearchText(value) {
     return String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase().replace(/\s+/g, " ").trim();
   }
@@ -2057,7 +2128,7 @@
     if (contactStoreModeReady && (!remoteSync.enabled || remoteSync.ready)) {
       for (const [key, profile] of Object.entries(contactProfiles)) {
         const nativeName = chats.get(key) || "";
-        const phone = key.match(/^wa:(\d+)@(?:c\.us|s\.whatsapp\.net)$/)?.[1]
+        const phone = normalizePhoneIdentity(profile.phone) || key.match(/^wa:(\d+)@(?:c\.us|s\.whatsapp\.net)$/)?.[1]
           || [profile.name, nativeName, key.replace(/^chat:/, "")].find(value => isPhoneTitle(value))?.replace(/\D/g, "") || "";
         const fields = [
           ["姓名", profile.name], ["备注", profile.note], ["原名称", nativeName],
@@ -2085,7 +2156,7 @@
         return;
       }
       const profile = contactProfiles[key] || null;
-      const phone = key.match(/^wa:(\d+)@(?:c\.us|s\.whatsapp\.net)$/)?.[1]
+      const phone = normalizePhoneIdentity(profile?.phone) || key.match(/^wa:(\d+)@(?:c\.us|s\.whatsapp\.net)$/)?.[1]
         || (isPhoneTitle(nativeName) ? cleanConversationTitle(nativeName).replace(/\D/g, "") : "");
       const fields = [
         ["姓名", profile?.name || nativeName], ["备注", profile?.note], ["原名称", ""],
@@ -2497,7 +2568,7 @@
       if (!title || !name) continue;
       const profile = contactProfileForRow(row, name);
       contactLayoutStyle(row, "display", contactMatchesFilter(profile, name, true) ? null : "none");
-      setConversationTitle(titleElement, name, contactTitleForProfile(profile, name));
+      setConversationTitle(titleElement, name, contactTitleForProfile(profile, name, contactPhoneForRow(row, name)));
       let meta = row.querySelector("[data-shardx-contact-meta]");
       let avatarMeta = row.querySelector("[data-shardx-contact-avatar-meta]");
       const markup = contactMetaMarkup(profile, "content");
@@ -2859,6 +2930,8 @@
   function customerSection(key, title, body, note = "", noteHtml = false) {
     return `<details class="customer-section" data-customer-section="${key}" ${customerSections.has(key)?"open":""}><summary><span>${title}</span><small>${noteHtml?note:escapeHtml(note)}</small></summary><div class="customer-section-body">${body}</div></details>`;
   }
+
+
 
   function currentCustomerIdentity() {
     const conversation=currentConversation();
@@ -6091,6 +6164,170 @@
       .sort((a, b) => a.clientHeight - b.clientHeight)[0] || null;
   }
 
+  function archivedMessageNode(message) {
+    const article=document.createElement("article");
+    article.className="shardx-archived-message";
+    const direction=message.direction==="outgoing"?"outgoing":"incoming";
+    article.dataset.direction=direction;
+    const meta=document.createElement("div");meta.className="shardx-archived-message-meta";
+    const sender=document.createElement("span");sender.textContent=direction==="outgoing"?"我方":"对方";
+    const time=document.createElement("span");time.textContent=String(message.time || "");
+    meta.append(sender,time);
+    const body=document.createElement("div");body.className="shardx-archived-message-body";
+    const text=String(message.text || message.originalText || message.translationText || "[该备份仅包含消息元数据]");
+    body.textContent=text;
+    article.append(meta,body);
+    return article;
+  }
+
+  function paintArchivedHistory(container) {
+    const view=container.shardxHistoryView;
+    if(view?.history===archivedHistory && view.busy===archivedHistoryBusy && view.error===archivedHistoryError && view.identity===archivedIdentityKey)return;
+    container.shardxHistoryView={history:archivedHistory,busy:archivedHistoryBusy,error:archivedHistoryError,identity:archivedIdentityKey};
+    container.replaceChildren();
+    const label=document.createElement("div");label.className="shardx-archived-history-label";
+    label.textContent="封号前历史对话 · 服务端备份 · 只读";
+    const note=document.createElement("div");note.className="shardx-archived-history-note";
+    note.textContent="按完整客户手机号精确匹配；未识别手机号时仅匹配原会话 ID。";
+    container.append(label,note);
+    const history=archivedHistory;
+    if(history?.sources?.length>1){
+      const identity=archivedIdentityKey;
+      const sources=document.createElement("div");sources.className="shardx-archived-history-sources";
+      for(const source of history.sources){
+        const button=document.createElement("button");button.type="button";button.className="shardx-archived-history-more";
+        button.textContent=`${source.accountId===remoteSync.accountId?"当前账号":"历史账号"} ${source.accountId.replace(/@.*$/,"")} · ${source.messageCount} 条`;
+        const selected=source.accountId===history.accountId && source.chatId===history.chatId;
+        button.setAttribute("aria-pressed",String(selected));button.disabled=selected || archivedHistoryBusy;
+        button.addEventListener("click",()=>{
+          if(identity!==archivedIdentityKey || archivedHistoryBusy || currentConversation().key!==archivedConversationKey)return;
+          archivedHistory={accountId:source.accountId,chatId:source.chatId,name:source.name,sources:history.sources,messages:[],cursor:0,hasMore:true,total:Number(source.messageCount)||0,matched:true};
+          archivedHistoryRequestKey="";void loadArchivedHistoryPage(false);
+        });sources.append(button);
+      }container.append(sources);
+    }
+    for(const message of history?.messages || [])container.append(archivedMessageNode(message));
+    if(archivedHistoryBusy){const status=document.createElement("div");status.className="shardx-archived-history-status";status.textContent="正在读取封号前历史消息…";container.append(status);}
+    else if(archivedHistoryError){const status=document.createElement("div");status.className="shardx-archived-history-status";status.textContent=`历史消息读取失败：${archivedHistoryError}`;container.append(status);}
+    if(archivedHistoryError){const retry=document.createElement("button");retry.type="button";retry.className="shardx-archived-history-more";retry.textContent="重试读取历史";retry.addEventListener("click",()=>{archivedHistory=null;archivedHistoryError="";void loadArchivedHistoryPage(false);});container.append(retry);}
+    else if(history?.hasMore){
+      const button=document.createElement("button");button.type="button";button.className="shardx-archived-history-more";button.textContent="加载更早对话";
+      button.addEventListener("click",()=>{void loadArchivedHistoryPage(true);});container.append(button);
+    }
+  }
+
+  function renderArchivedHistory() {
+    const scroller=conversationMessageScroller();
+    let dock=document.getElementById("shardx-archived-history-dock");
+    const conversation=currentConversation();
+    if(!scroller || (!archivedHistory?.matched && !archivedHistoryBusy && !archivedHistoryError) || archivedConversationKey!==conversation.key || archivedAccountKey!==remoteSync.accountId || !remoteSync.enabled || !remoteSync.ready){dock?.remove();return;}
+    const binding=`${remoteSync.url || ""}|${archivedAccountKey}|${archivedConversationKey}|${archivedIdentityKey}`;
+    if(dock && dock.dataset.binding!==binding){dock.remove();dock=null;}
+    if(!dock){
+      dock=document.createElement("section");dock.id="shardx-archived-history-dock";dock.dataset.binding=binding;
+      dock.setAttribute("aria-label","客户历史聊天");
+      const toggle=document.createElement("button");toggle.type="button";toggle.className="shardx-archived-history-toggle";
+      toggle.setAttribute("aria-expanded","false");toggle.setAttribute("aria-controls","shardx-archived-history-body");
+      const label=document.createElement("span");label.className="shardx-archived-history-toggle-label";
+      const action=document.createElement("span");action.className="shardx-archived-history-toggle-action";action.textContent="展开 ▴";
+      toggle.append(label,action);
+      const body=document.createElement("div");body.id="shardx-archived-history-body";body.hidden=true;
+      body.setAttribute("role","region");body.setAttribute("aria-label","封号前历史消息，只读");body.tabIndex=0;
+      const container=document.createElement("section");container.className="shardx-archived-history";body.append(container);
+      dock.append(toggle,body);
+      const bound=dock;
+      toggle.addEventListener("click",()=>{
+        if(!bound.isConnected || bound.dataset.binding!==binding || currentConversation().key!==archivedConversationKey)return;
+        const opening=body.hidden;body.hidden=!opening;toggle.setAttribute("aria-expanded",String(opening));action.textContent=opening?"收起 ▾":"展开 ▴";
+        if(opening && !bound.dataset.opened){body.scrollTop=body.scrollHeight;bound.dataset.opened="true";}
+        positionArchivedHistoryDock();
+      });
+      dock.addEventListener("keydown",event=>{
+        if(event.key!=="Escape" || body.hidden)return;
+        event.preventDefault();event.stopPropagation();body.hidden=true;toggle.setAttribute("aria-expanded","false");action.textContent="展开 ▴";toggle.focus({preventScroll:true});
+      });
+      document.body.append(dock);
+    }
+    const container=dock.querySelector(".shardx-archived-history");
+    const body=dock.querySelector("#shardx-archived-history-body");
+    const previousHeight=body.scrollHeight,previousTop=body.scrollTop;
+    const prior=container.shardxHistoryView?.history;
+    paintArchivedHistory(container);
+    if(!body.hidden && prior!==archivedHistory){
+      const previousFirst=prior?.messages?.[0]?.id;
+      const currentMessages=archivedHistory?.messages || [];
+      const prepended=previousFirst && currentMessages[0]?.id!==previousFirst && currentMessages.some(item=>item.id===previousFirst);
+      body.scrollTop=prepended?previousTop+body.scrollHeight-previousHeight:prior?.messages?.length?previousTop:body.scrollHeight;
+    }
+    const status=archivedHistoryError?"读取失败":archivedHistoryBusy?"读取中…":`${Number(archivedHistory?.total) || archivedHistory?.messages?.length || 0} 条备份`;
+    const text=`历史聊天 · ${status}`;
+    const label=dock.querySelector(".shardx-archived-history-toggle-label");if(label.textContent!==text)label.textContent=text;
+    positionArchivedHistoryDock();
+  }
+
+  function positionArchivedHistoryDock() {
+    const dock=document.getElementById("shardx-archived-history-dock");
+    if(!dock)return;
+    const main=document.querySelector("#main"),scroller=conversationMessageScroller();
+    if(!main || !scroller){dock.remove();return;}
+    const rect=scroller.getBoundingClientRect(),footer=main.querySelector("footer")?.getBoundingClientRect();
+    const viewportHeight=window.visualViewport?.height || window.innerHeight;
+    const viewportWidth=window.visualViewport?.width || window.innerWidth;
+    const edge=Math.max(0,Math.min(footer?.top ?? rect.bottom,viewportHeight));
+    const left=Math.max(8,rect.left+10),right=Math.min(viewportWidth-8,rect.right-10);
+    dock.style.visibility=right-left<100 || edge<85?"hidden":"visible";
+    dock.style.left=`${left}px`;dock.style.width=`${Math.max(0,right-left)}px`;dock.style.bottom=`${Math.max(0,viewportHeight-edge)+6}px`;
+    const top=main.querySelector("header")?.getBoundingClientRect().bottom ?? rect.top;
+    dock.style.setProperty("--shardx-history-height",`${Math.max(0,Math.min(420,viewportHeight*.5,edge-Math.max(0,top)-56))}px`);
+  }
+
+  async function loadArchivedHistoryPage(older=false) {
+    const conversation=currentConversation();
+    if(archivedHistoryBusy || !remoteSync.enabled || !remoteSync.ready || !conversation.key)return;
+    let chatId="";
+    try{chatId=canonicalSyncJid(conversation.key.replace(/^wa:/,""));}catch{return;}
+    const phoneIdentity=conversationPhoneIdentity(conversation);
+    const currentAccount=remoteSync.accountId;
+    const serviceUrl=remoteSync.url;
+    const requestCurrent=()=>remoteSync.enabled && remoteSync.ready && remoteSync.url===serviceUrl
+      && currentConversation().key===conversation.key && remoteSync.accountId===currentAccount
+      && conversationPhoneIdentity(currentConversation())===phoneIdentity;
+    const identityKey=`${serviceUrl}|${currentAccount}|${phoneIdentity ? "phone:"+phoneIdentity : "jid:"+chatId}`;
+    if(identityKey!==archivedIdentityKey){
+      archivedAccountKey=currentAccount;archivedIdentityKey=identityKey;archivedHistory=null;archivedHistoryError="";archivedHistoryRequestKey="";
+    }
+    archivedConversationKey=conversation.key;
+    if(!older && archivedHistoryRequestKey===identityKey && (archivedHistory || archivedHistoryError)){renderArchivedHistory();return;}
+    if(older && (!archivedHistory?.matched || !archivedHistory.hasMore))return;
+    archivedHistoryRequestKey=identityKey;
+    archivedHistoryBusy=true;archivedHistoryError="";renderArchivedHistory();
+    try{
+      if(!archivedHistory){
+        const matched=await extensionRequest({type:"shardx-backup-match",accountId:currentAccount,query:phoneIdentity || chatId,limit:50},45000);
+        if(!matched?.ok)throw new Error(matched?.error || "无法匹配当前客户的历史会话");
+        if(!requestCurrent())return;
+        const sources=(matched.matches || []).filter(item=>item.chatId?.replace(/@s\.whatsapp\.net$/,"@c.us")===chatId
+          || (phoneIdentity && normalizePhoneIdentity(item.phone)===phoneIdentity));
+        const oldSources=sources.filter(item=>item.accountId!==currentAccount);
+        const candidates=oldSources.length?oldSources:sources;
+        let exact=candidates.find(item=>item.chatId===chatId)
+          || candidates.find(item=>item.chatId.replace(/@s\.whatsapp\.net$/,"@c.us")==chatId);
+        exact ||= phoneIdentity && candidates.find(item=>normalizePhoneIdentity(item.phone)===phoneIdentity);
+        if(!exact){archivedHistory={chatId,messages:[],hasMore:false,total:0,matched:false};return;}
+        if(!requestCurrent())return;
+        archivedHistory={accountId:exact.accountId,chatId:exact.chatId,name:exact.name,sources,messages:[],cursor:0,hasMore:true,total:Number(exact.messageCount)||0,matched:true};
+      }
+      if(!archivedHistory.accountId || !archivedHistory.hasMore)return;
+      const result=await extensionRequest({type:"shardx-backup-read",accountId:archivedHistory.accountId,chatId:archivedHistory.chatId,after:older?archivedHistory.cursor:0,latest:true},90000);
+      if(!result?.ok)throw new Error(result?.error || "服务端读取失败");
+      if(!requestCurrent())return;
+      const prior=archivedHistory.messages || [];
+      const incoming=result.messages || [];
+      archivedHistory={...archivedHistory,messages:older?[...incoming,...prior]:incoming,cursor:result.cursor,hasMore:result.hasMore===true,total:result.total ?? archivedHistory.total};
+    }catch(error){if(requestCurrent())archivedHistoryError=String(error?.message || "请求失败").slice(0,180);}
+    finally{archivedHistoryBusy=false;renderArchivedHistory();if(!requestCurrent())scheduleScan(0);}
+  }
+
   function scrollConversationUp(messageCount) {
     const scroller = conversationMessageScroller();
     if (!scroller) return false;
@@ -6857,6 +7094,8 @@
     if (conversationChanged) {
       lastConversationKey = conversationKey;
     }
+    if (remoteSync.enabled && remoteSync.ready && conversationKey) void loadArchivedHistoryPage(false);
+    else renderArchivedHistory();
     updateCurrentContactStats(messages, conversationChanged);
     scanContactList();
     const autoIncoming = translationEnabled("autoIncoming");
@@ -6928,7 +7167,7 @@
     if (!(node instanceof Element)) return false;
     // Native rows/columns also carry layout classes. They must still report
     // new messages, title changes and drafts; only injected UI is excluded.
-    return Boolean(node.closest("#shardx-web-assistant, #shardx-customer-search, #shardx-translation-floating-clock, #shardx-quick-scroll-controls, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status"));
+    return Boolean(node.closest("#shardx-web-assistant, #shardx-customer-search, #shardx-translation-floating-clock, #shardx-quick-scroll-controls, #shardx-archived-history-dock, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status, .shardx-archived-history"));
   }
 
   function isAssistantMutation(record) {
@@ -6981,6 +7220,8 @@
 
   observeWhatsAppRoots();
   window.addEventListener("resize", scheduleQuickScrollControls, { passive: true });
+  window.addEventListener("resize", positionArchivedHistoryDock, { passive: true });
+  window.visualViewport?.addEventListener("resize",positionArchivedHistoryDock,{passive:true});
   // Let WhatsApp finish mounting its chat shell before the first full message scan.
   scheduleScan(250);
   hydrateContactStore();

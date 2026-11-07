@@ -114,6 +114,78 @@ fn merge(zip: &Path, target: &Fixture, overwrite: bool) -> Result<ImportReport> 
 }
 
 #[test]
+fn stale_extension_bindings_do_not_block_selected_zip_or_change_source_profiles() {
+    let source = Fixture::new();
+    source.dependencies();
+    for id in ["profile-A", "profile-B"] {
+        source.profile(id, false);
+        let mut stored = source.stored(id);
+        stored.meta.extensions = vec!["absent-extension".into(), "empty-extension".into()];
+        if id == "profile-B" {
+            stored.meta.extensions.push("extension-A".into());
+        }
+        source.write(true, &format!("profiles/{id}.json"), &serde_json::to_vec(&stored).unwrap());
+    }
+    source.write(true, "extensions/empty-extension/.added", b"synthetic-leftover");
+    let originals: Vec<_> = ["profile-A", "profile-B"].iter().map(|id| {
+        fs::read(source.data.join(format!("profiles/{id}.json"))).unwrap()
+    }).collect();
+    let zip = source.export(&["profile-A", "profile-B"]);
+    let validation = validate_archive(&zip).unwrap();
+    let exported = contents(&zip, &validation).unwrap();
+    assert!(exported.profiles["profile-A"].meta.extensions.is_empty());
+    assert_eq!(exported.profiles["profile-B"].meta.extensions, ["extension-A"]);
+    assert_eq!(exported.extensions, BTreeSet::from(["extension-A".into()]));
+    let archive = ZipArchive::new(File::open(&zip).unwrap()).unwrap();
+    assert!(!archive.file_names().any(|name| name.contains("absent-extension") || name.contains("empty-extension")));
+    assert!(archive.file_names().any(|name| name == "data/extensions/extension-A/manifest.json"));
+    let target = Fixture::new();
+    merge(&zip, &target, false).unwrap();
+    assert!(target.stored("profile-A").meta.extensions.is_empty());
+    assert_eq!(target.stored("profile-B").meta.extensions, ["extension-A"]);
+    for (id, original) in ["profile-A", "profile-B"].iter().zip(originals) {
+        assert_eq!(fs::read(source.data.join(format!("profiles/{id}.json"))).unwrap(), original);
+        assert_eq!(fs::read(target.data.join(format!("user-data/{id}/Default/History"))).unwrap(), format!("synthetic-history-{id}").as_bytes());
+    }
+}
+
+#[test]
+fn invalid_extension_bindings_still_fail_without_replacing_an_existing_zip() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    for id in ["../invalid", "not-a-directory", "invalid-manifest"] {
+        let mut stored = source.stored("profile-A");
+        stored.meta.extensions = vec![id.into()];
+        source.write(true, "profiles/profile-A.json", &serde_json::to_vec(&stored).unwrap());
+        source.write(true, "extensions/not-a-directory", b"synthetic-file");
+        fs::create_dir_all(source.data.join("extensions/invalid-manifest/manifest.json")).unwrap();
+        let zip = source.root.join("existing.zip");
+        fs::write(&zip, b"synthetic-previous-export").unwrap();
+        assert!(export_at(&zip, &source.config, &source.data, &["profile-A".into()]).is_err());
+        assert_eq!(fs::read(&zip).unwrap(), b"synthetic-previous-export");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_extension_symlinks_are_not_treated_as_missing_bindings() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    fs::create_dir_all(source.data.join("extensions")).unwrap();
+    std::os::unix::fs::symlink(source.root.join("absent"), source.data.join("extensions/dangling")).unwrap();
+    source.write(true, "extensions/manifest-link/.added", b"synthetic-leftover");
+    std::os::unix::fs::symlink(source.root.join("absent-manifest"), source.data.join("extensions/manifest-link/manifest.json")).unwrap();
+    for id in ["dangling", "manifest-link"] {
+        let mut stored = source.stored("profile-A");
+        stored.meta.extensions = vec![id.into()];
+        source.write(true, "profiles/profile-A.json", &serde_json::to_vec(&stored).unwrap());
+        let zip = source.root.join("symlink.zip");
+        assert!(export_at(&zip, &source.config, &source.data, &["profile-A".into()]).is_err());
+        assert!(!zip.exists());
+    }
+}
+
+#[test]
 fn selected_zip_contains_exactly_one_profile_and_only_its_dependencies() {
     let source = Fixture::new();
     source.dependencies();

@@ -1,7 +1,7 @@
 "use strict";
 if (typeof importScripts === "function") importScripts("deployment-settings.js", "sync-client.js", "sync-background.js", "edge-tts-vendor.js", "edge-tts.js", "connection-status.js");
 
-const BACKGROUND_VERSION = "1.7.70";
+const BACKGROUND_VERSION = "1.7.79";
 const TRANSLATION_CACHE_KEY = "shardx.webAssistant.translationCache.v2";
 const TRANSLATION_SERVICE_CONFIG_KEY = "shardx.webAssistant.translationServiceConfig.v1";
 const TRANSLATION_SERVICE_CONFIG_VERSION = 2;
@@ -112,7 +112,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sendResponse({ ok: false, error: "仅接受 WhatsApp Web 页面请求。" });
     return false;
   }
-  if (["shardx-sync-connect","shardx-sync-status","shardx-sync-run","shardx-sync-stage","shardx-sync-bootstrap","shardx-backup-stage","shardx-backup-flush","shardx-backup-list","shardx-backup-read","shardx-backup-status"].includes(message.type)) {
+  if (["shardx-sync-connect","shardx-sync-status","shardx-sync-run","shardx-sync-stage","shardx-sync-bootstrap","shardx-backup-stage","shardx-backup-flush","shardx-backup-list","shardx-backup-read","shardx-backup-status","shardx-backup-match"].includes(message.type)) {
     syncPermission(message).then(async prepared=>{const previous=message.type==="shardx-sync-connect"?await syncConnection():null;const result=await handleSyncMessage(prepared);if(previous && typeof noteManualConnectionChange==="function")await noteManualConnectionChange("sync",previous);return result;}).then(result=>sendResponse({ok:true,...result})).catch(error=>sendResponse({ok:false,error:error.message}));
     return true;
   }

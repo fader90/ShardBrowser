@@ -94,7 +94,7 @@
             </section>
             <section class="connection-overview" aria-labelledby="snapshots-title">
               <div class="config-card-heading"><div><p class="eyebrow">DATABASE SNAPSHOTS</p><h4 id="snapshots-title">聊天数据快照</h4></div><div><button id="snapshots-reload" class="secondary" type="button">刷新快照状态</button> <button id="snapshots-create" type="button">立即创建快照</button></div></div>
-              <p class="hint">启动、首次聊天上传后和定时保存可完整恢复的快照；内容压缩去重，旧记录不自动删除。日志仅记录备份事件，不能代替数据库。快照仅包含已上传数据。下载时一并保留 objects 共享数据块，或先导出独立备份包；请另存异机副本。</p>
+              <p class="hint">启动、首次聊天上传后和定时保存可完整恢复的快照；内容压缩去重，无变化时复用恢复点；定时清理冗余快照，含唯一历史记录的快照保留。日志仅记录备份事件，不能代替数据库。快照仅包含已上传数据。下载时一并保留 objects 共享数据块，或先导出独立备份包；请另存异机副本。</p>
               <p id="snapshots-status" role="status" aria-live="polite">等待快照状态。</p>
               <div id="snapshots-list"></div>
             </section>

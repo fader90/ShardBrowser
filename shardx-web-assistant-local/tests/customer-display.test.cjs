@@ -31,7 +31,7 @@ function fixture() {
     function customerConversation() { return { key: selectedKey }; }
     function customerProfile() { return contactProfiles[selectedKey]; }
     function persistContactStore() { writes.push(JSON.parse(JSON.stringify({ profiles: contactProfiles, tags: tagCatalog }))); }
-    ${['cleanConversationTitle', 'normalizeContactKeyPart', 'normalizeContactDisplayConfig', 'personalCustomerFields', 'normalizeContactProfiles', 'contactDisplayConfigForProfile', 'saveCustomerDisplaySetting', 'normalizeDeletedTagIds', 'normalizeTagCatalog', 'customerTagId', 'customerTagCatalog', 'migrateCustomerTagOwnership', 'moveTagCatalog', 'escapeHtml', 'contactTitleForProfile', 'contactStatusClass', 'contactMetaMarkup', 'profileForKey'].map(functionSource).join('\n')}
+    ${['cleanConversationTitle', 'normalizePhoneIdentity', 'normalizeContactKeyPart', 'normalizeContactDisplayConfig', 'personalCustomerFields', 'normalizeContactProfiles', 'contactDisplayConfigForProfile', 'saveCustomerDisplaySetting', 'normalizeDeletedTagIds', 'normalizeTagCatalog', 'customerTagId', 'customerTagCatalog', 'migrateCustomerTagOwnership', 'moveTagCatalog', 'escapeHtml', 'contactTitleForProfile', 'contactStatusClass', 'contactMetaMarkup', 'profileForKey'].map(functionSource).join('\n')}
     contactProfiles = normalizeContactProfiles({a:{note:'客户甲'},b:{note:'客户乙'}}, contactDisplayConfig);
   `, context);
   return context;
