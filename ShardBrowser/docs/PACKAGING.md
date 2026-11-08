@@ -2,7 +2,14 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前源码版本：程序 **2.1.23**、内置插件 **1.7.69**。新增浏览器配置专属的本地未读消息通道，在 Windows 任务栏与 macOS Dock 显示当前活动浏览器配置的 WhatsApp 未读数量；更新日志增加常驻入口和已有工作区首次提示；客户搜索随当前账号及会话列表动态刷新，并将目标会话居中。此前插件版本包含整体流畅性优化及客户资料搜索。代理位置读取失败时自动时区回退为 Asia/Shanghai；WebRTC 复用 Geo 结果并跳过不必要查询。构建产物及实际验证状态以当前版本的 provenance 和本次打包记录为准。Windows x64 使用 Apple Silicon Mac 本地 GNU ABI 交叉编译。默认命令为 `npm run package:win` 与 `npm run package:dmg`，均按 `package.json` 版本写入标准归档名。Windows 尚待实机启动验收。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+当前桌面源码版本为程序 **2.1.24**、内置插件 **1.7.89**。最新双端产物由提交 `e27128e7a33c8ae93069f99d3330ae46e7f9269c` 构建，插件输入为正式归档 ZIP `../artifacts/archive/current/packages/extension/niuniu-extension-1.7.89.zip`；双端验证见 [`artifacts/archive/current/docs/rebuild-2.1.24-plugin-1.7.89-20261108/VERIFICATION.txt`](../../artifacts/archive/current/docs/rebuild-2.1.24-plugin-1.7.89-20261108/VERIFICATION.txt)。正式插件高于本机开发目录版本时，应显式将 `SHARDX_EXTENSION_SOURCE` 指向正式可加载目录，不能让 `prebuild` 默认同步较旧的开发目录。Windows x64 使用 Apple Silicon Mac 本地 GNU ABI 交叉编译。默认命令为 `npm run package:win` 与 `npm run package:dmg`，均按 `package.json` 版本写入标准归档名。Windows 尚待实机启动验收。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+
+## 2.1.24 插件 1.7.89
+
+- 从最新 `origin/main` 提交 `e27128e7a33c8ae93069f99d3330ae46e7f9269c` 构建桌面 2.1.24。
+- 打包使用正式插件 ZIP `niuniu-extension-1.7.89.zip`（SHA-256 `ea759b5fc10e8885509cd66fd625aefd3028d1f8bcbc8f945c2450a23359bab2`），命令前设置 `SHARDX_EXTENSION_SOURCE=../artifacts/archive/current/packages/extension/niuniu-extension`，避免默认本地开发目录中的 1.7.79 被打入包。
+- Windows EXE 与 macOS DMG provenance 均记录插件 1.7.89；DMG 只读挂载、代码签名及镜像校验通过，Windows 包 CRC、PE 架构与内部 SHA-256 清单通过。
+- 完整构建日志、输出校验值和环境状态见当前归档的 [重建验证记录](../../artifacts/archive/current/docs/rebuild-2.1.24-plugin-1.7.89-20261108/VERIFICATION.txt)。
 
 ## 2.1.23 插件 1.7.69
 
