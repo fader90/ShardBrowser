@@ -1,7 +1,7 @@
 {
   "name": "niuniu-launcher",
   "private": true,
-  "version": "2.1.24",
+  "version": "2.1.25",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,7 +17,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "check:i18n": "node scripts/check-i18n.mjs",
-    "test:profile-transfer": "node --test scripts/tests/profile-selection.test.mjs scripts/tests/workspace-transfer.test.mjs"
+    "test:profile-transfer": "node --test scripts/tests/profile-selection.test.mjs scripts/tests/workspace-transfer.test.mjs",
+    "test:notifications": "node --test scripts/tests/unread-count.test.cjs scripts/tests/notification-bridge.test.cjs scripts/tests/browser-unread-native.test.mjs"
   },
   "dependencies": {
     "@hugeicons/core-free-icons": "^4.3.0",

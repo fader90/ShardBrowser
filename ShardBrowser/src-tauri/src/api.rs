@@ -675,23 +675,18 @@ async fn update_unread_notification(Json(body): Json<UnreadNotificationReq>) -> 
     {
         return Err(err(StatusCode::BAD_REQUEST, "invalid unread notification"));
     }
-    let update = crate::process::Tracker::shared()
+    crate::process::Tracker::shared()
         .update_unread(&body.profile_id, &body.token, body.unread)
-        .map_err(|_| {
-            err(
-                StatusCode::UNAUTHORIZED,
-                "browser notification session expired",
-            )
-        })?;
-    if let Some((pid, previous)) = update {
-        crate::browser_notifications::update(
-            pid,
-            &body.profile_id,
-            body.unread,
-            body.unread > previous,
-        );
-    }
-    Ok(Json(json!({ "ok": true })))
+        .map_err(|_| err(StatusCode::UNAUTHORIZED, "browser notification session expired or unavailable"))?;
+    let browser = crate::process::Tracker::shared().notification_status(&body.profile_id, &body.token)
+        .map_err(|_| err(StatusCode::UNAUTHORIZED, "browser notification session expired"))?;
+    Ok(Json(json!({ "ok": true, "browser": browser })))
+}
+
+async fn unread_notification_status(Json(body): Json<UnreadNotificationReq>) -> ApiResult {
+    let browser = crate::process::Tracker::shared().notification_status(&body.profile_id, &body.token)
+        .map_err(|_| err(StatusCode::UNAUTHORIZED, "browser notification session expired"))?;
+    Ok(Json(json!({ "ok": true, "browser": browser })))
 }
 
 async fn list_fingerprints() -> ApiResult {
@@ -1275,6 +1270,7 @@ fn router() -> Router {
 fn notification_router() -> Router {
     Router::new()
         .route("/notification/unread", post(update_unread_notification))
+        .route("/notification/status", post(unread_notification_status))
         .layer(DefaultBodyLimit::max(1024))
 }
 
@@ -1284,6 +1280,43 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
+
+    /// Runs the actual extension, HTTP handlers and native module in an isolated
+    /// browser profile. No WhatsApp account or external messaging is involved.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires a macOS desktop, Chromium and NIUNIU_E2E_NODE"]
+    async fn browser_reminder_end_to_end_without_whatsapp() {
+        let binary = std::env::var("NIUNIU_E2E_BROWSER").expect("NIUNIU_E2E_BROWSER");
+        let node = std::env::var("NIUNIU_E2E_NODE").expect("NIUNIU_E2E_NODE");
+        let root = std::env::temp_dir().join(format!("niuniu-reminder-e2e-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, notification_router()).await.unwrap(); });
+        let id = format!("reminder-e2e-{}", uuid::Uuid::new_v4());
+        let token = uuid::Uuid::new_v4().to_string();
+        let extension = crate::launch::stage_notification_bridge(&root, &id, port, &token).unwrap();
+        let session = crate::browser_notifications::Session::prepare(&root, token).unwrap();
+        let mut command = tokio::process::Command::new(binary);
+        command.arg(format!("--user-data-dir={}", root.display()))
+            .arg(format!("--load-extension={}", extension.display()))
+            .arg(format!("--disable-extensions-except={}", extension.display()))
+            .args(["--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "about:blank"])
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        session.configure(&mut command);
+        let child = command.spawn().unwrap();
+        let tracker = crate::process::Tracker::shared();
+        let pid = tracker.track(id.clone(), child, false, None, Some(session));
+        let driver = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/tests/notification-browser-e2e.mjs");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(90),
+            tokio::process::Command::new(node).arg(driver).arg(&root).arg(pid.to_string()).output()).await;
+        tracker.kill(&id).await.unwrap();
+        server.abort();
+        let output = result.unwrap().unwrap();
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+        assert!(output.status.success(), "{}; evidence: {}", String::from_utf8_lossy(&output.stderr), root.display());
+    }
 
     /// Two routes on one path panic when the router is built, so building it
     /// is the whole test.

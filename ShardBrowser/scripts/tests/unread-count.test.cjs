@@ -14,6 +14,7 @@ test("parses numeric unread labels and treats an unread dot as one", () => {
   assert.equal(parseUnreadLabel("1,234 unread messages"), 1234);
   assert.equal(parseUnreadLabel("1.2k unread messages"), 1200);
   assert.equal(parseUnreadLabel("未读消息"), 1);
+  assert.equal(parseUnreadLabel("0 unread messages"), 0);
 });
 
 test("sums chats once, takes the strongest duplicate marker, and ignores hidden nodes", () => {
@@ -32,4 +33,20 @@ test("caps the total to a representable taskbar badge count", () => {
     { row: {}, label: "9000", visible: true },
     { row: {}, label: "9000", visible: true },
   ]), 9999);
+});
+
+test("title count includes off-screen chats without depending on notification permission", () => {
+  assert.equal(context.ShardXUnreadCount.titleUnreadCount("(23) WhatsApp"), 23);
+  assert.equal(context.ShardXUnreadCount.titleUnreadCount("(1,234) WhatsApp"), 1234);
+  assert.equal(context.ShardXUnreadCount.titleUnreadCount("WhatsApp"), 0);
+  assert.equal(context.ShardXUnreadCount.titleUnreadCount("(99) Other application"), 0);
+});
+
+test('title total covers virtualized chats and rejects unrelated titles', () => {
+  const { titleUnreadCount } = context.ShardXUnreadCount;
+  assert.equal(titleUnreadCount('(37) WhatsApp'), 37);
+  assert.equal(titleUnreadCount('(1,234) WhatsApp'), 1234);
+  assert.equal(titleUnreadCount('WhatsApp'), 0);
+  assert.equal(titleUnreadCount('(20) Other page'), 0);
+  assert.equal(titleUnreadCount('(100000) WhatsApp'), 9999);
 });

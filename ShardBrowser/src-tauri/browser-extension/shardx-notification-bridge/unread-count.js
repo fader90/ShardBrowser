@@ -9,7 +9,8 @@ function parseUnreadLabel(label) {
     const value = Number(match[0].replace(",", "."));
     return Number.isFinite(value) ? Math.ceil(value * (suffix === "k" ? 1000 : 1000000)) : 1;
   }
-  return Number(match[0].replace(/\D/g, "")) || 1;
+  const value = Number(match[0].replace(/\D/g, ""));
+  return Number.isFinite(value) ? value : 1;
 }
 
 function countUnreadMarkers(markers) {
@@ -23,4 +24,9 @@ function countUnreadMarkers(markers) {
   return Math.min(9999, [...countsByRow.values()].reduce((sum, count) => sum + count, 0));
 }
 
-globalThis.ShardXUnreadCount = Object.freeze({ parseUnreadLabel, countUnreadMarkers });
+function titleUnreadCount(title) {
+  const match = String(title || "").match(/^\s*\((\d[\d,.]*)\)\s*WhatsApp\b/i);
+  return match ? Math.min(9999, Number(match[1].replace(/\D/g, "")) || 0) : 0;
+}
+
+globalThis.ShardXUnreadCount = Object.freeze({ parseUnreadLabel, countUnreadMarkers, titleUnreadCount });

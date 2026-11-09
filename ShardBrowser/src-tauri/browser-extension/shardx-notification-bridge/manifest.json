@@ -1,7 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "niuniu",
-  "version": "1.0.0",
+  "name": "niuniu 浏览器提醒",
+  "version": "1.1.0",
+  "permissions": [
+    "storage",
+    "alarms"
+  ],
   "description": "Shows WhatsApp Web unread message counts on the browser icon.",
   "host_permissions": [
     "http://127.0.0.1/*"
@@ -11,9 +15,21 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://web.whatsapp.com/*"],
-      "js": ["unread-count.js", "content.js"],
+      "matches": [
+        "https://web.whatsapp.com/*"
+      ],
+      "js": [
+        "unread-count.js",
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "options_ui": {
+    "page": "diagnostics.html",
+    "open_in_tab": true
+  },
+  "action": {
+    "default_title": "浏览器提醒自检（无需 WhatsApp 登录）"
+  }
 }

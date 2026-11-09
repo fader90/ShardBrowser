@@ -179,7 +179,7 @@ fn extract_embedded_extension_at(root: &Path, version: &str) -> Result<PathBuf> 
     Ok(path)
 }
 
-fn stage_notification_bridge(
+pub(crate) fn stage_notification_bridge(
     user_data_dir: &Path,
     profile_id: &str,
     port: u16,
@@ -278,7 +278,11 @@ mod embedded_extension_tests {
         assert!(settings.contains("\"port\":41234"));
         assert!(settings.contains("\"profileId\":\"profile-a\""));
         assert!(settings.contains("runtime-token-12345678901234567890"));
-        assert_eq!(manifest["name"], "niuniu");
+        assert_eq!(manifest["name"], "niuniu 浏览器提醒");
+        assert_eq!(manifest["options_ui"]["page"], "diagnostics.html");
+        for file in ["diagnostics.html", "diagnostics.js", "diagnostics.css"] {
+            assert!(path.join(file).is_file(), "missing diagnostic asset: {file}");
+        }
         assert_eq!(
             manifest["description"],
             "Shows WhatsApp Web unread message counts on the browser icon."
@@ -350,6 +354,8 @@ pub async fn launch_profile_synced(
 
     let phase_started = std::time::Instant::now();
     let bin = resolve_binary()?;
+    #[cfg(target_os = "macos")]
+    crate::brand_browser::prepare_browser_notifications(&bin)?;
     let stored = profile::load_raw(profile_id)?;
     let udd = profile::user_data_dir(profile_id)?;
 
@@ -513,11 +519,13 @@ pub async fn launch_profile_synced(
     if !ext_paths.iter().any(|item| item == &path) {
         ext_paths.push(path.clone());
     }
-    let notification_token = if let Some(port) = crate::api::notification_port() {
+    let mut notification_session = if let Some(port) = crate::api::notification_port() {
         let token = uuid::Uuid::new_v4().to_string();
         let bridge = stage_notification_bridge(&udd, profile_id, port, &token)?;
         ext_paths.push(bridge.display().to_string());
-        Some(token)
+        let session = crate::browser_notifications::Session::prepare(&udd, token)?;
+        session.configure(&mut cmd);
+        Some(session)
     } else {
         None
     };
@@ -716,12 +724,18 @@ pub async fn launch_profile_synced(
     }
     let spawn_started = std::time::Instant::now();
     let child = cmd.spawn().context("spawn niuniu")?;
+    if let Some(session) = notification_session.as_mut() {
+        if let Err(error) = session.attach(child.id().unwrap_or(0)) {
+            eprintln!("[launcher] browser icon notification module: {error:#}");
+            session.load_error = Some(format!("{error:#}"));
+        }
+    }
     let pid = Tracker::shared().track(
         profile_id.to_string(),
         child,
         stored.meta.temporary,
         proxy_shutdown,
-        notification_token,
+        notification_session,
     );
     eprintln!(
         "[launcher] launch phase=spawn elapsed_ms={} total_ms={}",

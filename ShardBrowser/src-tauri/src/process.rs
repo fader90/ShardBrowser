@@ -54,7 +54,7 @@ impl Drop for ExclusiveGuard<'_> {
 struct ChildEntry {
     pid: u32,
     killer: tokio::sync::mpsc::Sender<()>,
-    notification_token: Option<String>,
+    notification_session: Option<crate::browser_notifications::Session>,
     unread_count: u32,
     /// Set once DevToolsActivePort is read; None for UI launches.
     cdp: Option<CdpInfo>,
@@ -119,7 +119,7 @@ impl Tracker {
         mut child: Child,
         temporary: bool,
         proxy_shutdown: Option<oneshot::Sender<()>>,
-        notification_token: Option<String>,
+        notification_session: Option<crate::browser_notifications::Session>,
     ) -> u32 {
         let pid = child.id().unwrap_or(0);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
@@ -131,7 +131,7 @@ impl Tracker {
                 ChildEntry {
                     pid,
                     killer: tx,
-                    notification_token,
+                    notification_session,
                     unread_count: 0,
                     cdp: None,
                     proxy_shutdown,
@@ -211,7 +211,7 @@ impl Tracker {
                     }
                 }
             }
-            crate::browser_notifications::update(pid, &profile_id, 0, false);
+
             if let Ok(mut g) = self.inner.lock() {
                 if g.get(&profile_id).is_some_and(|entry| entry.pid == pid) {
                     if let Some(entry) = g.remove(&profile_id) {
@@ -254,10 +254,14 @@ impl Tracker {
     ) -> Result<Option<(u32, u32)>, ()> {
         let mut g = self.inner.lock().map_err(|_| ())?;
         let entry = g.get_mut(profile_id).ok_or(())?;
-        if entry.notification_token.as_deref() != Some(token) {
+        if entry.notification_session.as_ref().map(|session| session.token.as_str()) != Some(token) {
             return Err(());
         }
         let previous = entry.unread_count;
+        entry.notification_session.as_mut().ok_or(())?
+            .publish(unread, unread > previous).map_err(|error| {
+                eprintln!("[launcher] browser notification delivery failed: {error:#}");
+            })?;
         entry.unread_count = unread;
         Ok(Some((entry.pid, previous)))
     }
@@ -273,6 +277,13 @@ impl Tracker {
                 upstream_proxy: e.proxy_shutdown.is_some(),
             })
             .collect()
+    }
+
+    pub fn notification_status(&self, profile_id: &str, token: &str) -> Result<serde_json::Value, ()> {
+        let entries = self.inner.lock().map_err(|_| ())?;
+        let entry = entries.get(profile_id).ok_or(())?;
+        let session = entry.notification_session.as_ref().filter(|session| session.token == token).ok_or(())?;
+        Ok(session.status(entry.pid, entry.unread_count))
     }
 
     pub async fn kill(&self, profile_id: &str) -> Result<bool> {
@@ -382,7 +393,9 @@ mod tests {
             .env("NIUNIU_PROCESS_TEST_CHILD", "1")
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
             .spawn().unwrap();
-        tracker.track(id.clone(), child, false, None, Some(token.clone()));
+        let root = std::env::temp_dir().join(&id);
+        let session = crate::browser_notifications::Session::prepare(&root, token.clone()).unwrap();
+        tracker.track(id.clone(), child, false, None, Some(session));
 
         assert!(tracker.update_unread(&id, "wrong-token", 3).is_err());
         assert_eq!(tracker.update_unread(&id, &token, 3).unwrap().map(|(_, old)| old), Some(0));

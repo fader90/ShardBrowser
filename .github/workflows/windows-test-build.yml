@@ -134,6 +134,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
+      - name: Verify notification bridge regression
+        run: npm run test:notifications
+
       - name: Build Windows x64 executable
         run: npx tauri build --target x86_64-pc-windows-msvc --no-bundle
 

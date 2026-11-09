@@ -1,73 +1,89 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
-@interface ShardXDockBadge : NSObject <NSDockTilePlugIn>
-@property(nonatomic, strong) NSDockTile *dockTile;
-@property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *unreadByProfile;
-@property(nonatomic) NSUInteger flashGeneration;
+// This library runs in the browser, never in the launcher or Dock plugin host.
+// Each browser receives its own state file, so another profile cannot overwrite
+// its number or cancel its attention animation.
+@interface ShardXBrowserUnread : NSObject
+@property(nonatomic, copy) NSString *statePath;
+@property(nonatomic) unsigned long long generation;
+@property(nonatomic) NSInteger count;
+@property(nonatomic) NSUInteger pulse;
+@property(nonatomic) BOOL pulsing;
+@property(nonatomic) NSInteger attention;
+@property(nonatomic, strong) dispatch_source_t timer;
 @end
 
-@implementation ShardXDockBadge
-
-- (void)setDockTile:(NSDockTile *)dockTile {
-    if (!dockTile) {
-        self.flashGeneration++;
-        [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
-        self.dockTile = nil;
-        return;
+@implementation ShardXBrowserUnread
+- (void)poll {
+    if (!NSApp || !NSApp.dockTile) return;
+    NSString *text = [NSString stringWithContentsOfFile:self.statePath encoding:NSUTF8StringEncoding error:nil];
+    unsigned int count = 0;
+    unsigned long long generation = 0;
+    if (!text || sscanf(text.UTF8String, "%u %llu", &count, &generation) != 2 || count > 9999) return;
+    BOOL changed = self.count != (NSInteger)count;
+    BOOL flash = count > 0 && generation != self.generation;
+    self.count = count;
+    self.generation = generation;
+    NSString *label = count ? [NSString stringWithFormat:@"%u", count] : nil;
+    BOOL badgeMatches = count ? [NSApp.dockTile.badgeLabel isEqualToString:label] : NSApp.dockTile.badgeLabel.length == 0;
+    if (!changed && !flash && !self.pulsing && !badgeMatches) {
+        // Chromium may redraw its Dock tile after a profile/window update.
+        NSApp.dockTile.badgeLabel = label;
+        [NSApp.dockTile display];
     }
-    self.dockTile = dockTile;
-    self.unreadByProfile = [NSMutableDictionary dictionary];
-    [[NSDistributedNotificationCenter defaultCenter]
-        addObserver:self
-        selector:@selector(unreadChanged:)
-        name:@"com.niuniu.browser.unread"
-        object:nil
-        suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
-}
-
-- (void)unreadChanged:(NSNotification *)notification {
-    if (![notification.object isKindOfClass:[NSString class]]) return;
-    NSArray<NSString *> *parts = [notification.object componentsSeparatedByString:@"|"];
-    if (parts.count != 3) return;
-    NSString *profile = parts[0];
-    NSInteger count = parts[1].integerValue;
-    if (profile.length == 0 || count < 0 || count > 9999) return;
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (count == 0) [self.unreadByProfile removeObjectForKey:profile];
-        else self.unreadByProfile[profile] = @(count);
-        NSInteger total = 0;
-        for (NSNumber *value in self.unreadByProfile.allValues) {
-            total = MIN(total + value.integerValue, 9999);
+    if (changed || flash) {
+        self.pulse++;
+        self.pulsing = NO;
+        NSApp.dockTile.badgeLabel = label;
+        [NSApp.dockTile display];
+        if (self.attention != 0) {
+            [NSApp cancelUserAttentionRequest:self.attention];
+            self.attention = 0;
         }
-        self.dockTile.badgeLabel = total > 0 ? [NSString stringWithFormat:@"%ld", (long)total] : nil;
-        [self.dockTile display];
-        NSUInteger generation = ++self.flashGeneration;
-        if (parts[2].boolValue && total > 0) {
-            [[NSApplication sharedApplication] requestUserAttention:NSInformationalRequest];
-            [self pulseBadge:self.dockTile.badgeLabel generation:generation phase:0];
+        if (flash) {
+            if (!NSApp.active) self.attention = [NSApp requestUserAttention:NSInformationalRequest];
+            [self pulseBadge:self.pulse phase:0];
         }
-    });
-}
-
-- (void)pulseBadge:(NSString *)label generation:(NSUInteger)generation phase:(NSUInteger)phase {
-    if (generation != self.flashGeneration || !self.dockTile) return;
-    self.dockTile.badgeLabel = phase % 2 == 0 ? label : nil;
-    [self.dockTile display];
-    if (phase >= 5) {
-        self.dockTile.badgeLabel = label;
-        [self.dockTile display];
-        return;
+        NSString *status = [NSString stringWithFormat:@"pid=%d count=%u generation=%llu\n", getpid(), count, generation];
+        [status writeToFile:[self.statePath stringByAppendingString:@".status"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-        [self pulseBadge:label generation:generation phase:phase + 1];
-    });
 }
-
-- (void)dealloc {
-    [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
+- (void)pulseBadge:(NSUInteger)pulse phase:(NSUInteger)phase {
+    if (self.pulse != pulse) return;
+    self.pulsing = phase < 6;
+    NSApp.dockTile.badgeLabel = (self.count > 0 && (phase >= 6 || phase % 2 == 0))
+        ? [NSString stringWithFormat:@"%ld", (long)self.count] : nil;
+    [NSApp.dockTile display];
+    if (phase < 6) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [self pulseBadge:pulse phase:phase + 1];
+        });
+    }
 }
-
 @end
+
+static ShardXBrowserUnread *monitor;
+__attribute__((constructor)) static void startBrowserUnread(void) {
+    const char *state = getenv("SHARDX_BROWSER_UNREAD_STATE");
+    if (!state || !*state) return;
+    @autoreleasepool {
+        NSString *path = [NSString stringWithUTF8String:state];
+        // Chromium helpers must not inherit the module or create their own Dock tile.
+        unsetenv("SHARDX_BROWSER_UNREAD_STATE");
+        unsetenv("DYLD_INSERT_LIBRARIES");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            monitor = [ShardXBrowserUnread new];
+            monitor.statePath = path;
+            monitor.count = -1;
+            monitor.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+            dispatch_source_set_timer(monitor.timer, DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC, 25 * NSEC_PER_MSEC);
+            dispatch_source_set_event_handler(monitor.timer, ^{ [monitor poll]; });
+            dispatch_resume(monitor.timer);
+        });
+    }
+}

@@ -1,319 +1,253 @@
-pub fn update(pid: u32, profile_id: &str, unread: u32, flash: bool) {
-    #[cfg(target_os = "windows")]
-    windows::update(pid, unread, flash);
-    #[cfg(target_os = "macos")]
-    macos::update(profile_id, unread, flash);
-    #[cfg(target_os = "windows")]
-    let _ = profile_id;
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let _ = (pid, profile_id, unread, flash);
-    #[cfg(target_os = "macos")]
-    let _ = pid;
+//! A per-launch state channel consumed inside the browser process. Native badge
+//! APIs cannot be called on behalf of another application's Dock/taskbar tile.
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+
+pub struct Session {
+    pub token: String,
+    path: PathBuf,
+    generation: u64,
+    pub load_error: Option<String>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    library: PathBuf,
+}
+
+impl Session {
+    pub fn prepare(user_data: &Path, token: String) -> Result<Self> {
+        let root = user_data.join("ShardXBrowserNotifications");
+        std::fs::create_dir_all(&root).context("create browser notification channel")?;
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let library = {
+            use sha2::{Digest, Sha256};
+            #[cfg(target_os = "macos")]
+            let bytes: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/BrowserUnread.dylib"));
+            #[cfg(target_os = "windows")]
+            let bytes: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/BrowserUnread.dll"));
+            #[cfg(target_os = "macos")]
+            let extension = "dylib";
+            #[cfg(target_os = "windows")]
+            let extension = "dll";
+            let digest = format!("{:x}", Sha256::digest(bytes));
+            let path = root.join(format!("BrowserUnread-{}.{}", &digest[..16], extension));
+            if !std::fs::read(&path).is_ok_and(|existing| existing == bytes) {
+                std::fs::write(&path, bytes)
+                    .context("install embedded browser notification module")?;
+            }
+            path
+        };
+        let mut session = Self {
+            path: root.join(format!("{}.state", uuid::Uuid::new_v4())),
+            token,
+            generation: 0,
+            load_error: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            library,
+        };
+        session.publish(0, false)?;
+        Ok(session)
+    }
+
+    pub fn configure(&self, command: &mut tokio::process::Command) {
+        command.env("SHARDX_BROWSER_UNREAD_STATE", &self.path);
+        #[cfg(target_os = "macos")]
+        command.env("DYLD_INSERT_LIBRARIES", &self.library);
+    }
+
+    pub fn attach(&self, pid: u32) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        return windows::load_into_browser(pid, &self.library);
+        #[cfg(not(target_os = "windows"))]
+        let _ = pid;
+        #[cfg(not(target_os = "windows"))]
+        Ok(())
+    }
+
+    pub fn publish(&mut self, count: u32, flash: bool) -> Result<()> {
+        anyhow::ensure!(count <= 9999, "invalid unread count");
+        let generation = self.generation + u64::from(flash);
+        let pending = self.path.with_extension("pending");
+        std::fs::write(&pending, format!("{count} {generation}\n"))
+            .context("write browser notification count")?;
+        std::fs::rename(&pending, &self.path).context("publish browser notification count")?;
+        self.generation = generation;
+        Ok(())
+    }
+
+    pub fn status(&self, pid: u32, requested_count: u32) -> serde_json::Value {
+        let ack = std::fs::read_to_string(self.path.with_extension("state.status"))
+            .ok()
+            .filter(|text| text.len() <= 256);
+        let fields: Vec<u64> = ack
+            .as_deref()
+            .unwrap_or("")
+            .split_whitespace()
+            .zip(["pid", "count", "generation"])
+            .filter_map(|(field, key)| {
+                field
+                    .strip_prefix(&format!("{key}="))
+                    .and_then(|value| value.parse().ok())
+            })
+            .collect();
+        let valid = fields.len() == 3 && fields[0] == u64::from(pid) && fields[1] <= 9999;
+        let applied =
+            valid && fields[1] == u64::from(requested_count) && fields[2] == self.generation;
+        serde_json::json!({ "pid": pid, "requestedCount": requested_count,
+            "generation": self.generation, "nativeReady": valid, "applied": applied,
+            "appliedCount": if valid { Some(fields[1]) } else { None },
+            "error": self.load_error })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_extension("state.status"));
+        let _ = std::fs::remove_file(self.path.with_extension("pending"));
+    }
 }
 
 #[cfg(target_os = "windows")]
 mod windows {
-    use std::{ffi::c_void, mem, ptr};
+    use super::*;
+    use std::{os::windows::ffi::OsStrExt, ptr};
     use windows_sys::Win32::{
-        Foundation::{BOOL, HWND, LPARAM, RPC_E_CHANGED_MODE},
-        Graphics::Gdi::{
-            CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            DIB_RGB_COLORS,
-        },
-        System::Com::{
-            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-            COINIT_MULTITHREADED,
-        },
-        UI::{
-            Shell::TaskbarList,
-            WindowsAndMessaging::{
-                CreateIconIndirect, DestroyIcon, EnumWindows, FlashWindowEx,
-                GetWindowThreadProcessId, IsWindowVisible, FLASHWINFO, FLASHW_STOP,
-                FLASHW_TIMERNOFG, FLASHW_TRAY, HICON, ICONINFO,
+        Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_OBJECT_0},
+        System::{
+            Diagnostics::Debug::WriteProcessMemory,
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            Memory::{
+                VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
+            },
+            Threading::{
+                CreateRemoteThread, GetExitCodeThread, OpenProcess, WaitForSingleObject,
+                PROCESS_CREATE_THREAD, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION,
+                PROCESS_VM_READ, PROCESS_VM_WRITE,
             },
         },
     };
 
-    const TASKBAR_LIST3: windows_sys::core::GUID =
-        windows_sys::core::GUID::from_u128(0xea1afb91_9e28_4b86_90e9_9e9f8a5eefaf);
-
-    struct WindowSearch {
-        pid: u32,
-        windows: Vec<HWND>,
-    }
-
-    unsafe extern "system" fn collect_window(hwnd: HWND, data: LPARAM) -> BOOL {
-        let search = &mut *(data as *mut WindowSearch);
-        let mut owner_pid = 0;
-        GetWindowThreadProcessId(hwnd, &mut owner_pid);
-        // Chromium can create the top-level window before its title is populated.
-        // Filter only by process and visibility so the first unread update is
-        // not lost while WhatsApp is still loading.
-        if owner_pid == search.pid && IsWindowVisible(hwnd) != 0 {
-            search.windows.push(hwnd);
+    struct Handle(HANDLE);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
         }
-        1
     }
 
-    fn top_level_windows(pid: u32) -> Vec<HWND> {
-        let mut search = WindowSearch {
-            pid,
-            windows: Vec::new(),
-        };
+    // Load only into the specific Chromium child that this launcher just created.
+    // The module itself enumerates and updates windows from its own process.
+    pub fn load_into_browser(pid: u32, library: &Path) -> Result<()> {
+        let path: Vec<u16> = library.as_os_str().encode_wide().chain([0]).collect();
         unsafe {
-            EnumWindows(Some(collect_window), &mut search as *mut _ as LPARAM);
-        }
-        search.windows
-    }
-
-    fn badge_text(count: u32) -> String {
-        if count > 99 {
-            "99+".into()
-        } else {
-            count.to_string()
-        }
-    }
-
-    fn digit_rows(character: char) -> [u8; 5] {
-        match character {
-            '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
-            '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
-            '2' => [0b110, 0b001, 0b111, 0b100, 0b111],
-            '3' => [0b110, 0b001, 0b111, 0b001, 0b110],
-            '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
-            '5' => [0b111, 0b100, 0b110, 0b001, 0b110],
-            '6' => [0b011, 0b100, 0b110, 0b101, 0b010],
-            '7' => [0b111, 0b001, 0b010, 0b010, 0b010],
-            '8' => [0b010, 0b101, 0b010, 0b101, 0b010],
-            '9' => [0b010, 0b101, 0b011, 0b001, 0b110],
-            '+' => [0b000, 0b010, 0b111, 0b010, 0b000],
-            _ => [0; 5],
-        }
-    }
-
-    unsafe fn create_badge_icon(count: u32) -> HICON {
-        let mut info: BITMAPINFO = mem::zeroed();
-        info.bmiHeader = BITMAPINFOHEADER {
-            biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: 32,
-            biHeight: -32,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..mem::zeroed()
-        };
-        let mut pixels = ptr::null_mut();
-        let color = CreateDIBSection(
-            ptr::null_mut(),
-            &info,
-            DIB_RGB_COLORS,
-            &mut pixels,
-            ptr::null_mut(),
-            0,
-        );
-        if color.is_null() || pixels.is_null() {
-            return ptr::null_mut();
-        }
-        let bitmap = std::slice::from_raw_parts_mut(pixels.cast::<u32>(), 32 * 32);
-        for y in 0..32 {
-            for x in 0..32 {
-                let dx = x as i32 - 16;
-                let dy = y as i32 - 16;
-                if dx * dx + dy * dy <= 15 * 15 {
-                    bitmap[y * 32 + x] = 0xffd92d20;
-                }
-            }
-        }
-
-        let label = badge_text(count);
-        let scale = if label.len() == 1 {
-            3
-        } else if label.len() == 2 {
-            2
-        } else {
-            2
-        };
-        let total_width = (label.len() as i32 * 3 + label.len() as i32 - 1) * scale;
-        let total_height = 5 * scale;
-        let mut left = (32 - total_width) / 2;
-        let top = (32 - total_height) / 2;
-        for ch in label.chars() {
-            for (row, bits) in digit_rows(ch).iter().enumerate() {
-                for col in 0..3 {
-                    if bits & (1 << (2 - col)) == 0 {
-                        continue;
-                    }
-                    for dy in 0..scale {
-                        for dx in 0..scale {
-                            let x = left + col * scale + dx;
-                            let y = top + row as i32 * scale + dy;
-                            if (0..32).contains(&x) && (0..32).contains(&y) {
-                                bitmap[y as usize * 32 + x as usize] = 0xffffffff;
-                            }
-                        }
-                    }
-                }
-            }
-            left += (3 + 1) * scale;
-        }
-
-        let mask = CreateBitmap(32, 32, 1, 1, ptr::null());
-        if mask.is_null() {
-            DeleteObject(color.cast());
-            return ptr::null_mut();
-        }
-        let icon_info = ICONINFO {
-            fIcon: 1,
-            xHotspot: 16,
-            yHotspot: 16,
-            hbmMask: mask,
-            hbmColor: color,
-        };
-        let icon = CreateIconIndirect(&icon_info);
-        DeleteObject(mask.cast());
-        DeleteObject(color.cast());
-        icon
-    }
-
-    unsafe fn set_overlay(hwnd: HWND, count: u32, taskbar: *mut c_void) {
-        let vtable = *(taskbar as *mut *const *const c_void);
-        let set_overlay: unsafe extern "system" fn(*mut c_void, HWND, HICON, *const u16) -> i32 =
-            mem::transmute(*vtable.add(18));
-        let icon = if count > 0 {
-            create_badge_icon(count)
-        } else {
-            ptr::null_mut()
-        };
-        let description: Vec<u16> = if count > 0 {
-            format!("{count} unread WhatsApp messages")
-                .encode_utf16()
-                .chain([0])
-                .collect()
-        } else {
-            vec![0]
-        };
-        let _ = set_overlay(taskbar, hwnd, icon, description.as_ptr());
-        if !icon.is_null() {
-            DestroyIcon(icon);
-        }
-    }
-
-    pub fn update(pid: u32, count: u32, flash: bool) {
-        let windows = top_level_windows(pid);
-        if windows.is_empty() {
-            return;
-        }
-        unsafe {
-            let init = CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32);
-            if init < 0 && init != RPC_E_CHANGED_MODE {
-                return;
-            }
-            let initialized_here = init >= 0;
-            let mut taskbar = ptr::null_mut();
-            let created = CoCreateInstance(
-                &TaskbarList,
-                ptr::null_mut(),
-                CLSCTX_INPROC_SERVER,
-                &TASKBAR_LIST3,
-                &mut taskbar,
+            let process = Handle(OpenProcess(
+                PROCESS_CREATE_THREAD
+                    | PROCESS_QUERY_INFORMATION
+                    | PROCESS_VM_OPERATION
+                    | PROCESS_VM_WRITE
+                    | PROCESS_VM_READ,
+                0,
+                pid,
+            ));
+            anyhow::ensure!(
+                !process.0.is_null(),
+                "open browser notification process {pid}: {}",
+                GetLastError()
             );
-            if created < 0 || taskbar.is_null() {
-                if initialized_here {
-                    CoUninitialize();
-                }
-                return;
+            let size = path.len() * 2;
+            let remote = VirtualAllocEx(
+                process.0,
+                ptr::null(),
+                size,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            );
+            anyhow::ensure!(
+                !remote.is_null(),
+                "allocate browser module path: {}",
+                GetLastError()
+            );
+            let kernel: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+            let loader = GetProcAddress(
+                GetModuleHandleW(kernel.as_ptr()),
+                b"LoadLibraryW\0".as_ptr(),
+            );
+            let mut written = 0;
+            if loader.is_none()
+                || WriteProcessMemory(process.0, remote, path.as_ptr().cast(), size, &mut written)
+                    == 0
+                || written != size
+            {
+                VirtualFreeEx(process.0, remote, 0, MEM_RELEASE);
+                anyhow::bail!("write browser module path: {}", GetLastError());
             }
-            let vtable = *(taskbar as *mut *const *const c_void);
-            let hr_init: unsafe extern "system" fn(*mut c_void) -> i32 =
-                mem::transmute(*vtable.add(3));
-            let _ = hr_init(taskbar);
-            for hwnd in windows {
-                set_overlay(hwnd, count, taskbar);
-                let flash_info = FLASHWINFO {
-                    cbSize: mem::size_of::<FLASHWINFO>() as u32,
-                    hwnd,
-                    dwFlags: if count == 0 {
-                        FLASHW_STOP
-                    } else if flash {
-                        FLASHW_TRAY | FLASHW_TIMERNOFG
-                    } else {
-                        continue;
-                    },
-                    uCount: 0,
-                    dwTimeout: 0,
-                };
-                FlashWindowEx(&flash_info);
+            let thread = Handle(CreateRemoteThread(
+                process.0,
+                ptr::null(),
+                0,
+                std::mem::transmute(loader),
+                remote,
+                0,
+                ptr::null_mut(),
+            ));
+            if thread.0.is_null() {
+                VirtualFreeEx(process.0, remote, 0, MEM_RELEASE);
+                anyhow::bail!("load browser notification module: {}", GetLastError());
             }
-            let release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                mem::transmute(*vtable.add(2));
-            release(taskbar);
-            if initialized_here {
-                CoUninitialize();
-            }
+            // If the thread is still using the path, keep that small allocation
+            // alive until the browser exits instead of freeing memory underneath it.
+            anyhow::ensure!(
+                WaitForSingleObject(thread.0, 10000) == WAIT_OBJECT_0,
+                "browser notification module load timed out"
+            );
+            let mut exit = 0;
+            let success = GetExitCodeThread(thread.0, &mut exit);
+            VirtualFreeEx(process.0, remote, 0, MEM_RELEASE);
+            anyhow::ensure!(
+                success != 0 && exit != 0,
+                "browser rejected notification module"
+            );
         }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::badge_text;
-
-        #[test]
-        fn badge_count_caps_at_ninety_nine_plus() {
-            assert_eq!(badge_text(0), "0");
-            assert_eq!(badge_text(27), "27");
-            assert_eq!(badge_text(100), "99+");
-        }
+        Ok(())
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
-    use std::{
-        ffi::{c_char, c_void, CString},
-        ptr,
-    };
-
-    type CFStringRef = *const c_void;
-    type CFNotificationCenterRef = *mut c_void;
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFNotificationCenterGetDistributedCenter() -> CFNotificationCenterRef;
-        fn CFStringCreateWithCString(
-            allocator: *const c_void,
-            text: *const c_char,
-            encoding: u32,
-        ) -> CFStringRef;
-        fn CFNotificationCenterPostNotification(
-            center: CFNotificationCenterRef,
-            name: CFStringRef,
-            object: CFStringRef,
-            user_info: *const c_void,
-            deliver_immediately: u8,
-        );
-        fn CFRelease(value: *const c_void);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_channels_keep_counts_and_flash_generations_separate() {
+        let root = std::env::temp_dir().join(format!("browser-unread-{}", uuid::Uuid::new_v4()));
+        let mut first = Session::prepare(&root, "first".into()).unwrap();
+        let mut second = Session::prepare(&root, "second".into()).unwrap();
+        first.publish(3, true).unwrap();
+        second.publish(8, true).unwrap();
+        first.publish(3, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&first.path).unwrap(), "3 1\n");
+        assert_eq!(std::fs::read_to_string(&second.path).unwrap(), "8 1\n");
+        first.publish(4, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&first.path).unwrap(), "4 2\n");
+        first.publish(0, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&first.path).unwrap(), "0 2\n");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
-    pub fn update(profile_id: &str, unread: u32, flash: bool) {
-        let Ok(name) = CString::new("com.niuniu.browser.unread") else {
-            return;
-        };
-        let Ok(payload) = CString::new(format!("{profile_id}|{unread}|{}", u8::from(flash))) else {
-            return;
-        };
-        unsafe {
-            let center = CFNotificationCenterGetDistributedCenter();
-            if center.is_null() {
-                return;
-            }
-            let name = CFStringCreateWithCString(ptr::null(), name.as_ptr(), 0x08000100);
-            let payload = CFStringCreateWithCString(ptr::null(), payload.as_ptr(), 0x08000100);
-            if name.is_null() || payload.is_null() {
-                return;
-            }
-            CFNotificationCenterPostNotification(center, name, payload, ptr::null(), 1);
-            CFRelease(name);
-            CFRelease(payload);
-        }
+    #[test]
+    fn native_status_requires_the_target_pid_and_current_generation() {
+        let root = std::env::temp_dir().join(format!("browser-ack-{}", uuid::Uuid::new_v4()));
+        let mut session = Session::prepare(&root, "runtime-token".into()).unwrap();
+        session.publish(3, true).unwrap();
+        let ack = session.path.with_extension("state.status");
+        assert_eq!(session.status(123, 3)["nativeReady"], false);
+        std::fs::write(&ack, "pid=456 count=3 generation=1\n").unwrap();
+        assert_eq!(session.status(123, 3)["applied"], false);
+        std::fs::write(&ack, "pid=123 count=3 generation=0\n").unwrap();
+        assert_eq!(session.status(123, 3)["nativeReady"], true);
+        assert_eq!(session.status(123, 3)["applied"], false);
+        std::fs::write(&ack, "pid=123 count=3 generation=1\n").unwrap();
+        assert_eq!(session.status(123, 3)["applied"], true);
+        drop(session);
+        assert!(!ack.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
