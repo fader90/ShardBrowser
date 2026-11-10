@@ -51,7 +51,12 @@ fn build_browser_notifications() {
         } else {
             command.args(["-shared", "-O2", "-Wall", "-Wextra", "-Werror", source, "-o"])
                 .arg(out.join("BrowserUnread.dll"))
-                .args(["-luser32", "-lgdi32", "-lole32", "-luuid", "-lshell32", "-static-libgcc"]);
+                .args(["-luser32", "-lgdi32", "-lole32", "-luuid", "-lshell32"]);
+            // GCC needs its static runtime; Zig/Clang uses compiler-rt and
+            // rejects this GCC-only switch when warnings are errors.
+            if compiler.is_like_gnu() {
+                command.arg("-static-libgcc");
+            }
         }
     }
     let result = command.output().expect("start native browser notification compiler");

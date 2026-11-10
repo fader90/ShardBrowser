@@ -28,11 +28,12 @@ async function isNotificationBridge(target) {
     };
   });
 }
-const worker = await until(async () => {
+async function findBridgeWorker() {
   for (const target of (await targets()).filter(target => target.type === 'service_worker')) {
     if (await isNotificationBridge(target)) return target;
   }
-}, 'Notification extension did not load');
+}
+let worker = await until(findBridgeWorker, 'Notification extension did not load');
 const extensionOrigin = new URL(worker.url).origin === 'null' ? worker.url.slice(0, worker.url.lastIndexOf('/')) : new URL(worker.url).origin;
 const diagnostics = `${extensionOrigin}/diagnostics.html`;
 const target = await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(diagnostics)}`, { method: 'PUT' }).then(response => response.json());
@@ -57,6 +58,21 @@ async function evaluate(expression) {
   if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
   return result.result.value;
 }
+async function evaluateWorker(expression, target = worker) {
+  const probe = new WebSocket(target.webSocketDebuggerUrl);
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => { probe.close(); reject(new Error('Worker evaluation timed out')); }, 5000);
+    probe.onopen = () => probe.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+    probe.onerror = () => { clearTimeout(timeout); probe.close(); reject(new Error('Worker connection failed')); };
+    probe.onmessage = event => {
+      const response = JSON.parse(event.data);
+      if (response.id !== 1) return;
+      clearTimeout(timeout); probe.close();
+      if (response.error || response.result?.exceptionDetails) reject(new Error('Worker evaluation failed'));
+      else resolve(response.result?.result?.value);
+    };
+  });
+}
 try {
   await until(() => evaluate('document.getElementById("counts")?.textContent.includes("/")'), 'Diagnostics page did not render');
   assert.match(await evaluate('document.getElementById("whatsapp").textContent'), /尚未检测到/);
@@ -73,7 +89,39 @@ try {
   await until(() => evaluate('document.getElementById("counts").textContent === "0 / 0"'), 'Clear did not reach native browser');
   await evaluate('document.getElementById("stop").click()');
   await until(() => evaluate('document.getElementById("test-state").textContent.includes("真实模式")'), 'Stop did not restore real mode');
-  const result = { result: 'PASS', flow: 'diagnostics UI → extension → production HTTP API → browser native module', counts: [3, 4, 0], pid: Number(expectedPid), whatsappLogin: false, screenshot: path.join(root, 'diagnostics.png') };
+  await evaluateWorker('globalThis.originalTestSettings = globalThis.SHARDX_NOTIFICATION_SETTINGS; globalThis.SHARDX_NOTIFICATION_SETTINGS = Object.freeze({ ...globalThis.originalTestSettings, token: "expired-test-session-token-1234567890" }); true');
+  await until(() => evaluate('document.getElementById("service").textContent.includes("提醒连接已失效")'), 'Expired session did not render an actionable error');
+  assert.equal(await evaluate('document.getElementById("pid").textContent'), '—');
+  await evaluateWorker('globalThis.SHARDX_NOTIFICATION_SETTINGS = globalThis.originalTestSettings; delete globalThis.originalTestSettings; true');
+  await until(() => evaluate('document.getElementById("service").textContent === "连接正常"'), 'Fresh session did not clear the stale connection error');
+  // Stop the actual production HTTP server while keeping the browser open,
+  // exactly as when the launcher exits. Never replace fetch or the UI response.
+  await fs.writeFile(path.join(root, 'stop-notification-server'), 'stop\n');
+  await until(() => evaluate('document.getElementById("service").textContent.includes("niuniu 可能已退出或重启")'), 'Closed launcher did not render a readable disconnect');
+  assert.equal(await evaluate('document.getElementById("native").textContent'), '尚未检查：请先恢复本地服务连接');
+  assert.equal(await evaluate('document.getElementById("pid").textContent'), '—');
+  assert.equal(await evaluate('document.getElementById("counts").textContent'), '— / —');
+  await evaluate('document.getElementById("apply").click()');
+  await until(() => evaluate('document.getElementById("test-state").textContent.includes("模拟未送达")'), 'Disconnected simulation claimed delivery');
+  assert.doesNotMatch(await evaluate('document.body.innerText'), /Failed to fetch/);
+  const disconnected = await cdp('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+  await fs.writeFile(path.join(root, 'diagnostics-disconnected.png'), Buffer.from(disconnected.data, 'base64'));
+  const bridgeDirectory = path.join(root, 'ShardXWhatsAppNotificationBridge');
+  const manifestPath = path.join(bridgeDirectory, 'manifest.json');
+  const nextVersion = '1.1.3';
+  const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+  manifest.version = nextVersion;
+  await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  await fs.writeFile(path.join(bridgeDirectory, 'bundle-version.txt'), `${nextVersion}\n`);
+  await evaluateWorker('chrome.alarms.create("shardx-extension-update-check", { when: Date.now() + 250 }); true');
+  worker = await until(async () => {
+    const candidate = await findBridgeWorker();
+    if (!candidate) return null;
+    try {
+      return await evaluateWorker('chrome.runtime.getManifest().version', candidate) === nextVersion ? candidate : null;
+    } catch { return null; }
+  }, 'Updated extension did not reload itself without extension-manager refresh');
+  const result = { result: 'PASS', flow: 'diagnostics UI → extension → production HTTP API → browser native module → expired session and recovery → disconnect → automatic extension reload on bundle version change', counts: [3, 4, 0], disconnect: 'readable service error, native unchecked, simulation not delivered', extensionReload: `automatic ${nextVersion}`, pid: Number(expectedPid), whatsappLogin: false, screenshot: path.join(root, 'diagnostics.png'), disconnectedScreenshot: path.join(root, 'diagnostics-disconnected.png') };
   await fs.writeFile(path.join(root, 'result.json'), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result));
 } catch (error) {

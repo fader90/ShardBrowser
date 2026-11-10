@@ -2,7 +2,53 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前桌面源码版本为程序 **2.1.24**、内置插件 **1.7.89**。最新双端产物由提交 `e27128e7a33c8ae93069f99d3330ae46e7f9269c` 构建，插件输入为正式归档 ZIP `../artifacts/archive/current/packages/extension/niuniu-extension-1.7.89.zip`；双端验证见 [`artifacts/archive/current/docs/rebuild-2.1.24-plugin-1.7.89-20261108/VERIFICATION.txt`](../../artifacts/archive/current/docs/rebuild-2.1.24-plugin-1.7.89-20261108/VERIFICATION.txt)。正式插件高于本机开发目录版本时，应显式将 `SHARDX_EXTENSION_SOURCE` 指向正式可加载目录，不能让 `prebuild` 默认同步较旧的开发目录。Windows x64 使用 Apple Silicon Mac 本地 GNU ABI 交叉编译。默认命令为 `npm run package:win` 与 `npm run package:dmg`，均按 `package.json` 版本写入标准归档名。Windows 尚待实机启动验收。macOS 包使用 ad-hoc 签名，未进行 Apple 公证；Windows EXE 未进行 Authenticode 签名。
+当前交付版本为桌面 **2.1.30**、插件 **1.7.89**。基于 `aa75f9fedbca887937bcaaed8ed6c351098b673b` 的当前本地工作树构建（含未提交改动）；构建输入与产物 SHA-256 见 [2.1.30 双端验证记录](../../artifacts/archive/current/docs/rebuild-2.1.30-plugin-1.7.89-20261110/VERIFICATION.txt)。正式插件高于开发目录版本时，设置 `SHARDX_EXTENSION_SOURCE` 指向正式插件可加载目录。Windows x64 使用 Apple Silicon Mac 本地 Zig/MinGW 交叉编译，固定入口为 `npm run package:win`；macOS arm64 使用 `npm run package:dmg`。两端均按 package.json 版本命名。Windows 实机启动待验收；macOS 为 ad-hoc 签名，未公证。
+
+## 2.1.30 插件 1.7.89
+
+- 当前远端 main 与本地 HEAD 一致，纳入工作树中最新的浏览器提醒、启动和图标修改；保留原有未提交工作。
+- 正式插件 1.7.89 ZIP 与目录逐文件一致；双端 provenance 的源码、前端和内嵌插件哈希相同，18 个插件文件字节已核对在两端二进制中。
+- 本机固定入口 `npm run package:win` 耗时 81.58 秒；`npm run package:dmg` 耗时 111.91 秒，合计 193.49 秒（不含前后测试和校验）。
+- 当前 [EXE](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.30-windows-x64.exe)、[便携 ZIP](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.30-windows-x64.zip)、[DMG](../../artifacts/archive/current/packages/desktop/macos/niuniu_2.1.30_aarch64.dmg)；[验证记录](../../artifacts/archive/current/docs/rebuild-2.1.30-plugin-1.7.89-20261110/VERIFICATION.txt)。
+
+## 2.1.29 插件 1.7.89
+
+- 使用正式插件 ZIP `niuniu-extension-1.7.89.zip`（SHA-256 `ea759b5fc10e8885509cd66fd625aefd3028d1f8bcbc8f945c2450a23359bab2`），构建前显式设置 `SHARDX_EXTENSION_SOURCE`。
+- Windows x64：[EXE](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.29-windows-x64.exe)、[便携 ZIP](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.29-windows-x64.zip)；macOS arm64：[DMG](../../artifacts/archive/current/packages/desktop/macos/niuniu_2.1.29_aarch64.dmg)。
+- Windows 与 macOS provenance 均记录桌面 `2.1.29`、插件 `1.7.89`。Windows ZIP CRC、SHA 清单及 PE x64 架构校验通过；DMG 校验、arm64 应用、内嵌插件版本及签名校验通过。
+- [完整构建与验证记录](../../artifacts/archive/current/docs/rebuild-2.1.29-plugin-1.7.89-20261110/VERIFICATION.txt)。
+
+## 2.1.28 插件 1.7.89
+
+- 正式插件源为 `niuniu-extension-1.7.89.zip`，SHA-256：`ea759b5fc10e8885509cd66fd625aefd3028d1f8bcbc8f945c2450a23359bab2`。
+- Windows x64 本地包：[EXE](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.28-windows-x64.exe)；[便携 ZIP](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.28-windows-x64.zip)。
+- macOS arm64 安装镜像：[DMG](../../artifacts/archive/current/packages/desktop/macos/niuniu_2.1.28_aarch64.dmg)。
+- Windows provenance 记录桌面 `2.1.28`、插件 `1.7.89`；[macOS provenance](../../artifacts/archive/current/packages/desktop/macos/BUILD-PROVENANCE-2.1.28.json)记录同一版本和 arm64 目标。ZIP CRC、SHA 清单与 PE x64 架构校验通过；DMG 镜像校验、只读挂载、应用版本、arm64 架构、内嵌插件清单和 ad-hoc 签名校验通过。
+- 双端产物 SHA-256 和执行结果见[验证记录](../../artifacts/archive/current/docs/rebuild-2.1.28-plugin-1.7.89-20261110/VERIFICATION.txt)。
+
+## 2.1.27 插件 1.7.89
+
+- 提醒组件升级至 1.1.1：启动器退出或重启后显示服务断线与恢复步骤，原生模块状态单独显示，失败的模拟标记为未送达。
+- 图标提醒依赖 niuniu 主程序运行；重启启动器后，关闭旧配置浏览器窗口，再从 niuniu 启动此配置。
+- Mac 隔离浏览器真实端到端验证涵盖 3/4/0 原生回执、401 令牌失效、恢复连接和本地服务停止。
+- [本次双端核验](../../artifacts/archive/current/docs/rebuild-2.1.27-plugin-1.7.89-20261110/VERIFICATION.txt)。
+
+## 2.1.26 插件 1.7.89
+
+- 本次重建包含新的浏览器图标、独立配置未读提醒，以及 Zig 原生提醒模块编译修复。GCC 保留 `-static-libgcc`；Zig/Clang 不传此 GCC 专属参数，保留 `-Werror`。
+- 双端构建依次执行，共用内嵌插件和代理引擎目录。插件从正式 ZIP 校验、解压并作为显式输入；开始前备份资源，结束后恢复并比对哈希。增量 Cargo 缓存保持不清理。
+- 2026-11-10 本次成功构建耗时：Windows 78 秒，DMG 129 秒，不包含前后测试及首次失败诊断耗时。
+- [完整验证与回退记录](../../artifacts/archive/current/docs/rebuild-2.1.26-plugin-1.7.89-20261110/VERIFICATION.txt)。
+
+在 ShardBrowser 目录执行：
+
+```sh
+export SHARDX_EXTENSION_SOURCE=../artifacts/archive/current/packages/extension/niuniu-extension
+npm run package:win
+npm run package:dmg
+```
+
+构建前核对正式 ZIP、可加载目录、manifest 及运行脚本版本/哈希；显式输入不应依赖版本落后的开发目录。归档入口只在包内容、版本、来源和 SHA-256 验证通过后更新。
 
 ## 2.1.24 插件 1.7.89
 

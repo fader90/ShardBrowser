@@ -8,5 +8,6 @@
 <p id="test-state" role="status" aria-live="polite">未开始测试</p><p class="hint">数字增加时触发提醒。测试最长持续 60 秒，随后恢复最近的真实未读数。macOS 会闪烁数字，并在浏览器不活跃时请求 Dock 弹跳；Windows 会显示红色数字覆盖图标并请求任务栏闪烁。</p></section>
 <section aria-labelledby="status-title"><h2 id="status-title">02 · 通道状态</h2><dl><dt>本地服务</dt><dd id="service">检查中…</dd><dt>浏览器原生回执</dt><dd id="native">检查中…</dd><dt>目标浏览器进程</dt><dd id="pid">—</dd><dt>请求／已应用数字</dt><dd id="counts">—</dd></dl><p class="hint">原生回执表示接口已在目标浏览器执行；请结合实际图标确认视觉效果。系统的“程序坞动画”、任务栏设置会影响动画表现。</p></section>
 <section aria-labelledby="real-title"><h2 id="real-title">03 · WhatsApp 实际检测</h2><p id="whatsapp">尚未检测到 WhatsApp 页面。独立模拟仍可使用。</p><p>模拟通过只证明图标通道可用。真实检测需登录 WhatsApp 后，收到一条新消息并观察本区未读数、时间与原生回执同步变化。</p><p class="hint">网站“通知”权限控制 WhatsApp 网页通知横幅，可保持开启；此图标自检无需开启网页通知，也不需要 WhatsApp 账号。</p></section>
+<p class="hint">图标提醒需要 niuniu 主程序保持运行。若主程序退出或重启，请先打开 niuniu，关闭当前浏览器窗口，再从 niuniu 启动此配置以恢复提醒连接。</p>
 <p id="error" role="alert"></p><footer>仅测试当前浏览器配置 · 不读取消息正文</footer>
 </main><script src="diagnostics.js"></script></body></html>

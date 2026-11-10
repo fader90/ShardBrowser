@@ -16,11 +16,38 @@
 @property(nonatomic) BOOL pulsing;
 @property(nonatomic) NSInteger attention;
 @property(nonatomic, strong) dispatch_source_t timer;
+@property(nonatomic, strong) NSImage *browserIcon;
 @end
 
 @implementation ShardXBrowserUnread
+- (NSImage *)loadBrowserIcon {
+    NSString *prefix = @"--shardx-dock-icon=";
+    for (NSString *argument in NSProcessInfo.processInfo.arguments) {
+        if (![argument hasPrefix:prefix]) continue;
+        NSString *path = [argument substringFromIndex:prefix.length];
+        if (path.length) {
+            NSImage *icon = [[NSImage alloc] initWithContentsOfFile:path];
+            if (icon) return icon;
+        }
+    }
+
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSString *name = [bundle objectForInfoDictionaryKey:@"CFBundleIconFile"];
+    NSString *path = name.length ? [bundle pathForResource:name ofType:nil] : nil;
+    if (!path && name.length) path = [bundle pathForResource:name ofType:@"icns"];
+    return path ? [[NSImage alloc] initWithContentsOfFile:path] : nil;
+}
+
 - (void)poll {
     if (!NSApp || !NSApp.dockTile) return;
+    if (!self.browserIcon) {
+        self.browserIcon = [self loadBrowserIcon];
+    }
+    // Chromium can replace the bundle icon with its compiled product artwork.
+    // Reapply this profile's generated icon, including later redraws.
+    if (self.browserIcon && NSApp.applicationIconImage != self.browserIcon) {
+        NSApp.applicationIconImage = self.browserIcon;
+    }
     NSString *text = [NSString stringWithContentsOfFile:self.statePath encoding:NSUTF8StringEncoding error:nil];
     unsigned int count = 0;
     unsigned long long generation = 0;

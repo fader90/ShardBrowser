@@ -17,13 +17,17 @@ function send(message) {
 function render(result) {
   snapshot = result;
   const native = result.native || {};
-  byId("service").textContent = native.error || (result.delivery?.ok === false ? result.delivery.error : "连接正常");
-  byId("native").textContent = native.error || (native.applied ? "已应用到目标浏览器" : native.nativeReady ? "浏览器已连接，等待本次更新回执" : "尚未收到浏览器原生回执");
+  const disconnected = result.service?.ok === false;
+  byId("service").textContent = disconnected ? result.service.error : "连接正常";
+  byId("native").textContent = disconnected ? "尚未检查：请先恢复本地服务连接"
+    : native.error || (native.applied ? "已应用到目标浏览器" : native.nativeReady ? "浏览器已连接，等待本次更新回执" : "尚未收到浏览器原生回执");
   byId("pid").textContent = native.pid || "—";
   byId("counts").textContent = `${native.requestedCount ?? "—"} / ${native.appliedCount ?? "—"}`;
   if (!scheduled) byId("test-state").textContent = result.test
-    ? `模拟中：${result.test.unread} 条，${Math.max(0, Math.ceil((result.test.expiresAt - Date.now()) / 1000))} 秒后恢复真实数`
-    : "真实模式：模拟未运行";
+    ? disconnected || result.delivery?.ok === false
+      ? "模拟未送达：恢复连接后，请重新点击“显示数字”。"
+      : `模拟中：${result.test.unread} 条，${Math.max(0, Math.ceil((result.test.expiresAt - Date.now()) / 1000))} 秒后恢复真实数`
+    : disconnected ? "提醒通道未连接，图标数字暂不更新。" : "真实模式：模拟未运行";
   const latest = (result.reports || []).sort((a, b) => b.observedAt - a.observedAt)[0];
   byId("whatsapp").textContent = !latest ? "尚未检测到 WhatsApp 页面。独立模拟仍可使用。"
     : !latest.available ? "已检测到 WhatsApp 页面，未读列表尚未就绪（可能尚未登录）。独立模拟仍可使用。"

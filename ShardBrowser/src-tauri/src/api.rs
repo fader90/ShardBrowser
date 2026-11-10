@@ -1293,7 +1293,24 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move { axum::serve(listener, notification_router()).await.unwrap(); });
+        let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, notification_router())
+                .with_graceful_shutdown(async { let _ = stopped.await; })
+                .await.unwrap();
+        });
+        let server_control = {
+            let root = root.clone();
+            tokio::spawn(async move {
+                loop {
+                    if root.join("stop-notification-server").exists() {
+                        let _ = shutdown.send(());
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            })
+        };
         let id = format!("reminder-e2e-{}", uuid::Uuid::new_v4());
         let token = uuid::Uuid::new_v4().to_string();
         let extension = crate::launch::stage_notification_bridge(&root, &id, port, &token).unwrap();
@@ -1312,6 +1329,7 @@ mod tests {
         let result = tokio::time::timeout(std::time::Duration::from_secs(90),
             tokio::process::Command::new(node).arg(driver).arg(&root).arg(pid.to_string()).output()).await;
         tracker.kill(&id).await.unwrap();
+        server_control.abort();
         server.abort();
         let output = result.unwrap().unwrap();
         println!("{}", String::from_utf8_lossy(&output.stdout));

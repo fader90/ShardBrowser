@@ -3,6 +3,44 @@
   "repoUrl": "https://github.com/ProxyShard/ShardBrowser",
   "releases": [
     {
+      "version": "2.1.27",
+      "date": "2026-11-10",
+      "entries": [
+        {
+          "id": "notification-disconnect-guidance-2127",
+          "title": "Browser reminder diagnostics explain lost connections",
+          "lead": "Diagnostics show how to restore reminders after the launcher exits or restarts.",
+          "tag": "fix",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "A disconnected local service is shown separately from a native browser module error. Failed simulations are marked as undelivered. Keep niuniu running for reminders; after restarting the launcher, close the old browser window and launch its profile again from niuniu."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "2.1.26",
+      "date": "2026-11-09",
+      "entries": [
+        {
+          "id": "browser-multicolor-bull-icon-2126",
+          "title": "Browser windows have a new bull icon",
+          "lead": "A multicolor gradient and white bull identify running browser windows on the Dock and taskbar.",
+          "tag": "new",
+          "scope": "launcher",
+          "blocks": [
+            {
+              "type": "p",
+              "text": "The browser runtime now uses dedicated bull artwork for macOS application icons, Windows executable icons and Chromium product resources. Existing runtimes update their branding before launch. The launcher keeps its separate icon."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "2.1.25",
       "date": "2026-11-09",
       "entries": [

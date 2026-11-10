@@ -27,7 +27,7 @@ for (const [name, constant] of [['background.js', 'BACKGROUND_VERSION'], ['conte
   const version = source.match(new RegExp(`${constant}\\s*=\\s*"([^"]+)"`))?.[1];
   if (version !== manifest.version) throw new Error(`${name} version mismatch`);
 }
-const sourcePaths = ['src', 'src-tauri/src', extension, 'src-tauri/browser-extension/shardx-notification-bridge', 'src-tauri/resources/ShardXDockBadge.m', 'src-tauri/resources/BrowserUnread.c', 'src-tauri/build.rs', 'src-tauri/license-config.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'package.json', 'package-lock.json'];
+const sourcePaths = ['src', 'src-tauri/src', extension, 'src-tauri/browser-extension/shardx-notification-bridge', 'src-tauri/resources/ShardXDockBadge.m', 'src-tauri/resources/BrowserUnread.c', 'src-tauri/resources/browser-icons', 'src-tauri/build.rs', 'src-tauri/license-config.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'package.json', 'package-lock.json'];
 const sourceNames = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...sourcePaths], { encoding: 'utf8' }).split('\0').filter(Boolean);
 const sourceStatus = execFileSync('git', ['status', '--porcelain', '--untracked-files=all', '--', ...sourcePaths], { encoding: 'utf8' });
 const vcRuntimeDir = process.env.NIUNIU_VC_RUNTIME_DIR;

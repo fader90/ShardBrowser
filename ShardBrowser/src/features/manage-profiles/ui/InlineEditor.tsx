@@ -215,8 +215,7 @@ export function InlineEditor({
                 value={f.screen_w > 0 ? `${f.screen_w}x${f.screen_h}` : ""}
                 onChange={(v) => {
                   const [w, h] = v ? v.split("x").map(Number) : [0, 0];
-                  u("screen_w", w);
-                  u("screen_h", h);
+                  setDraft({ ...f, screen_w: w, screen_h: h });
                 }}
                 options={resolutionOptions}
                 format={(v) => (v ? String(v).replace("x", " × ") : t("inlineEditor.resolutionTemplate"))}

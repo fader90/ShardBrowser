@@ -16,18 +16,18 @@ use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 mod pe;
 
 #[cfg(target_os = "macos")]
-const BRANDING_VERSION: &str = "niuniu-browser-brand-v7-macos";
+const BRANDING_VERSION: &str = "niuniu-browser-brand-v8-macos";
 #[cfg(not(any(windows, target_os = "macos")))]
 const BRANDING_VERSION: &str = "niuniu-browser-brand-v5";
 #[cfg(windows)]
-const BRANDING_VERSION: &str = "niuniu-browser-brand-v7-windows";
+const BRANDING_VERSION: &str = "niuniu-browser-brand-v8-windows";
 const BRAND: &[u8] = b"ShardX";
 const REPLACEMENT: &[u8] = b"niuniu";
 const PRODUCT_PNGS: &[(u16, u32)] = &[(336, 128), (14150, 64), (14151, 256), (14152, 22)];
-const PRODUCT_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
-const PRODUCT_ICON_ICNS: &[u8] = include_bytes!("../icons/icon.icns");
+const PRODUCT_ICON_PNG: &[u8] = include_bytes!("../resources/browser-icons/icon.png");
+const PRODUCT_ICON_ICNS: &[u8] = include_bytes!("../resources/browser-icons/icon.icns");
 #[cfg(windows)]
-const PRODUCT_ICON_ICO: &[u8] = include_bytes!("../icons/icon.ico");
+const PRODUCT_ICON_ICO: &[u8] = include_bytes!("../resources/browser-icons/icon.ico");
 const TEXT_RESOURCE_EXTENSIONS: &[&str] = &[
     "css", "html", "js", "json", "manifest", "sdef", "strings", "txt", "xml",
 ];

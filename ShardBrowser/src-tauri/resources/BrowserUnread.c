@@ -10,10 +10,40 @@
 // Loaded only into the browser process. SetOverlayIcon silently ignores HWNDs
 // owned by another application, so calling it from the launcher does not work.
 static WCHAR state_path[32768];
+static WCHAR profile_icon_path[32768];
 static unsigned int unread_count;
 static unsigned long long current_generation;
 static ITaskbarList3 *taskbar;
 static WCHAR browser_app_id[80];
+
+static void read_profile_icon_path(void) {
+    static const WCHAR prefix[] = L"--shardx-dock-icon=";
+    size_t prefix_length = sizeof(prefix) / sizeof(prefix[0]) - 1;
+    int argument_count = 0;
+    LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
+    if (!arguments) return;
+    for (int i = 1; i < argument_count; i++) {
+        if (wcsncmp(arguments[i], prefix, prefix_length) != 0) continue;
+        const WCHAR *path = arguments[i] + prefix_length;
+        size_t length = wcslen(path);
+        if (length > 0 && length < sizeof(profile_icon_path) / sizeof(profile_icon_path[0])) {
+            wmemcpy(profile_icon_path, path, length);
+            profile_icon_path[length] = L'\0';
+        }
+        break;
+    }
+    LocalFree(arguments);
+}
+
+static HICON load_browser_icon(int width, int height) {
+    if (profile_icon_path[0]) {
+        HICON profile_icon = (HICON)LoadImageW(NULL, profile_icon_path, IMAGE_ICON,
+            width, height, LR_LOADFROMFILE);
+        if (profile_icon) return profile_icon;
+    }
+    return (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON,
+        width, height, LR_SHARED);
+}
 
 static HICON badge_icon(unsigned int count) {
     BITMAPINFO info = {0};
@@ -79,6 +109,23 @@ static BOOL CALLBACK update_window(HWND window, LPARAM parameter) {
     if (pid != GetCurrentProcessId() || !IsWindowVisible(window) || GetWindow(window, GW_OWNER)
         || wcsncmp(class_name, L"Chrome_WidgetWin_", 17) != 0) return TRUE;
     BOOL *applied = (BOOL *)parameter;
+    // Prefer this profile's colored brand asset; the executable resource is
+    // the multicolor default used when no profile color is selected.
+    static HICON browser_large_icon;
+    static HICON browser_small_icon;
+    if (!browser_large_icon) browser_large_icon = load_browser_icon(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+    if (!browser_small_icon) browser_small_icon = load_browser_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+    if (browser_large_icon) SetClassLongPtrW(window, GCLP_HICON, (LONG_PTR)browser_large_icon);
+    if (browser_small_icon) SetClassLongPtrW(window, GCLP_HICONSM, (LONG_PTR)browser_small_icon);
+    DWORD_PTR current_icon = 0;
+    if (browser_large_icon && SendMessageTimeoutW(window, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 100, &current_icon)
+        && (HICON)current_icon != browser_large_icon) {
+        SendMessageTimeoutW(window, WM_SETICON, ICON_BIG, (LPARAM)browser_large_icon, SMTO_ABORTIFHUNG, 100, NULL);
+    }
+    if (browser_small_icon && SendMessageTimeoutW(window, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 100, &current_icon)
+        && (HICON)current_icon != browser_small_icon) {
+        SendMessageTimeoutW(window, WM_SETICON, ICON_SMALL, (LPARAM)browser_small_icon, SMTO_ABORTIFHUNG, 100, NULL);
+    }
     // Chromium otherwise groups different user-data processes under one taskbar
     // button; a zero from another profile can hide this profile's overlay.
     IPropertyStore *properties = NULL;
@@ -115,6 +162,7 @@ static DWORD WINAPI monitor_unread(void *unused) {
     (void)unused;
     DWORD length = GetEnvironmentVariableW(L"SHARDX_BROWSER_UNREAD_STATE", state_path, 32768);
     if (length == 0 || length >= 32768) return 1;
+    read_profile_icon_path();
     DWORD identity = 2166136261u;
     const WCHAR *last_separator = wcsrchr(state_path, L'\\');
     for (const WCHAR *p = state_path; p < (last_separator ? last_separator : state_path + length); p++) {

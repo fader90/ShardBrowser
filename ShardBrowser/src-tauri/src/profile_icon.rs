@@ -6,10 +6,11 @@ use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
+#[cfg(any(target_os = "windows", test))]
+use tiny_skia::{FilterQuality, PixmapPaint};
 
 const FONT: &[u8] = include_bytes!("../assets/NotoSans-Bold.ttf");
-/// Transparent niuniu mark, drawn into the accent band on profile icons.
-const MARK: &[u8] = include_bytes!("../assets/niuniu-profile-mark.png");
+const BRAND_ICON: &[u8] = include_bytes!("../resources/browser-icons/icon.png");
 
 /// Rendered at 512 and downscaled by the toolkit.
 const SIZE: f32 = 512.0;
@@ -269,7 +270,7 @@ fn draw_text(
 /// Composes the icon for `name` in `color` (None = derived from the name) and
 /// returns the PNG path, reusing the cached file when neither has changed.
 pub fn ensure_icon(cache_dir: &Path, name: &str, color: Option<&str>) -> Result<PathBuf> {
-    let key = format!("niuniu-v2\u{1}{name}\u{1}{}", color.unwrap_or(""));
+    let key = format!("niuniu-v3\u{1}{name}\u{1}{}", color.unwrap_or(""));
     let mut h: u64 = 1469598103934665603;
     for b in key.as_bytes() {
         h ^= *b as u64;
@@ -315,14 +316,15 @@ pub fn ensure_icon(cache_dir: &Path, name: &str, color: Option<&str>) -> Result<
         None,
     );
 
-    // Accent band, clipped to the body so its corners follow the same curve.
+    // Keep the selected color on the background band; the mascot stays white.
     let band_h = y0 + (y1 - y0) * 0.30;
     let mut band = PathBuilder::new();
     band.push_rect(tiny_skia::Rect::from_ltrb(0.0, 0.0, SIZE, band_h).context("band rect")?);
     if let Some(rect) = band.finish() {
         let mut clip = tiny_skia::Mask::new(s, s).context("mask")?;
         clip.fill_path(&body, FillRule::Winding, true, Transform::identity());
-        paint.set_color(color.and_then(parse_hex).unwrap_or_else(|| accent(name)));
+        let profile_color = color.and_then(parse_hex);
+        paint.set_color(profile_color.unwrap_or_else(|| accent(name)));
         pix.fill_path(
             &rect,
             &paint,
@@ -330,7 +332,13 @@ pub fn ensure_icon(cache_dir: &Path, name: &str, color: Option<&str>) -> Result<
             Transform::identity(),
             Some(&clip),
         );
-        draw_mark(&mut pix, cx, (y0 + band_h) / 2.0, (band_h - y0) * 0.62);
+        draw_bull(
+            &mut pix,
+            cx,
+            (y0 + band_h) / 2.0,
+            (band_h - y0) * 0.92,
+            Color::from_rgba8(255, 255, 255, 255),
+        );
     }
 
     // Hairline outline, Linux only.
@@ -354,50 +362,350 @@ pub fn ensure_icon(cache_dir: &Path, name: &str, color: Option<&str>) -> Result<
     Ok(out)
 }
 
-/// The product mark, centred on (`cx`, `cy`) at `height` pixels.
-fn draw_mark(pix: &mut Pixmap, cx: f32, cy: f32, height: f32) {
-    let Some(mark) = mark_pixmap() else { return };
+/// Creates the selected-color brand PNG used by the Mac Dock and Windows taskbar.
+/// With no selected color, each platform keeps its bundled multicolor icon.
+pub fn ensure_dock_icon(cache_dir: &Path, color: &str) -> Result<PathBuf> {
+    let selected_color = parse_hex(color).context("invalid profile icon color")?;
+    let key = format!("niuniu-dock-v3\u{1}{}", color.trim().to_ascii_lowercase());
+    let mut hash: u64 = 1469598103934665603;
+    for byte in key.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    let dir = cache_dir.join("profile-icons");
+    std::fs::create_dir_all(&dir).context("create profile icon cache")?;
+    let out = dir.join(format!("dock-{hash:016x}.png"));
+    if out.exists() {
+        return Ok(out);
+    }
+
+    let mut pix = Pixmap::decode_png(BRAND_ICON).context("decode original brand icon")?;
+    let color = selected_color.to_color_u8();
+    for pixel in pix.data_mut().chunks_exact_mut(4) {
+        let alpha = pixel[3] as u16;
+        if alpha == 0 {
+            continue;
+        }
+        let red = (pixel[0] as u16 * 255 / alpha).min(255) as u8;
+        let green = (pixel[1] as u16 * 255 / alpha).min(255) as u8;
+        let blue = (pixel[2] as u16 * 255 / alpha).min(255) as u8;
+        let near_white = red >= 150 && green >= 150 && blue >= 150;
+        let brand_detail = red < 110 && green < 100 && blue < 170;
+        if near_white || brand_detail {
+            continue;
+        }
+        pixel[0] = (color.red() as u16 * alpha / 255) as u8;
+        pixel[1] = (color.green() as u16 * alpha / 255) as u8;
+        pixel[2] = (color.blue() as u16 * alpha / 255) as u8;
+    }
+    pix.save_png(&out).context("write profile Dock icon")?;
+    Ok(out)
+}
+
+/// Windows shell surfaces use different icon sizes, so provide a PNG-backed
+/// frame for each common window/taskbar size instead of relying on shell scaling.
+#[cfg(any(target_os = "windows", test))]
+pub fn ensure_windows_icon(cache_dir: &Path, color: &str) -> Result<PathBuf> {
+    let source_path = ensure_dock_icon(cache_dir, color)?;
+    let output = source_path.with_extension("ico");
+    if output.exists() {
+        return Ok(output);
+    }
+
+    let source = Pixmap::decode_png(&std::fs::read(&source_path)?)
+        .context("decode recolored taskbar icon")?;
+    let sizes = [16u32, 24, 32, 48, 64, 128, 256];
+    let mut frames = Vec::with_capacity(sizes.len());
+    for size in sizes {
+        let mut target = Pixmap::new(size, size).context("allocate Windows taskbar icon")?;
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..Default::default()
+        };
+        target.draw_pixmap(
+            0,
+            0,
+            source.as_ref(),
+            &paint,
+            Transform::from_scale(
+                size as f32 / source.width() as f32,
+                size as f32 / source.height() as f32,
+            ),
+            None,
+        );
+        frames.push((
+            size,
+            target
+                .encode_png()
+                .context("encode Windows taskbar icon frame")?,
+        ));
+    }
+
+    let directory_size = 6 + frames.len() * 16;
+    let mut ico =
+        Vec::with_capacity(directory_size + frames.iter().map(|(_, png)| png.len()).sum::<usize>());
+    ico.extend_from_slice(&[0, 0, 1, 0]);
+    ico.extend_from_slice(&(frames.len() as u16).to_le_bytes());
+    let mut offset = directory_size as u32;
+    for (size, png) in &frames {
+        ico.push(if *size == 256 { 0 } else { *size as u8 });
+        ico.push(if *size == 256 { 0 } else { *size as u8 });
+        ico.extend_from_slice(&[0, 0]);
+        ico.extend_from_slice(&1u16.to_le_bytes());
+        ico.extend_from_slice(&32u16.to_le_bytes());
+        let png_len =
+            u32::try_from(png.len()).context("Windows taskbar icon frame is too large")?;
+        ico.extend_from_slice(&png_len.to_le_bytes());
+        ico.extend_from_slice(&offset.to_le_bytes());
+        offset = offset
+            .checked_add(png_len)
+            .context("Windows icon file is too large")?;
+    }
+    for (_, png) in frames {
+        ico.extend_from_slice(&png);
+    }
+    std::fs::write(&output, ico).context("write Windows taskbar ICO")?;
+    Ok(output)
+}
+
+/// Draws the product bull from the 512px mark coordinate space.
+fn draw_bull(pix: &mut Pixmap, cx: f32, cy: f32, height: f32, color: Color) {
     if height <= 1.0 {
         return;
     }
-    let scale = height / mark.height() as f32;
-    let w = mark.width() as f32 * scale;
-    let paint = tiny_skia::PixmapPaint {
-        quality: tiny_skia::FilterQuality::Bicubic,
-        ..Default::default()
-    };
-    // draw_pixmap places the pixmap's origin at (x, y) and then applies the
-    // transform, so the scale has to be folded into the offset by hand.
-    pix.draw_pixmap(
-        0,
-        0,
-        mark.as_ref(),
-        &paint,
-        Transform::from_scale(scale, scale).post_translate(cx - w / 2.0, cy - height / 2.0),
-        None,
-    );
+    let scale = height / 262.0;
+    let transform =
+        Transform::from_scale(scale, scale).post_translate(cx - 256.0 * scale, cy - 250.0 * scale);
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    paint.set_color(color);
+    for path in bull_paths() {
+        pix.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    }
+
+    paint.set_color(Color::from_rgba8(64, 53, 111, 255));
+    for path in bull_details() {
+        pix.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    }
 }
 
-/// The mark, decoded once and premultiplied — tiny-skia wants premultiplied
-/// alpha, PNG stores straight.
-fn mark_pixmap() -> Option<&'static Pixmap> {
-    static CACHE: std::sync::OnceLock<Option<Pixmap>> = std::sync::OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            let mut reader = png::Decoder::new(MARK).read_info().ok()?;
-            let mut buf = vec![0; reader.output_buffer_size()];
-            let info = reader.next_frame(&mut buf).ok()?;
-            if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
-                return None;
-            }
-            buf.truncate(info.buffer_size());
-            for px in buf.chunks_exact_mut(4) {
-                let a = px[3] as u32;
-                for c in 0..3 {
-                    px[c] = ((px[c] as u32 * a + 127) / 255) as u8;
-                }
-            }
-            Pixmap::from_vec(buf, tiny_skia::IntSize::from_wh(info.width, info.height)?)
-        })
-        .as_ref()
+fn bull_paths() -> Vec<tiny_skia::Path> {
+    let mut paths = Vec::new();
+
+    let mut path = PathBuilder::new();
+    path.move_to(186.0, 182.0);
+    path.cubic_to(148.0, 184.0, 119.0, 161.0, 110.0, 119.0);
+    path.cubic_to(87.0, 150.0, 88.0, 194.0, 116.0, 218.0);
+    path.cubic_to(133.0, 233.0, 155.0, 238.0, 180.0, 234.0);
+    path.close();
+    if let Some(path) = path.finish() {
+        paths.push(path);
+    }
+
+    let mut path = PathBuilder::new();
+    path.move_to(326.0, 182.0);
+    path.cubic_to(364.0, 184.0, 393.0, 161.0, 402.0, 119.0);
+    path.cubic_to(425.0, 150.0, 424.0, 194.0, 396.0, 218.0);
+    path.cubic_to(379.0, 233.0, 357.0, 238.0, 332.0, 234.0);
+    path.close();
+    if let Some(path) = path.finish() {
+        paths.push(path);
+    }
+
+    let mut path = PathBuilder::new();
+    path.move_to(181.0, 216.0);
+    path.cubic_to(164.0, 199.0, 141.0, 197.0, 125.0, 205.0);
+    path.cubic_to(131.0, 228.0, 149.0, 242.0, 175.0, 240.0);
+    path.close();
+    if let Some(path) = path.finish() {
+        paths.push(path);
+    }
+
+    let mut path = PathBuilder::new();
+    path.move_to(331.0, 216.0);
+    path.cubic_to(348.0, 199.0, 371.0, 197.0, 387.0, 205.0);
+    path.cubic_to(381.0, 228.0, 363.0, 242.0, 337.0, 240.0);
+    path.close();
+    if let Some(path) = path.finish() {
+        paths.push(path);
+    }
+
+    let mut path = PathBuilder::new();
+    path.move_to(256.0, 156.0);
+    path.cubic_to(210.0, 156.0, 177.0, 178.0, 169.0, 212.0);
+    path.cubic_to(162.0, 244.0, 174.0, 273.0, 191.0, 299.0);
+    path.line_to(202.0, 320.0);
+    path.line_to(310.0, 320.0);
+    path.line_to(321.0, 299.0);
+    path.cubic_to(338.0, 273.0, 350.0, 244.0, 343.0, 212.0);
+    path.cubic_to(335.0, 178.0, 302.0, 156.0, 256.0, 156.0);
+    path.close();
+    if let Some(path) = path.finish() {
+        paths.push(path);
+    }
+
+    if let Some(path) = rounded_rect(183.0, 280.0, 329.0, 381.0, 48.0) {
+        paths.push(path);
+    }
+    paths
+}
+
+fn bull_details() -> Vec<tiny_skia::Path> {
+    let mut paths = Vec::new();
+    let mut left_eye = PathBuilder::new();
+    left_eye.move_to(195.0, 234.0);
+    left_eye.cubic_to(207.0, 231.0, 219.0, 234.0, 225.0, 241.0);
+    left_eye.cubic_to(222.0, 250.0, 212.0, 253.0, 203.0, 249.0);
+    left_eye.cubic_to(198.0, 247.0, 195.0, 241.0, 195.0, 234.0);
+    left_eye.close();
+    if let Some(path) = left_eye.finish() {
+        paths.push(path);
+    }
+
+    let mut right_eye = PathBuilder::new();
+    right_eye.move_to(317.0, 234.0);
+    right_eye.cubic_to(305.0, 231.0, 293.0, 234.0, 287.0, 241.0);
+    right_eye.cubic_to(290.0, 250.0, 300.0, 253.0, 309.0, 249.0);
+    right_eye.cubic_to(314.0, 247.0, 317.0, 241.0, 317.0, 234.0);
+    right_eye.close();
+    if let Some(path) = right_eye.finish() {
+        paths.push(path);
+    }
+
+    for (x, y) in [(226.0, 329.0), (286.0, 329.0)] {
+        if let Some(path) = PathBuilder::from_circle(x, y, 10.0) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_green_profile_color_stays_outside_the_white_bull() {
+        let temp = std::env::temp_dir().join(format!("profile-icon-{}", uuid::Uuid::new_v4()));
+        let icon = ensure_icon(&temp, "profile", Some("#84CC16")).unwrap();
+        let pix = Pixmap::decode_png(&std::fs::read(&icon).unwrap()).unwrap();
+        let (_, (_, y0, _, y1)) = body_path(&geometry()).unwrap();
+        let band_end = (y0 + (y1 - y0) * 0.30).ceil() as usize;
+        let (green_background_pixels, white_bull_pixels, white_body_pixels) = pix
+            .data()
+            .chunks_exact(4)
+            .enumerate()
+            .fold((0, 0, 0), |(green, bull, body), (index, pixel)| {
+                let y = index / SIZE as usize;
+                (
+                    green + usize::from(y < band_end && pixel == [132, 204, 22, 255]),
+                    bull + usize::from(y < band_end && pixel == [255, 255, 255, 255]),
+                    body + usize::from(y >= band_end && pixel == [255, 255, 255, 255]),
+                )
+            });
+        assert!(
+            green_background_pixels > 10_000,
+            "selected green should fill the background band, got {green_background_pixels} pixels"
+        );
+        assert!(
+            white_bull_pixels > 100,
+            "selected green must not tint the white bull, got {white_bull_pixels} pixels"
+        );
+        assert!(
+            white_body_pixels > 10_000,
+            "selected green must not tint the white icon body"
+        );
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn selected_dock_color_changes_background_and_keeps_bull_white() {
+        let temp = std::env::temp_dir().join(format!("dock-icon-{}", uuid::Uuid::new_v4()));
+        let icon = ensure_dock_icon(&temp, "#84CC16").unwrap();
+        let pix = Pixmap::decode_png(&std::fs::read(&icon).unwrap()).unwrap();
+        let (green_background_pixels, white_bull_pixels) =
+            pix.data()
+                .chunks_exact(4)
+                .fold((0, 0), |(green, white), pixel| {
+                    (
+                        green + usize::from(pixel == [132, 204, 22, 255]),
+                        white + usize::from(pixel == [255, 255, 255, 255]),
+                    )
+                });
+        assert!(
+            green_background_pixels > 10_000,
+            "selected color must fill the icon background"
+        );
+        assert!(
+            white_bull_pixels > 10_000,
+            "selected color must not tint the white bull"
+        );
+        if let Ok(output) = std::env::var("SHARDX_TEST_DOCK_ICON_OUTPUT") {
+            std::fs::copy(&icon, output).unwrap();
+        }
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn windows_taskbar_ico_wraps_the_colored_original_png() {
+        let temp = std::env::temp_dir().join(format!("windows-icon-{}", uuid::Uuid::new_v4()));
+        let icon = ensure_windows_icon(&temp, "#84CC16").unwrap();
+        let ico = std::fs::read(&icon).unwrap();
+        assert_eq!(&ico[..4], &[0, 0, 1, 0]);
+        let count = u16::from_le_bytes(ico[4..6].try_into().unwrap()) as usize;
+        assert_eq!(count, 7);
+        let expected_sizes = [16u32, 24, 32, 48, 64, 128, 256];
+        for (index, expected_size) in expected_sizes.into_iter().enumerate() {
+            let entry = 6 + index * 16;
+            let width = if ico[entry] == 0 {
+                256
+            } else {
+                ico[entry] as u32
+            };
+            let height = if ico[entry + 1] == 0 {
+                256
+            } else {
+                ico[entry + 1] as u32
+            };
+            assert_eq!((width, height), (expected_size, expected_size));
+            assert_eq!(
+                u16::from_le_bytes(ico[entry + 4..entry + 6].try_into().unwrap()),
+                1
+            );
+            assert_eq!(
+                u16::from_le_bytes(ico[entry + 6..entry + 8].try_into().unwrap()),
+                32
+            );
+            let frame_len =
+                u32::from_le_bytes(ico[entry + 8..entry + 12].try_into().unwrap()) as usize;
+            let frame_offset =
+                u32::from_le_bytes(ico[entry + 12..entry + 16].try_into().unwrap()) as usize;
+            let frame_end = frame_offset + frame_len;
+            assert!(frame_end <= ico.len());
+            let frame = Pixmap::decode_png(&ico[frame_offset..frame_end]).unwrap();
+            assert_eq!(
+                (frame.width(), frame.height()),
+                (expected_size, expected_size)
+            );
+            let (green, white) =
+                frame
+                    .data()
+                    .chunks_exact(4)
+                    .fold((0, 0), |(green, white), pixel| {
+                        (
+                            green + usize::from(pixel == [132, 204, 22, 255]),
+                            white + usize::from(pixel == [255, 255, 255, 255]),
+                        )
+                    });
+            assert!(
+                green > expected_size as usize,
+                "{expected_size}px frame should keep the selected green background"
+            );
+            assert!(
+                white > 4,
+                "{expected_size}px frame should keep white bull pixels"
+            );
+        }
+        std::fs::remove_dir_all(temp).unwrap();
+    }
 }

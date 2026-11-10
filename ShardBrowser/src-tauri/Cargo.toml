@@ -1,6 +1,6 @@
 [package]
 name = "niuniu"
-version = "2.1.25"
+version = "2.1.30"
 description = "niuniu desktop browser launcher"
 authors = ["you"]
 edition = "2021"

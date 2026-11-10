@@ -185,6 +185,19 @@ pub(crate) fn stage_notification_bridge(
     port: u16,
     token: &str,
 ) -> Result<PathBuf> {
+    let manifest = EMBEDDED_NOTIFICATION_BRIDGE
+        .get_file("manifest.json")
+        .context("built-in notification bridge is missing its manifest")?;
+    let manifest: serde_json::Value = serde_json::from_slice(manifest.contents())
+        .context("built-in notification bridge manifest is invalid")?;
+    let version = manifest
+        .get("version")
+        .and_then(|value| value.as_str())
+        .context("built-in notification bridge has no version")?;
+    ensure!(
+        !version.is_empty(),
+        "built-in notification bridge has an empty version"
+    );
     let path = user_data_dir.join("ShardXWhatsAppNotificationBridge");
     if path.exists() {
         std::fs::remove_dir_all(&path).context("replace profile WhatsApp notification bridge")?;
@@ -210,6 +223,8 @@ pub(crate) fn stage_notification_bridge(
         format!("globalThis.SHARDX_NOTIFICATION_SETTINGS = Object.freeze({settings});\n"),
     )
     .context("write notification bridge settings")?;
+    std::fs::write(path.join("bundle-version.txt"), format!("{version}\n"))
+        .context("write notification bridge version marker")?;
     Ok(path)
 }
 
@@ -279,6 +294,10 @@ mod embedded_extension_tests {
         assert!(settings.contains("\"profileId\":\"profile-a\""));
         assert!(settings.contains("runtime-token-12345678901234567890"));
         assert_eq!(manifest["name"], "niuniu 浏览器提醒");
+        assert_eq!(
+            std::fs::read_to_string(path.join("bundle-version.txt")).unwrap().trim(),
+            manifest["version"].as_str().unwrap()
+        );
         assert_eq!(manifest["options_ui"]["page"], "diagnostics.html");
         for file in ["diagnostics.html", "diagnostics.js", "diagnostics.css"] {
             assert!(path.join(file).is_file(), "missing diagnostic asset: {file}");
@@ -494,6 +513,26 @@ pub async fn launch_profile_synced(
         }
         Err(e) => {
             eprintln!("[launcher] profile icon unavailable: {e:#}");
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(c) = color.as_deref() {
+        match crate::runtime::runtime_dir()
+            .and_then(|dir| {
+                #[cfg(target_os = "windows")]
+                {
+                    crate::profile_icon::ensure_windows_icon(&dir, c)
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    crate::profile_icon::ensure_dock_icon(&dir, c)
+                }
+            })
+        {
+            Ok(path) => {
+                cmd.arg(format!("--shardx-dock-icon={}", path.display()));
+            }
+            Err(e) => eprintln!("[launcher] profile Dock icon unavailable: {e:#}"),
         }
     }
     // Same accent behind the profile-name pill in the omnibox, so the icon and
