@@ -7,6 +7,90 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+test('Windows unread numbers use a single artwork path and clear shell overlays', () => {
+  const source = readFileSync(process.env.SHARDX_WINDOWS_UNREAD_SOURCE
+    || path.join(root, 'src-tauri/resources/BrowserUnread.c'), 'utf8');
+  const overlayCalls = [...source.matchAll(/ITaskbarList3_SetOverlayIcon\s*\(([^;]+)\)/g)];
+  assert.ok(overlayCalls.length > 0, 'stale shell overlays must be cleared');
+  for (const [, args] of overlayCalls) {
+    assert.equal(args.split(',')[2].trim(), 'NULL',
+      'the shell overlay must not draw a second number over numbered window artwork');
+  }
+  assert.match(source, /DrawIconEx\(dc, width - badge_size, 0, badge,/);
+  assert.match(source, /WM_SETICON, ICON_BIG, \(LPARAM\)large/);
+  assert.match(source, /WM_SETICON, ICON_SMALL, \(LPARAM\)small/);
+  assert.match(source, /elapsed >= 1500 \|\| \(elapsed \/ 250\) % 2 == 0/);
+  assert.match(source, /FLASHW_ALL \| FLASHW_TIMERNOFG/);
+  assert.match(source, /if \(unread_count == 0\) FlashWindowEx\(&flash\)/);
+});
+
+test('Windows badge renders at target size in the upper right without rescaling a fixed bitmap', () => {
+  const source = readFileSync(process.env.SHARDX_WINDOWS_UNREAD_SOURCE
+    || path.join(root, 'src-tauri/resources/BrowserUnread.c'), 'utf8');
+  assert.match(source, /DrawIconEx\(dc, width - badge_size, 0, badge,/,
+    'unread badge must stay inside the upper-right corner');
+  assert.match(source, /badge_icon\(count, badge_size\)/,
+    'render each badge for its actual destination size');
+  assert.match(source, /static void resample_badge\(/);
+  assert.doesNotMatch(source, /data\[y \* 32 \+ x\] \|= 0xff000000/,
+    'do not force translucent edge pixels opaque');
+});
+
+test('Windows badge resampling preserves smooth premultiplied alpha at taskbar and DPI sizes', {
+  skip: process.platform === 'win32',
+}, () => {
+  const source = readFileSync(process.env.SHARDX_WINDOWS_UNREAD_SOURCE
+    || path.join(root, 'src-tauri/resources/BrowserUnread.c'), 'utf8');
+  const start = source.indexOf('static void resample_badge(');
+  const end = source.indexOf('static HICON badge_icon(', start);
+  assert.ok(start >= 0 && end > start);
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shardx-badge-pixels-'));
+  try {
+    const program = path.join(dir, 'pixels.c');
+    const binary = path.join(dir, 'pixels');
+    writeFileSync(program, `#include <assert.h>
+#include <stdlib.h>
+#include <stdio.h>
+${source.slice(start, end)}
+int main(void) {
+  int sizes[] = {9, 12, 14, 19, 24, 28, 38, 57, 76, 153, 307};
+  for (unsigned int n = 0; n < sizeof(sizes) / sizeof(sizes[0]); n++) {
+    int size = sizes[n], raster = size * 4;
+    unsigned int *samples = malloc((size_t)raster * raster * sizeof(*samples));
+    unsigned int *pixels = malloc(((size_t)size * size + 2) * sizeof(*pixels));
+    assert(samples && pixels);
+    for (int i = 0; i < raster * raster; i++) samples[i] = 0x00d92d20;
+    pixels[0] = pixels[size * size + 1] = 0x12345678;
+    resample_badge(samples, pixels + 1, size);
+    assert(pixels[0] == 0x12345678 && pixels[size * size + 1] == 0x12345678);
+    unsigned int *out = pixels + 1;
+    assert(out[(size / 2) * size + size / 2] == 0xffd92d20);
+    assert(out[0] == 0 && out[size - 1] == 0);
+    int fractional = 0;
+    for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
+      unsigned int p = out[y * size + x], alpha = p >> 24;
+      assert(((p >> 16) & 255) <= alpha && ((p >> 8) & 255) <= alpha && (p & 255) <= alpha);
+      assert(p == out[y * size + size - 1 - x]);
+      assert(p == out[(size - 1 - y) * size + x]);
+      if (alpha > 0 && alpha < 255) fractional++;
+    }
+    assert(fractional > 0);
+    for (int i = 0; i < raster * raster; i++) samples[i] = 0x00ffffff;
+    resample_badge(samples, out, size);
+    assert(out[(size / 2) * size + size / 2] == 0xffffffff);
+    free(samples); free(pixels);
+  }
+  puts("PASS: 11 badge sizes, smooth alpha, symmetry, white glyph samples, bounds");
+}
+`);
+    execFileSync('clang', ['-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+      '-fsanitize=address,undefined', program, '-o', binary]);
+    const output = execFileSync(binary, { encoding: 'utf8' });
+    assert.match(output, /PASS: 11 badge sizes/);
+    console.log(output.trim());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 function run(binary, args, env) {
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -82,4 +166,31 @@ test('two native browser processes independently flash, retain and clear Dock ba
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+test('Windows native 20-window reminder host compiles; optional desktop integration', {
+  skip: process.platform !== 'win32' && !process.env.SHARDX_MINGW_CC,
+  timeout: 30000,
+}, async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shardx-windows-test-'));
+  try {
+    const source = path.join(root, 'scripts/tests/browser-unread-windows.c');
+    const binary = path.join(dir, 'windows-reminder-test.exe');
+    if (process.env.SHARDX_MINGW_CC) {
+      execFileSync(process.env.SHARDX_MINGW_CC, ['-municode', '-O2', '-Wall', '-Wextra', '-Werror',
+        source, '-o', binary, '-luser32', '-lgdi32', '-lole32', '-luuid', '-lshell32']);
+    } else {
+      execFileSync('cl', ['/nologo', '/W4', '/O2', source, `/Fo${path.join(dir, 'host.obj')}`,
+        `/Fe${binary}`, '/link', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'uuid.lib', 'shell32.lib']);
+    }
+    assert.equal(readFileSync(binary).subarray(0, 2).toString(), 'MZ');
+    if (process.platform === 'win32' && process.env.SHARDX_WINDOWS_NATIVE_TEST === '1') {
+      const output = await run(binary, [path.join(root, 'src-tauri/resources/browser-icons/icon.ico')], process.env);
+      assert.match(output, /PASS: Windows 20 HWNDs, 10 minimized, foreground icon pulse/);
+      console.log(output.trim());
+    } else {
+      console.log('Windows host compiled; interactive Windows desktop execution pending');
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

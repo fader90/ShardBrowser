@@ -217,6 +217,7 @@ pub(crate) fn stage_notification_bridge(
         "port": port,
         "profileId": profile_id,
         "token": token,
+        "systemNotifications": cfg!(target_os = "windows"),
     });
     std::fs::write(
         path.join("settings.js"),
@@ -294,6 +295,14 @@ mod embedded_extension_tests {
         assert!(settings.contains("\"profileId\":\"profile-a\""));
         assert!(settings.contains("runtime-token-12345678901234567890"));
         assert_eq!(manifest["name"], "niuniu 浏览器提醒");
+        assert_eq!(manifest["version"], "1.2.0");
+        for permission in ["notifications", "tabs"] {
+            assert!(manifest["permissions"].as_array().unwrap().iter()
+                .any(|value| value == permission));
+        }
+        assert!(manifest["host_permissions"].as_array().unwrap().iter()
+            .any(|value| value == "https://web.whatsapp.com/*"));
+        assert!(path.join("notification-icon.png").is_file());
         assert_eq!(
             std::fs::read_to_string(path.join("bundle-version.txt")).unwrap().trim(),
             manifest["version"].as_str().unwrap()
@@ -493,6 +502,9 @@ pub async fn launch_profile_synced(
     }
 
     let mut cmd = tokio::process::Command::new(&bin);
+    // A browser must not inherit the portable launcher's working directory;
+    // even an otherwise idle child can keep that directory locked on Windows.
+    if let Some(directory) = bin.parent() { cmd.current_dir(directory); }
     cmd.arg(format!("--fingerprint-profile={}", fp_file.display()));
     cmd.arg(format!("--user-data-dir={}", udd.display()));
 
@@ -543,6 +555,14 @@ pub async fn launch_profile_synced(
         cmd.arg(format!("--shardx-profile-pill-color={c}"));
     }
     cmd.arg("--no-first-run");
+    // Keep WhatsApp's tab title and renderer reporting live for profiles whose
+    // browser windows are minimized or occluded by other windows.
+    #[cfg(target_os = "windows")]
+    cmd.args([
+        "--disable-background-timer-throttling",
+        "--disable-renderer-backgrounding",
+        "--disable-backgrounding-occluded-windows",
+    ]);
 
     // Extensions from the library. Chromium loads only what
     // --disable-extensions-except allows, so the two lists have to match.
@@ -588,8 +608,14 @@ pub async fn launch_profile_synced(
 
     // Disable WebGPU when profile omits `webgpu` (matches real Linux Chrome).
     let webgpu_present = raw.get("webgpu").map(|v| !v.is_null()).unwrap_or(false);
+    let mut disabled_features = Vec::new();
     if !webgpu_present {
-        cmd.arg("--disable-features=WebGPU");
+        disabled_features.push("WebGPU");
+    }
+    #[cfg(target_os = "windows")]
+    disabled_features.push("CalculateNativeWinOcclusion");
+    if !disabled_features.is_empty() {
+        cmd.arg(format!("--disable-features={}", disabled_features.join(",")));
     }
 
     // Interactive launches: suppress the crash bubble. Restoring the session is
@@ -762,6 +788,7 @@ pub async fn launch_profile_synced(
         cmd.creation_flags(0x08000000);
     }
     let spawn_started = std::time::Instant::now();
+    anyhow::ensure!(!Tracker::shared().is_shutting_down(), "软件正在退出 / Launcher is shutting down");
     let child = cmd.spawn().context("spawn niuniu")?;
     if let Some(session) = notification_session.as_mut() {
         if let Err(error) = session.attach(child.id().unwrap_or(0)) {

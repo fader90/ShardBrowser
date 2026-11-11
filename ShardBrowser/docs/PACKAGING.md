@@ -2,7 +2,29 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前交付版本为桌面 **2.1.30**、插件 **1.7.89**。基于 `aa75f9fedbca887937bcaaed8ed6c351098b673b` 的当前本地工作树构建（含未提交改动）；构建输入与产物 SHA-256 见 [2.1.30 双端验证记录](../../artifacts/archive/current/docs/rebuild-2.1.30-plugin-1.7.89-20261110/VERIFICATION.txt)。正式插件高于开发目录版本时，设置 `SHARDX_EXTENSION_SOURCE` 指向正式插件可加载目录。Windows x64 使用 Apple Silicon Mac 本地 Zig/MinGW 交叉编译，固定入口为 `npm run package:win`；macOS arm64 使用 `npm run package:dmg`。两端均按 package.json 版本命名。Windows 实机启动待验收；macOS 为 ad-hoc 签名，未公证。
+当前交付版本为桌面 **2.1.33**、插件 **1.7.89**。基于 `837537a2169d6655d0d867b0234c694610108bef` 的当前本地工作树构建（含未提交改动）；构建输入与产物 SHA-256 见 [2.1.33 双端验证记录](../../artifacts/archive/current/docs/rebuild-2.1.33-plugin-1.7.89-20261111/VERIFICATION.txt)。正式插件高于开发目录版本时，设置 `SHARDX_EXTENSION_SOURCE` 指向正式插件可加载目录。Windows x64 使用 Apple Silicon Mac 本地 Zig/MinGW 交叉编译，固定入口为 `npm run package:win`；macOS arm64 使用 `npm run package:dmg`。两端均按 package.json 版本命名。Windows 实机启动待验收；macOS 为 ad-hoc 签名，未公证。
+
+## 2.1.33 插件 1.7.89 / 提醒组件 1.2.0
+
+- 纳入最新 Windows 退出流程、子进程回收及提醒修复；本地 HEAD 与 origin/main 一致，提交 `837537a2169d6655d0d867b0234c694610108bef`，包含现有未提交修改。
+- 固定入口 `npm run package:win` 耗时 81.8 秒；双端复用已验证本地引擎，DMG 构建耗时 119.35 秒。Cargo 缓存保留，无 GitHub Actions。
+- 通知测试 32 项、配置导入导出测试 11 项、Rust 进程退出、通知和插件回归测试全部通过。双端源码、前端、助手插件哈希一致，助手及提醒组件全部资源字节已验证内嵌。
+- [EXE](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.33-windows-x64.exe)、[便携 ZIP](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.33-windows-x64.zip)、[DMG](../../artifacts/archive/current/packages/desktop/macos/niuniu_2.1.33_aarch64.dmg)；[验证与清理记录](../../artifacts/archive/current/docs/rebuild-2.1.33-plugin-1.7.89-20261111/VERIFICATION.txt)。
+
+## 2.1.32 插件 1.7.89 / 提醒组件 1.2.0
+
+- 纳入最新 Windows 提醒图标与自检改动；本地 HEAD 与 origin/main 一致，提交 `837537a2169d6655d0d867b0234c694610108bef`，包含现有未提交修改。
+- 固定入口 `npm run package:win` 耗时 106.54 秒；DMG 在首次代理引擎下载连接重置后，使用现有已验证的同版本 macOS 引擎完成，成功构建耗时 120.85 秒。Cargo 缓存保留，无 GitHub Actions。
+- 通知测试 30 项、配置导入导出测试 11 项、Rust 通知和插件测试 5 项全部通过。双端源码、前端、助手插件哈希一致，助手及提醒组件全部资源字节已验证内嵌。
+- [EXE](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.32-windows-x64.exe)、[便携 ZIP](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.32-windows-x64.zip)、[DMG](../../artifacts/archive/current/packages/desktop/macos/niuniu_2.1.32_aarch64.dmg)；[验证与清理记录](../../artifacts/archive/current/docs/rebuild-2.1.32-plugin-1.7.89-20261111/VERIFICATION.txt)。
+
+## 2.1.31 插件 1.7.89 / 提醒组件 1.2.0
+
+- 基于最新远端 main 提交 `837537a2169d6655d0d867b0234c694610108bef` 和现有工作区改动，纳入新的 Windows 浏览器提醒修复。
+- 在 Mac 本地执行 `npm run package:win`（114.23 秒）、`npm run package:dmg`（158.24 秒），保留 Cargo 缓存，未使用 GitHub Actions。
+- 通知测试 29 项（含 Windows 宿主交叉编译）、配置导入导出测试 11 项、Rust 通知/插件回归 5 项通过。
+- 双端 provenance 的源码、前端及助手插件哈希一致；二进制内助手插件 1.7.89 和提醒组件 1.2.0 的全部文件字节匹配。
+- [EXE](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.31-windows-x64.exe)、[便携 ZIP](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.31-windows-x64.zip)、[DMG](../../artifacts/archive/current/packages/desktop/macos/niuniu_2.1.31_aarch64.dmg)；[完整验证记录](../../artifacts/archive/current/docs/rebuild-2.1.31-plugin-1.7.89-20261111/VERIFICATION.txt)。
 
 ## 2.1.30 插件 1.7.89
 

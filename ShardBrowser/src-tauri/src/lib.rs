@@ -33,6 +33,8 @@ mod store;
 mod sync_bus;
 mod trash;
 mod wasm;
+#[cfg(windows)]
+mod windows_lifecycle;
 
 pub const DEFAULT_TIMEZONE: &str = "Asia/Shanghai";
 
@@ -2210,6 +2212,10 @@ fn show_main_window(app: &tauri::AppHandle) {
 }
 
 pub fn run() {
+    #[cfg(windows)]
+    if let Err(error) = windows_lifecycle::install_child_job() {
+        eprintln!("[launcher] Windows child-process containment unavailable: {error:#}");
+    }
     tauri::Builder::default()
         // Must be the first plugin: a second launch focuses the running window.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -2224,6 +2230,12 @@ pub fn run() {
                 if window.label() == "main" && to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                }
+                #[cfg(windows)]
+                if window.label() == "main" && !to_tray {
+                    use tauri::Manager;
+                    api.prevent_close();
+                    window.app_handle().exit(0);
                 }
             }
         })
@@ -2466,6 +2478,12 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            #[cfg(windows)]
+            windows_lifecycle::handle_exit_request(app, event);
+            #[cfg(not(windows))]
+            let _ = (app, event);
+        });
 }

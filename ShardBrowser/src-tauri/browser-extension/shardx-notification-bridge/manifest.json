@@ -1,14 +1,17 @@
 {
   "manifest_version": 3,
   "name": "niuniu 浏览器提醒",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "permissions": [
     "storage",
-    "alarms"
+    "alarms",
+    "notifications",
+    "tabs"
   ],
   "description": "Shows WhatsApp Web unread message counts on the browser icon.",
   "host_permissions": [
-    "http://127.0.0.1/*"
+    "http://127.0.0.1/*",
+    "https://web.whatsapp.com/*"
   ],
   "background": {
     "service_worker": "background.js"

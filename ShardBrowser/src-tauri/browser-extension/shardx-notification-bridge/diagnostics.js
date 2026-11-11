@@ -23,6 +23,14 @@ function render(result) {
     : native.error || (native.applied ? "已应用到目标浏览器" : native.nativeReady ? "浏览器已连接，等待本次更新回执" : "尚未收到浏览器原生回执");
   byId("pid").textContent = native.pid || "—";
   byId("counts").textContent = `${native.requestedCount ?? "—"} / ${native.appliedCount ?? "—"}`;
+  byId("windows").textContent = disconnected ? "尚未连接"
+    : `${native.windowCount ?? 0} 个窗口（最小化 ${native.minimizedWindows ?? 0}）；旧覆盖层清理成功 ${native.overlayApplied ?? 0}，失败 ${native.overlayFailed ?? 0}；闪烁请求 ${native.flashRequests ?? 0}`;
+  byId("notification-permission").textContent = disconnected ? "尚未检查" : result.notificationPermission || "不可用";
+  const tabs = result.tabStates || [];
+  byId("tab-states").textContent = `${tabs.length} 个 WhatsApp 标签；冻结 ${tabs.filter(tab => tab.frozen).length}，已丢弃 ${tabs.filter(tab => tab.discarded).length}`;
+  byId("notification").textContent = result.notification?.ok
+    ? `系统已接受最近一次弹窗请求（${new Date(result.notification.at).toLocaleTimeString()}）；请观察横幅，勿扰模式可能只保留通知中心记录`
+    : result.notification?.error ? `弹窗请求失败：${result.notification.error}` : "尚未触发新未读消息";
   if (!scheduled) byId("test-state").textContent = result.test
     ? disconnected || result.delivery?.ok === false
       ? "模拟未送达：恢复连接后，请重新点击“显示数字”。"
@@ -31,7 +39,7 @@ function render(result) {
   const latest = (result.reports || []).sort((a, b) => b.observedAt - a.observedAt)[0];
   byId("whatsapp").textContent = !latest ? "尚未检测到 WhatsApp 页面。独立模拟仍可使用。"
     : !latest.available ? "已检测到 WhatsApp 页面，未读列表尚未就绪（可能尚未登录）。独立模拟仍可使用。"
-    : Date.now() - latest.at >= 120000 ? "WhatsApp 检测已过期，请检查页面是否仍在运行。"
+    : Date.now() - latest.at >= 120000 ? "页面最近一次报告较旧；浏览器后台巡检仍会读取活动标签页标题并保留未读数。"
     : `页面报告未读数：${result.realUnread}；来源：${latest.source}；最近检测：${new Date(latest.at).toLocaleTimeString()}。真实收消息验证仍需观察新消息到达后的变化。`;
 }
 async function refresh() {

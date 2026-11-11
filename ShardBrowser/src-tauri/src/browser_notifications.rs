@@ -3,6 +3,21 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
+fn overlay_delivery_complete(
+    fields: &std::collections::HashMap<&str, u64>,
+    is_windows: bool,
+) -> bool {
+    if !is_windows {
+        return true;
+    }
+    let Some(windows) = fields.get("windows").copied() else {
+        return false;
+    };
+    windows > 0
+        && fields.get("overlay_ok").copied() == Some(windows)
+        && fields.get("overlay_failed").copied() == Some(0)
+}
+
 pub struct Session {
     pub token: String,
     path: PathBuf,
@@ -77,23 +92,43 @@ impl Session {
         let ack = std::fs::read_to_string(self.path.with_extension("state.status"))
             .ok()
             .filter(|text| text.len() <= 256);
-        let fields: Vec<u64> = ack
+        let fields = ack
             .as_deref()
             .unwrap_or("")
             .split_whitespace()
-            .zip(["pid", "count", "generation"])
-            .filter_map(|(field, key)| {
-                field
-                    .strip_prefix(&format!("{key}="))
-                    .and_then(|value| value.parse().ok())
-            })
-            .collect();
-        let valid = fields.len() == 3 && fields[0] == u64::from(pid) && fields[1] <= 9999;
-        let applied =
-            valid && fields[1] == u64::from(requested_count) && fields[2] == self.generation;
+            .filter_map(|field| field.split_once('='))
+            .filter_map(|(key, value)| value.parse::<u64>().ok().map(|value| (key, value)))
+            .collect::<std::collections::HashMap<_, _>>();
+        let acknowledged_pid = fields.get("pid").copied();
+        let acknowledged_count = fields.get("count").copied();
+        let acknowledged_generation = fields.get("generation").copied();
+        // Windows writes an acknowledgment every polling cycle; macOS only
+        // writes on a count/generation change, so its stable badge is not stale.
+        let ack_fresh = !cfg!(target_os = "windows")
+            || std::fs::metadata(self.path.with_extension("state.status"))
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|elapsed| elapsed.as_secs() < 10);
+        let valid = ack_fresh
+            && acknowledged_pid == Some(u64::from(pid))
+            && acknowledged_count.is_some_and(|count| count <= 9999)
+            && acknowledged_generation.is_some();
+        let applied = valid
+            && acknowledged_count == Some(u64::from(requested_count))
+            && acknowledged_generation == Some(self.generation)
+            && overlay_delivery_complete(&fields, cfg!(target_os = "windows"));
         serde_json::json!({ "pid": pid, "requestedCount": requested_count,
             "generation": self.generation, "nativeReady": valid, "applied": applied,
-            "appliedCount": if valid { Some(fields[1]) } else { None },
+            "appliedCount": if valid { acknowledged_count } else { None },
+            "windowCount": fields.get("windows").copied().unwrap_or(0),
+            "minimizedWindows": fields.get("minimized").copied().unwrap_or(0),
+            "overlayApplied": fields.get("overlay_ok").copied().unwrap_or(0),
+            "overlayFailed": fields.get("overlay_failed").copied().unwrap_or(0),
+            "flashRequests": fields.get("flash").copied().unwrap_or(0),
+            "overlayError": ack.as_deref().unwrap_or("").split_whitespace()
+                .find_map(|field| field.strip_prefix("overlay_hr="))
+                .and_then(|value| value.parse::<i64>().ok()).filter(|hr| *hr != 0),
             "error": self.load_error })
     }
 }
@@ -216,6 +251,26 @@ mod windows {
 mod tests {
     use super::*;
     #[test]
+    fn windows_delivery_requires_every_enumerated_window_to_accept_the_overlay() {
+        let complete = [("windows", 20), ("overlay_ok", 20), ("overlay_failed", 0)]
+            .into_iter()
+            .collect();
+        assert!(overlay_delivery_complete(&complete, true));
+        let partial = [("windows", 20), ("overlay_ok", 19), ("overlay_failed", 1)]
+            .into_iter()
+            .collect();
+        assert!(!overlay_delivery_complete(&partial, true));
+        assert!(!overlay_delivery_complete(
+            &std::collections::HashMap::new(),
+            true
+        ));
+        assert!(overlay_delivery_complete(
+            &std::collections::HashMap::new(),
+            false
+        ));
+    }
+
+    #[test]
     fn native_channels_keep_counts_and_flash_generations_separate() {
         let root = std::env::temp_dir().join(format!("browser-unread-{}", uuid::Uuid::new_v4()));
         let mut first = Session::prepare(&root, "first".into()).unwrap();
@@ -244,8 +299,14 @@ mod tests {
         std::fs::write(&ack, "pid=123 count=3 generation=0\n").unwrap();
         assert_eq!(session.status(123, 3)["nativeReady"], true);
         assert_eq!(session.status(123, 3)["applied"], false);
-        std::fs::write(&ack, "pid=123 count=3 generation=1\n").unwrap();
-        assert_eq!(session.status(123, 3)["applied"], true);
+        std::fs::write(&ack, "pid=123 count=3 generation=1 windows=12 minimized=8 overlay_ok=12 overlay_failed=0 flash=12 overlay_hr=0\n").unwrap();
+        let status = session.status(123, 3);
+        assert_eq!(status["applied"], true);
+        assert_eq!(status["windowCount"], 12);
+        assert_eq!(status["minimizedWindows"], 8);
+        assert_eq!(status["overlayApplied"], 12);
+        assert_eq!(status["overlayFailed"], 0);
+        assert_eq!(status["flashRequests"], 12);
         drop(session);
         assert!(!ack.exists());
         std::fs::remove_dir_all(root).unwrap();

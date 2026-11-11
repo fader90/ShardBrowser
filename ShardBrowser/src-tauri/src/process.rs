@@ -16,6 +16,7 @@ pub struct Tracker {
 struct PendingOperations {
     profiles: HashSet<String>,
     exclusive: bool,
+    shutting_down: bool,
 }
 
 /// Holds a profile across asynchronous launch preparation or destructive file
@@ -82,6 +83,7 @@ impl Tracker {
 
     pub fn reserve(&self, profile_id: &str) -> Result<ProfileGuard<'_>> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(!pending.shutting_down, "软件正在退出 / Launcher is shutting down");
         ensure!(!pending.exclusive && !pending.profiles.contains(profile_id) && !self.is_running(profile_id),
             "配置正在运行或处理中，请停止或等待后重试 / Profile is running or busy: {profile_id}");
         pending.profiles.insert(profile_id.into());
@@ -90,6 +92,7 @@ impl Tracker {
 
     pub fn reserve_exclusive(&self) -> Result<ExclusiveGuard<'_>> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(!pending.shutting_down, "软件正在退出 / Launcher is shutting down");
         let has_running = !self.inner.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
         ensure!(
             !pending.exclusive && pending.profiles.is_empty() && !has_running,
@@ -110,6 +113,31 @@ impl Tracker {
         pending.exclusive
             || !pending.profiles.is_empty()
             || !self.inner.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).shutting_down
+    }
+
+    pub fn begin_shutdown(&self) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).shutting_down = true;
+    }
+
+    /// Reject new launches, stop only this launcher's tracked children, and
+    /// let their monitors flush profiles and stop proxy relays before exit.
+    /// No profile/data directory is removed by application shutdown.
+    pub async fn shutdown(&self) -> Result<()> {
+        self.begin_shutdown();
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            loop {
+                {
+                    let entries = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    for entry in entries.values() { let _ = entry.killer.try_send(()); }
+                }
+                if !self.has_active() { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }).await.map_err(|_| anyhow::anyhow!("Browser shutdown timed out; Windows child job will close remaining processes"))
     }
 
     /// Take a spawned child + monitor it; entry removed on exit/kill.
@@ -183,6 +211,16 @@ impl Tracker {
                         child.wait(),
                     ).await;
                     if graceful.is_err() {
+                        #[cfg(windows)]
+                        if let Some(p) = child.id() {
+                            use std::os::windows::process::CommandExt;
+                            let _ = std::process::Command::new("taskkill")
+                                .args(["/PID", &p.to_string(), "/T", "/F"])
+                                .creation_flags(0x08000000)
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .status();
+                        }
                         let _ = child.kill().await;
                         let _ = child.wait().await;
                     }
@@ -201,7 +239,7 @@ impl Tracker {
                 }
             }
             // Tear down temporary profile (config + udd) on close.
-            if temporary {
+            if temporary && !self.is_shutting_down() {
                 match crate::profile::delete(&profile_id) {
                     Ok(()) => {
                         eprintln!("[launcher] temporary profile {profile_id} deleted on close")
@@ -363,6 +401,83 @@ mod tests {
         if std::env::var_os("NIUNIU_PROCESS_TEST_CHILD").is_some() {
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
+    }
+
+    #[tokio::test]
+    async fn shutdown_preserves_data_fixture() {
+        let Some(root) = std::env::var_os("NIUNIU_SHUTDOWN_DATA_FIXTURE") else { return; };
+        let root = std::path::PathBuf::from(root);
+        crate::store::set_data_root(Some(root.clone()));
+        let tracker = Box::leak(Box::new(Tracker::new()));
+        let mut relays = Vec::new();
+        for temporary in [false, true] {
+            let id = format!("shutdown-{temporary}");
+            let mut profile = crate::profile::StoredProfile::default();
+            profile.meta.id = id.clone();
+            profile.meta.temporary = temporary;
+            crate::profile::save_raw(&mut profile).unwrap();
+            let udd = crate::store::user_data_root().unwrap().join(&id);
+            std::fs::create_dir_all(&udd).unwrap();
+            std::fs::write(udd.join("Cookies"), b"cookie-fixture-do-not-delete").unwrap();
+            let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "process::tests::child_process_fixture"])
+                .env("NIUNIU_PROCESS_TEST_CHILD", "1")
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .spawn().unwrap();
+            let (relay, closed) = oneshot::channel();
+            relays.push(closed);
+            tracker.track(id, child, temporary, Some(relay), None);
+        }
+        tracker.shutdown().await.unwrap();
+        for closed in relays { closed.await.unwrap(); }
+        assert!(tracker.running().is_empty());
+        assert!(tracker.reserve("new-launch").is_err());
+        assert!(tracker.reserve_exclusive().is_err());
+        for temporary in [false, true] {
+            let id = format!("shutdown-{temporary}");
+            let profile = crate::profile::load_raw(&id).unwrap();
+            assert_eq!(profile.meta.temporary, temporary);
+            assert_eq!(std::fs::read(root.join("user-data").join(id).join("Cookies")).unwrap(), b"cookie-fixture-do-not-delete");
+        }
+        println!("PASS: shutdown drained 2 children, 2 proxy signals; regular/temporary profiles and cookies retained");
+    }
+
+    #[tokio::test]
+    async fn shutdown_blocks_new_work_and_waits_for_preparing_launches() {
+        let tracker = Tracker::new();
+        let guard = tracker.reserve("preparing").unwrap();
+        let stopping = tracker.shutdown();
+        tokio::pin!(stopping);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut stopping).await.is_err());
+        assert!(tracker.is_shutting_down());
+        assert!(tracker.reserve("another").is_err());
+        assert!(tracker.reserve_exclusive().is_err());
+        drop(guard);
+        stopping.await.unwrap();
+        tracker.shutdown().await.unwrap(); // repeated quit is harmless
+    }
+
+    #[tokio::test]
+    async fn shutdown_retains_profile_and_cookie_files_in_an_isolated_process() {
+        // The subprocess prevents the fixture data_root from affecting any
+        // other tests or the operator's real profile directory.
+        let root = std::env::temp_dir().join(format!("niuniu-shutdown-data-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "process::tests::shutdown_preserves_data_fixture", "--nocapture"])
+            .env("NIUNIU_SHUTDOWN_DATA_FIXTURE", &root)
+            .output().await.unwrap();
+        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("PASS: shutdown drained 2 children"), "{stdout}");
+        for temporary in [false, true] {
+            let id = format!("shutdown-{temporary}");
+            assert!(root.join("profiles").join(format!("{id}.json")).is_file());
+            assert_eq!(std::fs::read(root.join("user-data").join(id).join("Cookies")).unwrap(), b"cookie-fixture-do-not-delete");
+        }
+        println!("{}", stdout.trim());
+        // Leave this isolated data fixture intact as preservation evidence.
+        println!("Preserved shutdown test data: {}", root.display());
     }
 
     #[tokio::test]

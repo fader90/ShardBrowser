@@ -4,27 +4,41 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const directory = process.env.NIUNIU_NOTIFICATION_BRIDGE_DIR || path.resolve(__dirname, '../../src-tauri/browser-extension/shardx-notification-bridge');
-function harness() {
+const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'));
+test('manifest grants required system toast and background tab visibility capabilities', () => {
+  assert.equal(manifest.version, '1.2.0');
+  assert.ok(manifest.permissions.includes('notifications'));
+  assert.ok(manifest.permissions.includes('tabs'));
+  assert.ok(manifest.host_permissions.includes('https://web.whatsapp.com/*'));
+  assert.ok(fs.existsSync(path.join(directory, 'notification-icon.png')));
+});
+function harness(initial = {}) {
   let message, alarm, removed, updated, clicked;
-  let stored = {};
+  let stored = structuredClone(initial);
   let now = 100000;
-  let bundleVersion = '1.1.2';
+  let bundleVersion = '1.2.0';
   let reloads = 0;
   const createdAlarms = [];
   const sent = [];
   let fail = false;
   let responseStatus = 200;
   let nativeError = null;
+  let notificationPermission = 'granted';
+  let notificationError = null;
+  let browserTabs = [];
+  let notificationClicked;
   const chrome = {
-    runtime: { id: 'extension-id', getURL: value => `chrome-extension://extension-id/${value}`, getManifest: () => ({ version: '1.1.2' }), reload: () => reloads++, onMessage: { addListener: fn => message = fn } },
+    runtime: { id: 'extension-id', getURL: value => `chrome-extension://extension-id/${value}`, getManifest: () => ({ version: '1.2.0' }), reload: () => reloads++, onMessage: { addListener: fn => message = fn } },
     storage: { session: { get: async () => structuredClone(stored), set: async value => Object.assign(stored, structuredClone(value)) } },
     alarms: { create: async (...args) => createdAlarms.push(args), clear: async () => {}, onAlarm: { addListener: fn => alarm = fn } },
-    tabs: { create: async value => sent.push(value), onRemoved: { addListener: fn => removed = fn }, onUpdated: { addListener: fn => updated = fn } },
+    tabs: { create: async value => sent.push(value), query: async () => structuredClone(browserTabs), update: async (id, value) => sent.push({ tabUpdate: id, value }), onRemoved: { addListener: fn => removed = fn }, onUpdated: { addListener: fn => updated = fn } },
+    windows: { update: async (id, value) => sent.push({ windowUpdate: id, value }) },
+    notifications: { clear: async id => { sent.push({ notificationClear: id }); return true; }, getPermissionLevel: async () => notificationPermission, create: async (id, options) => { if (notificationError) throw new Error(notificationError); sent.push({ notificationId: id, notification: options }); return id; }, onClicked: { addListener: fn => notificationClicked = fn } },
     action: { onClicked: { addListener: fn => clicked = fn } },
   };
   const context = vm.createContext({ chrome, importScripts() {}, AbortSignal,
     Date: class extends Date { static now() { return now; } },
-    SHARDX_NOTIFICATION_SETTINGS: { enabled: true, port: 1234, profileId: 'one', token: 'private-token' },
+    SHARDX_NOTIFICATION_SETTINGS: { enabled: true, systemNotifications: true, port: 1234, profileId: 'one', token: 'private-token' },
     fetch: async (url, options = {}) => {
       if (url.startsWith('chrome-extension://')) return { ok: true, text: async () => bundleVersion };
       if (fail) throw new TypeError('Failed to fetch');
@@ -41,8 +55,9 @@ function harness() {
   const report = (unread, tab = 1, source = 'sidebar') => send({ type: 'shardx-whatsapp-unread', unread, source },
     { url: 'https://web.whatsapp.com/', tab: { id: tab } });
   return { send, report, sent, state: () => stored, advance: ms => now += ms, fail: value => fail = value,
-    responseStatus: value => responseStatus = value, nativeError: value => nativeError = value,
-    bundleVersion: value => bundleVersion = value, reloads: () => reloads, createdAlarms,
+    responseStatus: value => responseStatus = value, nativeError: value => nativeError = value, notificationPermission: value => notificationPermission = value,
+    notificationError: value => notificationError = value, setTabs: value => browserTabs = structuredClone(value), heartbeat: () => alarm({ name: 'shardx-notification-heartbeat' }), notificationClick: () => notificationClicked(),
+    bundleVersion: value => bundleVersion = value, reloads: () => reloads, createdAlarms, idle: () => new Promise(resolve => setImmediate(() => setImmediate(resolve))),
     updateCheck: () => alarm({ name: 'shardx-extension-update-check' }),
     expire: () => alarm({ name: 'shardx-unread-test-end' }), removed: id => removed(id), updated: (id, value) => updated(id, value), click: () => clicked() };
 }
@@ -53,7 +68,7 @@ test('updated unpacked bundle reloads itself without chrome://extensions interac
   const updateAlarm = h.createdAlarms.find(([name]) => name === 'shardx-extension-update-check');
   assert.equal(updateAlarm?.[1]?.periodInMinutes, 1);
   assert.equal(h.reloads(), 0);
-  h.bundleVersion('1.1.3');
+  h.bundleVersion('1.2.1');
   h.updateCheck();
   await tick();
   assert.equal(h.reloads(), 1);
@@ -64,7 +79,7 @@ test('independent diagnostics work with no WhatsApp tab or login', async () => {
   assert.equal(result.reports.length, 0);
   result = await h.send({ type: 'shardx-test', unread: 3 });
   assert.equal(result.test.unread, 3);
-  assert.equal(h.sent.find(item => item.url.endsWith('/unread')).body.unread, 3);
+  assert.equal(h.sent.findLast(item => item.url?.endsWith('/unread')).body.unread, 3);
   assert.equal(result.native.nativeReady, true);
   assert.equal(result.realUnread, 0);
 });
@@ -92,7 +107,7 @@ test('simulation retains incoming real count and restores it on stop or expiry',
   assert.equal(h.state().test, null);
   assert.equal(h.state().delivery.unread, 5); // a throttled background tab still has a valid report
 });
-test('stale reports and logged-out pages never claim live WhatsApp verification', async () => {
+test('stale reports retain last known unread while logged-out pages remain visibly unverified', async () => {
   const h = harness();
   await h.report(null);
   let result = await h.send({ type: 'shardx-diagnostics' });
@@ -100,10 +115,13 @@ test('stale reports and logged-out pages never claim live WhatsApp verification'
   await h.report(6);
   h.advance(120001);
   result = await h.send({ type: 'shardx-diagnostics' });
-  assert.equal(result.realUnread, 0);
+  assert.equal(result.realUnread, 6);
+  assert.equal(result.stale, true);
 });
 test('test commands reject web senders, malformed counts and spoofed paths', async () => {
   const h = harness();
+  await h.idle();
+  const requestsBeforeInvalidInput = h.sent.filter(item => item.url?.endsWith('/unread')).length;
   for (const sender of [ { url: 'https://web.whatsapp.com/', tab: { id: 1 } },
     { id: 'other', url: 'chrome-extension://extension-id/diagnostics.html' },
     { id: 'extension-id', url: 'chrome-extension://extension-id/diagnostics.html?spoof=1' } ]) {
@@ -113,7 +131,7 @@ test('test commands reject web senders, malformed counts and spoofed paths', asy
     assert.equal((await h.send({ type: 'shardx-test', unread })).ok, false);
   }
   assert.equal((await h.report('7')).ok, false);
-  assert.equal(h.sent.length, 0);
+  assert.equal(h.sent.filter(item => item.url?.endsWith('/unread')).length, requestsBeforeInvalidInput);
 });
 test('delivery errors are visible and subsequent reports retry same count', async () => {
   const h = harness(); h.fail(true);
@@ -185,9 +203,57 @@ test('diagnostics UI separates disconnected, failed simulation and native module
   assert.equal(node('native').textContent, 'native module load failed');
   assert.match(node('test-state').textContent, /模拟未送达/);
 });
+
+test('new unread creates one Windows system popup and same count does not spam', async () => {
+  const h = harness();
+  await h.report(3);
+  await h.report(3);
+  assert.equal(h.sent.filter(item => item.notification).length, 1);
+  const notification = h.sent.find(item => item.notification);
+  assert.equal(notification.notificationId, 'shardx-whatsapp-unread');
+  assert.equal(notification.notification.title, 'WhatsApp 新消息');
+  assert.match(notification.notification.message, /3 条未读/);
+  await h.report(1);
+  await h.report(0);
+  assert.ok(h.sent.some(item => item.notificationClear === 'shardx-whatsapp-unread'));
+  await h.report(2);
+  assert.equal(h.sent.filter(item => item.notification).length, 2);
+  assert.equal(h.state().notification.ok, true);
+});
+test('system popup retries after permission or OS notification failure without blocking taskbar delivery', async () => {
+  const h = harness();
+  h.notificationPermission('denied');
+  assert.equal((await h.report(4)).ok, true);
+  assert.equal(h.state().notification.ok, false);
+  assert.match(h.state().notification.error, /权限已关闭/);
+  h.notificationPermission('granted');
+  assert.equal((await h.report(4)).ok, true);
+  assert.equal(h.state().notification.ok, true);
+  const second = harness();
+  second.notificationError('Windows 通知中心拒绝显示');
+  assert.equal((await second.report(2)).ok, true);
+  assert.equal(second.state().delivery.ok, true);
+  assert.match(second.state().notification.error, /拒绝显示/);
+});
+test('alarm rescans WhatsApp titles in throttled tabs and disables tab discard', async () => {
+  const h = harness();
+  h.setTabs([{ id: 81, windowId: 8, url: 'https://web.whatsapp.com/', title: '(12) WhatsApp' }]);
+  h.heartbeat();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.state().delivery.unread, 12);
+  assert.ok(h.sent.some(item => item.tabUpdate === 81 && item.value.autoDiscardable === false));
+});
+test('system popup click focuses an open WhatsApp window', async () => {
+  const h = harness();
+  h.setTabs([{ id: 81, windowId: 8, url: 'https://web.whatsapp.com/', title: 'WhatsApp' }]);
+  h.notificationClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(h.sent.some(item => item.tabUpdate === 81 && item.value.active));
+  assert.ok(h.sent.some(item => item.windowUpdate === 8 && item.value.focused));
+});
 test('extension button opens self test without WhatsApp', () => {
   const h = harness(); h.click();
-  assert.equal(h.sent[0].url, 'chrome-extension://extension-id/diagnostics.html');
+  assert.ok(h.sent.some(item => item.url === 'chrome-extension://extension-id/diagnostics.html'));
 });
 
 function contentHarness() {
@@ -234,4 +300,34 @@ test('rejected heartbeat retries without waiting ten seconds', () => {
   h.sends[1].callback({ ok: false });
   h.advance(1200);
   assert.equal(h.sends.length, 3);
+});
+
+
+test('twenty independent profile workers retain unread after background TTL with no cross-profile cancellation', async () => {
+  const profiles = Array.from({ length: 20 }, () => harness());
+  await Promise.all(profiles.map((h, index) => h.report(index + 1)));
+  for (const [index, h] of profiles.entries()) {
+    h.advance(300000);
+    const result = await h.send({ type: 'shardx-diagnostics' });
+    assert.equal(result.realUnread, index + 1);
+    assert.equal(result.notification.ok, true);
+    assert.equal(result.notification.unread, index + 1);
+  }
+  await profiles[0].report(0);
+  assert.equal(profiles[0].state().delivery.unread, 0);
+  assert.equal(profiles[19].state().delivery.unread, 20);
+});
+test('restarted MV3 worker restores its session count, heartbeat and popup deduplication', async () => {
+  const original = harness();
+  await original.report(8);
+  const restored = harness(original.state());
+  restored.setTabs([{ id: 1, windowId: 1, title: '(8) WhatsApp' }]);
+  await restored.idle();
+  assert.equal(restored.state().delivery.unread, 8);
+  assert.equal(restored.sent.filter(item => item.notification).length, 0);
+  assert.ok(restored.createdAlarms.some(([name]) => name === 'shardx-notification-heartbeat'));
+  restored.setTabs([{ id: 1, windowId: 1, title: 'WhatsApp' }]);
+  restored.heartbeat();
+  await restored.idle();
+  assert.equal(restored.state().delivery.unread, 0);
 });
