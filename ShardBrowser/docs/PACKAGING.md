@@ -2,14 +2,28 @@
 
 本文档说明 niuniu 的 macOS DMG、Windows EXE 和正式 Release 打包流程。
 
-当前交付版本为桌面 **2.1.33**、插件 **1.7.89**。基于 `837537a2169d6655d0d867b0234c694610108bef` 的当前本地工作树构建（含未提交改动）；构建输入与产物 SHA-256 见 [2.1.33 双端验证记录](../../artifacts/archive/current/docs/rebuild-2.1.33-plugin-1.7.89-20261111/VERIFICATION.txt)。正式插件高于开发目录版本时，设置 `SHARDX_EXTENSION_SOURCE` 指向正式插件可加载目录。Windows x64 使用 Apple Silicon Mac 本地 Zig/MinGW 交叉编译，固定入口为 `npm run package:win`；macOS arm64 使用 `npm run package:dmg`。两端均按 package.json 版本命名。Windows 实机启动待验收；macOS 为 ad-hoc 签名，未公证。
+当前交付版本为桌面 **2.1.35**、插件 **1.7.93**。基于 `c99ef8d32c20615a28ac6e41a4bd7e7d450ea949`，桌面版本元数据由 2.1.34 升级至 2.1.35；构建输入与产物 SHA-256 见 [2.1.35 双端验证记录](../../artifacts/verification/rebuild-2.1.35-plugin-1.7.93/VERIFICATION.txt)。正式插件高于开发目录版本时，设置 `SHARDX_EXTENSION_SOURCE` 指向正式插件可加载目录。Windows x64 使用 Apple Silicon Mac 本地 Zig/MinGW 交叉编译，固定入口为 `npm run package:win`；macOS arm64 使用 `npm run package:dmg`。两端均按 package.json 版本命名并写入版本隔离目录。Windows 实机启动待验收；macOS 为 ad-hoc 签名，未公证。
+
+## 2.1.35 插件 1.7.93
+
+- 正式插件源为 `niuniu-extension-1.7.93.zip`，SHA-256：`a8edec07741be28a4edb1a6fc4ebcd7b01a6c67cb01cf82e45065c236b0ca2f0`。
+- 本次 Windows x64 与 macOS arm64 使用 Mac 本地构建，独立输出至 `artifacts/archive/current/packages/desktop/{windows,macos}/2.1.35-plugin-1.7.93/`；2.1.35 作为正式版后，过期桌面包已从当前分发目录移入可恢复的系统废纸篓，清理清单与校验见 [清理记录](../../artifacts/verification/cleanup-2.1.35-20261119/VERIFICATION.txt)。
+- Windows 构建耗时 83.4 秒，macOS DMG 耗时 88.92 秒。DMG 入口仅让 Tauri 生成 `.app`，再由固定 `hdiutil` 步骤生成正式镜像，避免重复制作 Tauri 临时 DMG。
+- 配置传输测试 11/11 通过；提醒测试 31 项通过、0 失败、1 项 Windows 可选集成测试跳过。插件嵌入、checksum、架构、DMG 挂载验证结果见 [完整验证记录](../../artifacts/verification/rebuild-2.1.35-plugin-1.7.93/VERIFICATION.txt)。
+
+## 2.1.34 插件 1.7.92
+
+- 正式插件源为 `niuniu-extension-1.7.92.zip`，SHA-256：`33d988b12a62e9062843978d36ad3b70c525746e0a737832899c741794eb4924`；双端 provenance 的源码、前端、插件文件哈希一致。
+- Windows x64：本机交叉构建 83.08 秒；macOS arm64 DMG：126.54 秒。构建产物曾写入 `artifacts/archive/current/packages/desktop/{windows,macos}/2.1.34-plugin-1.7.92/`，后随 2.1.35 正式化移入可恢复的系统废纸篓；原构建和校验记录仍在 [验证归档](../../artifacts/verification/rebuild-2.1.34-plugin-1.7.92/VERIFICATION.txt)。
+- 配置传输测试 11/11 通过；提醒测试 31 项通过、0 失败、1 项 Windows 可选集成测试跳过。ZIP CRC/内外 SHA、PE x64、DMG checksum、只读挂载版本/arm64、插件字节及 codesign 校验通过。
+- Windows 实机启动待验收；macOS ad-hoc 签名，未公证。
 
 ## 2.1.33 插件 1.7.89 / 提醒组件 1.2.0
 
 - 纳入最新 Windows 退出流程、子进程回收及提醒修复；本地 HEAD 与 origin/main 一致，提交 `837537a2169d6655d0d867b0234c694610108bef`，包含现有未提交修改。
 - 固定入口 `npm run package:win` 耗时 81.8 秒；双端复用已验证本地引擎，DMG 构建耗时 119.35 秒。Cargo 缓存保留，无 GitHub Actions。
 - 通知测试 32 项、配置导入导出测试 11 项、Rust 进程退出、通知和插件回归测试全部通过。双端源码、前端、助手插件哈希一致，助手及提醒组件全部资源字节已验证内嵌。
-- [EXE](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.33-windows-x64.exe)、[便携 ZIP](../../artifacts/archive/current/packages/desktop/windows/niuniu-2.1.33-windows-x64.zip)、[DMG](../../artifacts/archive/current/packages/desktop/macos/niuniu_2.1.33_aarch64.dmg)；[验证与清理记录](../../artifacts/archive/current/docs/rebuild-2.1.33-plugin-1.7.89-20261111/VERIFICATION.txt)。
+- 当时的 EXE、便携 ZIP 与 DMG 已移入可恢复的系统废纸篓；[构建核验记录](../../artifacts/archive/current/docs/rebuild-2.1.33-plugin-1.7.89-20261111/VERIFICATION.txt)仍保留。
 
 ## 2.1.32 插件 1.7.89 / 提醒组件 1.2.0
 

@@ -25,7 +25,7 @@ dmg_name="niuniu_${version}_aarch64.dmg"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/niuniu-dmg-stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 
-npx tauri build --target "$target"
+npx tauri build --target "$target" --bundles app
 [[ -d "$app_path" ]] || { echo "Tauri app bundle missing: $app_path" >&2; exit 1; }
 ditto "$app_path" "$stage/$app_name"
 hdiutil create -srcfolder "$stage" -volname "niuniu $version" -fs HFS+ \
