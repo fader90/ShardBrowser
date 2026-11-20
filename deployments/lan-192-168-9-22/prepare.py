@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 RECIPE = Path(__file__).resolve().parent
 ARCHIVE = ROOT / 'artifacts/branches/192.168.9.22/archive'
 EVIDENCE = ARCHIVE / 'verification'
-URL = 'http://192.168.9.22:8999'
-VERSION = '1.7.93.1'
+URL = 'http://192.168.9.22:18999'
+VERSION = '1.7.93.2'
 
 
 def token():
@@ -99,10 +99,12 @@ def main():
         assert z.testzip() is None
         z.extractall(service_out)
     env = (service / '.env.example').read_text()
-    replacements = {'CACHE_API_TOKEN': secret, 'PUBLISH_ADDRESS': '0.0.0.0', 'PUBLISH_PORT': '8999',
-        'CONTAINER_NAME': 'niuniu-lan-192-168-9-22', 'COMPOSE_PROJECT_NAME': 'niuniu-lan-192-168-9-22',
+    replacements = {'CACHE_API_TOKEN': secret, 'PUBLISH_ADDRESS': '0.0.0.0', 'PUBLISH_PORT': '18999',
+        'CONTAINER_NAME': 'niuniu-lan-192-168-9-22-18999', 'COMPOSE_PROJECT_NAME': 'niuniu-lan-192-168-9-22-18999',
         'DOCKER_SERVICE_URL': URL, 'DOCKER_SERVICE_TOKEN': '',
-        'DATA_DIR': '../data', 'SNAPSHOT_DATA_DIR': '../snapshots'}
+        'WORKSPACE_ID': 'lan-192-168-9-22-18999',
+        'DATA_DIR': '/app/niuniu-lan-192-168-9-22-18999/data',
+        'SNAPSHOT_DATA_DIR': '/app/niuniu-lan-192-168-9-22-18999/snapshots'}
     for key, value in replacements.items():
         env, count = re.subn(r'^'+key+r'=.*$', key+'='+value, env, flags=re.M)
         assert count == 1, key
@@ -115,15 +117,29 @@ def main():
     (service / 'config/runtime.json').write_text(json.dumps(runtime, ensure_ascii=False, indent=2)+'\n')
     instructions = (f'# 192.168.9.22 独立服务部署包 · 1.6.49\n\n'
         f'插件与双端桌面默认统一访问 `{URL}`，管理台 `{URL}/admin/`。\n'
-        '包内 `.env` 已设置本次访问令牌、监听 0.0.0.0:8999、独立项目名和数据目录。\n'
-        '首次部署无需覆盖 `.env`；把整个 liaoyi-ai-assistant-docker 目录上传到目标服务器，执行：\n\n'
-        '```sh\ncd liaoyi-ai-assistant-docker\ndocker compose build --pull=false\n'
-        'docker compose up -d\ncurl -f http://127.0.0.1:8999/health\n```\n\n'
+        '包内 `.env` 已设置本次访问令牌、宿主机端口18999、容器内部端口8787。\n'
+        '容器名和Compose项目名均为niuniu-lan-192-168-9-22-18999，服务键也已独立命名。\n'
+        '首次部署无需覆盖 `.env`；在目标服务器新建/app/niuniu-lan-192-168-9-22-18999，\n'
+        '将ZIP解压到此独立目录，不要上传或解压到原项目目录。然后执行：\n\n'
+        '```sh\ncd /app/niuniu-lan-192-168-9-22-18999/liaoyi-ai-assistant-docker\npython3 deploy-isolated.py\n'
+        'curl -f http://127.0.0.1:18999/health\n```\n\n'
+        '部署脚本先校验项目、容器、端口与数据路径，检查同名容器及Docker/本机端口占用。\n'
+        '任一冲突立即退出，不停止、不删除、不重建已有容器。只有检查通过才构建和启动新项目。\n'
         '在 `.env` 或管理台配置需要的上游模型 Key。此包不含旧客户、聊天、数据库或旧服务 Key。\n'
-        '客户/聊天数据默认写入同级 `../data`，快照写入 `../snapshots`。\n'
+        '客户/聊天数据写入/app/niuniu-lan-192-168-9-22-18999/data，快照写入同目录snapshots。\n'
         '已有部署升级请保留原 .env、config/runtime.json、WORKSPACE_ID 和数据路径；不要清空已有数据库。\n'
         '本包仅新建独立服务，不会自动迁移旧服务数据。\n')
     (service / '部署说明.md').write_text(instructions)
+    shutil.copy2(RECIPE / 'deploy-isolated.py', service / 'deploy-isolated.py')
+    # Independent Compose project, service key, container name, and host port.
+    compose = (service / 'docker-compose.yml').read_text().replace('  liaoyi-cache:', '  niuniu-lan-18999:')
+    compose = compose.replace('liaoyi-ai-assistant-docker}}', 'niuniu-lan-192-168-9-22-18999}}')
+    compose = compose.replace('${CONTAINER_NAME:-liaoyi-shared-cache}', '${CONTAINER_NAME:-niuniu-lan-192-168-9-22-18999}')
+    compose = compose.replace('${PUBLISH_ADDRESS:-127.0.0.1}:${PUBLISH_PORT:-8787}:8787', '${PUBLISH_ADDRESS:-0.0.0.0}:${PUBLISH_PORT:-18999}:8787')
+    compose = compose.replace('${WORKSPACE_ID:-default}', '${WORKSPACE_ID:-lan-192-168-9-22-18999}')
+    compose = compose.replace('${DATA_DIR:-../data}', '${DATA_DIR:-/app/niuniu-lan-192-168-9-22-18999/data}')
+    compose = compose.replace('${SNAPSHOT_DATA_DIR:-../snapshots}', '${SNAPSHOT_DATA_DIR:-/app/niuniu-lan-192-168-9-22-18999/snapshots}')
+    (service / 'docker-compose.yml').write_text(compose)
     (service_out / 'README.md').write_text(instructions)
     (service_out / '部署说明-1.6.49.md').write_text(instructions)
     (service / 'MANIFEST.json').unlink()

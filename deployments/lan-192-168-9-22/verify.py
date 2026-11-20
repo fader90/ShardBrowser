@@ -120,30 +120,39 @@ def main():
         assert not list(service.rglob('*.db')) and not list(service.rglob('*.sqlite'))
         # Compose rendering validates environment interpolation without printing the token.
         run(['docker','compose','--env-file','.env','config','--quiet'],cwd=service)
+        # Parse without writing the rendered configuration, which contains credentials.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('isolated',service/'deploy-isolated.py')
+        isolated = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(isolated)
+        rendered = json.loads(subprocess.check_output(['docker','compose','--env-file','.env',
+            'config','--format','json'],cwd=service,text=True))
+        isolated.validate_compose(rendered)
+        assert rendered['services'][isolated.SERVICE]['environment']['WORKSPACE_ID'] == 'lan-192-168-9-22-18999'
         windows = ARCHIVE/'packages/desktop/windows'
         macos = ARCHIVE/'packages/desktop/macos'
         wp = json.loads((windows/'BUILD-PROVENANCE.json').read_text())
-        mp = json.loads((macos/'BUILD-PROVENANCE-2.1.36.json').read_text())
-        assert wp['app_version'] == mp['app_version'] == '2.1.36'
-        assert wp['extension_version'] == mp['extension_version'] == '1.7.93.1'
+        mp = json.loads((macos/'BUILD-PROVENANCE-2.1.37.json').read_text())
+        assert wp['app_version'] == mp['app_version'] == '2.1.37'
+        assert wp['extension_version'] == mp['extension_version'] == '1.7.93.2'
         for key in ['source_files','source_files_lf','frontend_files','extension_files']:
             assert wp[key] == mp[key], key
         assert wp['target']=='x86_64-pc-windows-gnu' and mp['target']=='aarch64-apple-darwin'
-        winexe = windows/'niuniu-2.1.36-windows-x64.exe'
+        winexe = windows/'niuniu-2.1.37-windows-x64.exe'
         check_embedded(winexe,wp,ext)
         assert 'PE32+ executable' in run(['file',winexe])
         assert 'x86-64' in run(['file',windows/'WebView2Loader.dll'])
-        with zipfile.ZipFile(windows/'niuniu-2.1.36-windows-x64.zip') as z:
+        with zipfile.ZipFile(windows/'niuniu-2.1.37-windows-x64.zip') as z:
             assert json.loads(z.read('BUILD-PROVENANCE.json')) == wp
             assert z.read(winexe.name) == winexe.read_bytes()
         run(['shasum','-a','256','-c','SHA256SUMS.txt'],cwd=windows)
-        dmg = macos/'niuniu_2.1.36_aarch64.dmg'
+        dmg = macos/'niuniu_2.1.37_aarch64.dmg'
         run(['hdiutil','verify',dmg])
         with tempfile.TemporaryDirectory(prefix='niuniu-lan-mount-') as mount:
             run(['hdiutil','attach','-readonly','-nobrowse','-mountpoint',mount,dmg])
             try:
                 app = Path(mount)/'niuniu.app'
-                assert run(['defaults','read',app/'Contents/Info','CFBundleShortVersionString']).strip()=='2.1.36'
+                assert run(['defaults','read',app/'Contents/Info','CFBundleShortVersionString']).strip()=='2.1.37'
                 binary = app/'Contents/MacOS/niuniu'
                 assert 'arm64' in run(['file',binary])
                 check_embedded(binary,mp,ext)
@@ -163,7 +172,7 @@ def main():
         assert actual == original
         http_test()
         run(['git','diff','--check'])
-        print(f'ARTIFACTS PASS windows=x64 macos=arm64 app=2.1.36 plugin=1.7.93.1 embedded_routes=PASS formal_preserved={len(original)}')
+        print(f'ARTIFACTS PASS windows=x64 macos=arm64 app=2.1.37 plugin=1.7.93.2 embedded_routes=PASS formal_preserved={len(original)}')
     finally:
         (EVIDENCE/'logs/artifact-checks.log').write_text('\n'.join(LOG))
 

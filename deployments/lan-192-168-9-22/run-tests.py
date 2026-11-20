@@ -20,7 +20,7 @@ def main():
     source = (production_tests/'tests/defaults.test.cjs').read_text()
     source = source.replace('http://10.0.0.22:8999',URL).replace('https://browser.88honpay.com',URL)
     source = source.replace('944dac6d-e9b5-40c0-bb21-2b3bb9975b28',token())
-    source = source.replace(r'/browser\.88honpay\.com/',r'/192\.168\.9\.22:8999/')
+    source = source.replace(r'/browser\.88honpay\.com/',r'/192\.168\.9\.22:18999/')
     defaults.write_text(source)
     server = ARCHIVE/'packages/services/ai-docker/liaoyi-ai-assistant-docker'
     reference = EVIDENCE/'liaoyi-ai-assistant-docker'
