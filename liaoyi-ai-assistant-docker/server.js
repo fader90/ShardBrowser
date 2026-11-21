@@ -18,7 +18,7 @@ const GOOGLE_CLOUD_TTS_PROVIDER = "google-cloud";
 const OPENAI_RESPONSES_PROVIDER = "openai-responses";
 const OPENAI_CHAT_PROVIDER = "openai-chat";
 const PROVIDERS = new Set([GEMINI_PROVIDER, OPENAI_RESPONSES_PROVIDER, OPENAI_CHAT_PROVIDER]);
-const SERVICE_VERSION = "1.6.49";
+const SERVICE_VERSION = "1.6.50";
 const runtime = createRuntimeConfig(process.env.RUNTIME_CONFIG_PATH || "");
 
 const PORT = normalizeInteger(process.env.PORT, 8787, 1, 65535);
@@ -207,7 +207,7 @@ const server = http.createServer({maxHeaderSize:16*1024},async (request, respons
       let data;
       if(url.pathname==="/admin/api/overview")data=await adminReader.query("overview",[]);
       else if(url.pathname==="/admin/api/snapshots")data=body.create===true?await snapshots.run():await snapshots.status();
-      else if(url.pathname==="/admin/api/connections")data=connectionReports.list(body.accountId);
+      else if(url.pathname==="/admin/api/connections")data={...connectionReports.list(body.accountId),configuredRoutes:Object.fromEntries(Object.entries(runtime.connectionSettings().routes).map(([key,route])=>[key,{url:route.url,configured:Boolean(route.token)}]))};
       else if(url.pathname==="/admin/api/runtime-config"){
         if(request.method==="POST" && body.config)data=runtime.saveEditable(body.config);
         else data=runtime.editable();

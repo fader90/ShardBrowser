@@ -1,181 +1,97 @@
 #!/usr/bin/env python3
-"""Verify new LAN artifacts, native binaries, signed DMG, server auth/routes, preservation."""
+"""Verify the current official 192 distribution without changing it or contacting services."""
 from pathlib import Path
-import hashlib
-import json
-import os
-import socket
-import subprocess
-import tempfile
-import time
-import urllib.error
-import urllib.request
-import zipfile
-from prepare import ARCHIVE, EVIDENCE, ROOT, URL, token
-
-NODE = '/Users/macbock/.nvm/versions/node/v22.21.1/bin/node'
-LOG = []
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def run(args, cwd=ROOT, env=None):
-    p = subprocess.run([str(x) for x in args], cwd=cwd, env=env, capture_output=True, text=True)
-    LOG.append('$ '+ ' '.join(str(x) for x in args)+'\n'+p.stdout+p.stderr+f'EXIT={p.returncode}\n')
-    if p.returncode:
-        raise RuntimeError(LOG[-1])
-    return p.stdout
-
-
-def check_embedded(binary, provenance, extension):
-    data = binary.read_bytes()
-    assert digest(data) == provenance['binary']['sha256']
-    for name, sha in provenance['extension_files'].items():
-        raw = (extension/name).read_bytes()
-        assert digest(raw) == sha and raw in data, name
-
-
-def http_test():
-    service = EVIDENCE/'service-regression'
-    assert service.is_dir(), 'Run the service regression harness setup first'
-    deployed = ARCHIVE/'packages/services/ai-docker/liaoyi-ai-assistant-docker'
-    env = os.environ.copy()
-    for line in (deployed/'.env').read_text().splitlines():
-        if '=' in line and not line.startswith('#'):
-            k, v = line.split('=',1)
-            env[k] = v
-    with tempfile.TemporaryDirectory(prefix='niuniu-lan-http-') as temp:
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1',0))
-            port = sock.getsockname()[1]
-        env.update(PORT=str(port), DB_PATH=temp+'/cache.db', RUNTIME_CONFIG_PATH=str(deployed/'config/runtime.json'),
-            RUNTIME_MODEL_CONFIG_PATH=str(deployed/'.env'), BACKUP_SNAPSHOT_ENABLED='false',
-            NODE_OPTIONS='--preserve-symlinks --preserve-symlinks-main')
-        with (EVIDENCE/'logs/service-http.log').open('w') as log:
-            child = subprocess.Popen([NODE,'server.js'],cwd=service,env=env,stdout=log,stderr=subprocess.STDOUT)
-            try:
-                local = f'http://127.0.0.1:{port}'
-                for _ in range(100):
-                    try:
-                        with urllib.request.urlopen(local+'/health',timeout=1) as response:
-                            health = json.load(response)
-                        break
-                    except (OSError, urllib.error.URLError):
-                        if child.poll() is not None:
-                            raise RuntimeError('Packaged server exited before health check')
-                        time.sleep(.05)
-                else:
-                    raise TimeoutError('Packaged server health timeout')
-                assert '1.6.49' in json.dumps(health)
-                def post(route, body, bearer=token()):
-                    headers = {'Content-Type':'application/json'}
-                    if bearer:
-                        headers['Authorization'] = 'Bearer '+bearer
-                    request = urllib.request.Request(local+route,json.dumps(body).encode(),headers)
-                    with urllib.request.urlopen(request,timeout=5) as res:
-                        return json.load(res)
-                routes = post('/v1/connections/settings',{})['routes']
-                assert set(routes) == {'translation','ai','sync'}
-                for route in routes.values():
-                    assert route['url'] == URL and route['token'] == token()
-                try:
-                    post('/v1/connections/settings',{},bearer='')
-                except urllib.error.HTTPError as error:
-                    assert error.code == 401
-                else:
-                    raise AssertionError('Anonymous request was accepted')
-                account, jid = '10001@c.us','20001@c.us'
-                profile = {'name':'LAN fixture','note':'新分支保存验证','stage':'已成交','intent':'高意向','tagIds':[]}
-                post('/v1/sync/push',{'accountId':account,'changes':[
-                    {'key':'contact:'+jid,'baseRevision':0,'value':profile}]})
-                records = post('/v1/sync/pull',{'accountId':account,'since':0})['records']
-                assert any(x['key']=='contact:'+jid and x['value']['note']==profile['note'] for x in records)
-                print('HTTP PASS packaged_server=1.6.49 health=200 authorized=200 anonymous=401 routes=3 profile_save_reload=PASS')
-                LOG.append('HTTP fixture: packaged runtime, configured token, temporary SQLite, health 200, auth 200, anonymous 401, three routes match, profile save/pull PASS\n')
-            finally:
-                child.terminate()
-                try:
-                    child.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
-
-
+import argparse,hashlib,json,re,subprocess,sys,tempfile,zipfile
+ROOT=Path(__file__).resolve().parents[2]
+DEFAULT=ROOT/'artifacts/branches/192.168.9.22/archive'
+VERSIONS=('2.1.40','1.7.93.3','1.6.50')
+def sha(path):
+ with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
+def read(path):return json.loads(path.read_text())
+def need(ok,message):
+ if not ok:raise ValueError(message)
+def run(args):
+ result=subprocess.run([str(x) for x in args],capture_output=True,text=True)
+ need(result.returncode==0,'Command failed: '+' '.join(map(str,args))+'\n'+result.stderr)
+ return result.stdout
+def file_at(archive,name):
+ path=archive/name
+ need(path.resolve().is_relative_to(archive.resolve()),'Release path escapes archive')
+ need(path.is_file() and not path.is_symlink(),'Missing release file: '+name)
+ return path
+def embedded(binary,provenance,extension):
+ raw=binary.read_bytes()
+ need(hashlib.sha256(raw).hexdigest()==provenance['binary']['sha256'],'Binary provenance hash mismatch')
+ for name,digest in provenance['extension_files'].items():
+  data=file_at(extension,name).read_bytes()
+  need(hashlib.sha256(data).hexdigest()==digest and data in raw,'Embedded extension mismatch: '+name)
+def zip_matches(path,source):
+ with zipfile.ZipFile(path) as z:
+  need(z.testzip() is None,'ZIP CRC failed: '+str(path))
+  expected={source.name+'/'+str(p.relative_to(source)) for p in source.rglob('*') if p.is_file()}
+  need(set(z.namelist())==expected,'ZIP/source file set mismatch: '+str(path))
+  for name in z.namelist():
+   rel=Path(name);need('..' not in rel.parts and not rel.is_absolute(),'Invalid ZIP path')
+   need(z.read(name)==(source.parent/name).read_bytes(),'ZIP/source bytes mismatch: '+name)
 def main():
-    try:
-        ext = ARCHIVE/'packages/extension/niuniu-extension'
-        for p in (ARCHIVE/'packages').rglob('*.zip'):
-            with zipfile.ZipFile(p) as z:
-                assert z.testzip() is None, p
-                if p.parent.name == 'extension':
-                    for name in z.namelist():
-                        assert z.read(name) == (p.parent/name).read_bytes()
-        service = ARCHIVE/'packages/services/ai-docker/liaoyi-ai-assistant-docker'
-        manifest = json.loads((service/'MANIFEST.json').read_text())
-        for entry in manifest['files']:
-            assert digest((service/entry['path']).read_bytes()) == entry['sha256']
-        assert not any(json.loads((service/'config/runtime.json').read_text()).get('secrets',{}).values())
-        assert not list(service.rglob('*.db')) and not list(service.rglob('*.sqlite'))
-        # Compose rendering validates environment interpolation without printing the token.
-        run(['docker','compose','--env-file','.env','config','--quiet'],cwd=service)
-        # Parse without writing the rendered configuration, which contains credentials.
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('isolated',service/'deploy-isolated.py')
-        isolated = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(isolated)
-        rendered = json.loads(subprocess.check_output(['docker','compose','--env-file','.env',
-            'config','--format','json'],cwd=service,text=True))
-        isolated.validate_compose(rendered)
-        assert rendered['services'][isolated.SERVICE]['environment']['WORKSPACE_ID'] == 'lan-192-168-9-22-18999'
-        windows = ARCHIVE/'packages/desktop/windows'
-        macos = ARCHIVE/'packages/desktop/macos'
-        wp = json.loads((windows/'BUILD-PROVENANCE.json').read_text())
-        mp = json.loads((macos/'BUILD-PROVENANCE-2.1.37.json').read_text())
-        assert wp['app_version'] == mp['app_version'] == '2.1.37'
-        assert wp['extension_version'] == mp['extension_version'] == '1.7.93.2'
-        for key in ['source_files','source_files_lf','frontend_files','extension_files']:
-            assert wp[key] == mp[key], key
-        assert wp['target']=='x86_64-pc-windows-gnu' and mp['target']=='aarch64-apple-darwin'
-        winexe = windows/'niuniu-2.1.37-windows-x64.exe'
-        check_embedded(winexe,wp,ext)
-        assert 'PE32+ executable' in run(['file',winexe])
-        assert 'x86-64' in run(['file',windows/'WebView2Loader.dll'])
-        with zipfile.ZipFile(windows/'niuniu-2.1.37-windows-x64.zip') as z:
-            assert json.loads(z.read('BUILD-PROVENANCE.json')) == wp
-            assert z.read(winexe.name) == winexe.read_bytes()
-        run(['shasum','-a','256','-c','SHA256SUMS.txt'],cwd=windows)
-        dmg = macos/'niuniu_2.1.37_aarch64.dmg'
-        run(['hdiutil','verify',dmg])
-        with tempfile.TemporaryDirectory(prefix='niuniu-lan-mount-') as mount:
-            run(['hdiutil','attach','-readonly','-nobrowse','-mountpoint',mount,dmg])
-            try:
-                app = Path(mount)/'niuniu.app'
-                assert run(['defaults','read',app/'Contents/Info','CFBundleShortVersionString']).strip()=='2.1.37'
-                binary = app/'Contents/MacOS/niuniu'
-                assert 'arm64' in run(['file',binary])
-                check_embedded(binary,mp,ext)
-                run(['codesign','--verify','--deep','--strict',app])
-            finally:
-                run(['hdiutil','detach',mount])
-        for p in (ARCHIVE/'packages').rglob('*.sha256'):
-            run(['shasum','-a','256','-c',p.name],cwd=p.parent)
-        inputs = json.loads((EVIDENCE/'build-inputs.json').read_text())
-        for relative,expected in inputs['original_resource_hashes'].items():
-            source = ROOT/'ShardBrowser'/relative
-            actual = {str(p.relative_to(source)):digest(p.read_bytes()) for p in source.rglob('*') if p.is_file()}
-            assert actual == expected, relative
-        formal = ROOT/'artifacts/archive/current'
-        original = json.loads((EVIDENCE/'formal-original-hashes.json').read_text())
-        actual = {str(p.relative_to(formal)):digest(p.read_bytes()) for p in formal.rglob('*') if p.is_file()}
-        assert actual == original
-        http_test()
-        run(['git','diff','--check'])
-        print(f'ARTIFACTS PASS windows=x64 macos=arm64 app=2.1.37 plugin=1.7.93.2 embedded_routes=PASS formal_preserved={len(original)}')
-    finally:
-        (EVIDENCE/'logs/artifact-checks.log').write_text('\n'.join(LOG))
-
-
-if __name__ == '__main__':
-    main()
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--archive',type=Path,default=DEFAULT)
+ args=parser.parse_args();archive=args.archive.resolve();release=read(archive/'RELEASE.json')
+ need(release.get('status')=='official','Release status must be official')
+ actual=tuple(release.get(k) for k in ['desktop_version','extension_version','service_version'])
+ need(actual==VERSIONS,'Official versions must be desktop=2.1.40 extension=1.7.93.3 service=1.6.50')
+ need(release.get('mode')=='B','Official release must use mode B')
+ files={}
+ for line in (archive/'checksums/SHA256SUMS.txt').read_text().splitlines():
+  digest,name=line.split('  ',1);need(re.fullmatch('[a-f0-9]{64}',digest),'Invalid SHA256 entry')
+  need(name not in files,'Duplicate SHA256 entry');files[name]=digest
+  need(sha(file_at(archive,name))==digest,'SHA256 mismatch: '+name)
+ actual_files={str(p.relative_to(archive)) for p in archive.rglob('*') if p.is_file()}
+ need(actual_files==set(files)|{'checksums/SHA256SUMS.txt'},'Archive has unexpected files or missing checksum entries')
+ need(not any(p.is_symlink() for p in archive.rglob('*')),'Official archive contains symlinks')
+ need({p.name for p in archive.parent.iterdir()}=={'archive','README.md'},'Branch contains old files or directories')
+ artifacts=release['artifacts']
+ need(set(artifacts)=={'windows','macos','extension','service'},'Exactly four official artifact categories required')
+ package_set=set()
+ for item in artifacts.values():
+  package=file_at(archive,item['package']);need(sha(package)==item['sha256'],'Artifact hash mismatch');package_set.add(item['package'])
+ actual_packages={str(p.relative_to(archive)) for p in (archive/'packages').rglob('*') if p.suffix.lower() in ['.zip','.dmg']}
+ need(actual_packages==package_set,'Old or duplicate packages remain')
+ ext=archive/artifacts['extension']['source'];manifest=read(ext/'manifest.json')
+ need(manifest['version']=='1.7.93.3','Wrong extension version')
+ need('http://192.168.9.22/*' in manifest['host_permissions'] and 'https://fjniu.88honpay.com/*' in manifest['host_permissions'],'Missing mode B host permissions')
+ settings=(ext/'deployment-settings.js').read_text();settings=json.loads(settings[settings.index('{'):settings.rindex('}')+1])
+ need(settings['translationUrl']==settings['aiUrl']=='http://192.168.9.22:18999' and settings['syncUrl']=='https://fjniu.88honpay.com','Wrong mode B routes')
+ need(len(settings['token'])>=24,'Missing extension deployment token')
+ zip_matches(archive/artifacts['extension']['package'],ext)
+ service=archive/artifacts['service']['source'];zip_matches(archive/artifacts['service']['package'],service)
+ sm=read(service/'MANIFEST.json');need(sm['version']=='1.6.50','Wrong service manifest version')
+ need(read(service/'package.json')['version']=='1.6.50','Wrong service package version')
+ need('const SERVICE_VERSION = "1.6.50";' in (service/'server.js').read_text(),'Wrong service runtime version')
+ for entry in sm['files']:need(sha(file_at(service,entry['path']))==entry['sha256'],'Service manifest mismatch: '+entry['path'])
+ need({str(p.relative_to(service)) for p in service.rglob('*') if p.is_file()}=={x['path'] for x in sm['files']}|{'MANIFEST.json'},'Service manifest file set mismatch')
+ need(not any(read(service/'config/runtime.json').get('secrets',{}).values()),'Service runtime contains secret overrides')
+ need(not list(service.rglob('*.db')) and not list(service.rglob('*.sqlite')),'Release contains database files')
+ docker=(service/'Dockerfile').read_text();need('--registry=https://registry.npmmirror.com --fetch-retries=3 --fetch-timeout=120000' in docker,'Npm download fix missing')
+ need('db.prepare(\'SELECT 1\').get()' in docker,'SQLite build check missing')
+ env=dict(line.split('=',1) for line in (service/'.env').read_text().splitlines() if '=' in line and not line.lstrip().startswith('#'))
+ for prefix,url in [('TRANSLATION','http://192.168.9.22:18999'),('AI','http://192.168.9.22:18999'),('SYNC','https://fjniu.88honpay.com')]:
+  need(env[prefix+'_DOCKER_URL']==url and env[prefix+'_DOCKER_TOKEN']==settings['token'],'Wrong mode B service mapping')
+ need(env['CACHE_API_TOKEN']==settings['token'] and env['PUBLISH_PORT']=='18999','Wrong LAN authentication/port configuration')
+ need(env['WORKSPACE_ID']=='default' and env['DATA_DIR']=='/app/ws-docker-niuniu-192-168-9-22-18999/data','Unexpected workspace or data path')
+ need(env['COMPOSE_PROJECT_NAME']==env['CONTAINER_NAME']=='niuniu-lan-192-168-9-22-18999','Wrong project/container identity')
+ wp=read(file_at(archive,artifacts['windows']['provenance']));mp=read(file_at(archive,artifacts['macos']['provenance']))
+ for key in ['source_files','source_files_lf','frontend_files','extension_files']:need(wp[key]==mp[key],'Desktop build input mismatch: '+key)
+ need(wp['app_version']==mp['app_version']=='2.1.40' and wp['extension_version']==mp['extension_version']=='1.7.93.3','Wrong embedded versions')
+ win=file_at(archive,artifacts['windows']['binary']);embedded(win,wp,ext)
+ with zipfile.ZipFile(archive/artifacts['windows']['package']) as z:
+  need(z.testzip() is None,'Windows ZIP CRC failed');need(z.read(win.name)==win.read_bytes(),'Windows ZIP binary mismatch');need(json.loads(z.read('BUILD-PROVENANCE.json'))==wp,'Windows ZIP provenance mismatch')
+ dmg=file_at(archive,artifacts['macos']['package']);run(['hdiutil','verify',dmg])
+ with tempfile.TemporaryDirectory(prefix='192-official-dmg-') as mount:
+  run(['hdiutil','attach','-readonly','-nobrowse','-mountpoint',mount,dmg])
+  try:
+   app=Path(mount)/'niuniu.app';need(run(['defaults','read',app/'Contents/Info','CFBundleShortVersionString']).strip()=='2.1.40','Wrong DMG app version');run(['codesign','--verify','--deep','--strict',app]);embedded(app/'Contents/MacOS/niuniu',mp,ext)
+  finally:run(['hdiutil','detach',mount])
+ print('OFFICIAL PASS desktop=2.1.40 extension=1.7.93.3 service=1.6.50 mode=B packages=4 obsolete=0 hashes=OK embedded=OK npmfix=OK')
+if __name__=='__main__':
+ try:main()
+ except (ValueError,KeyError,OSError,zipfile.BadZipFile) as error:print('OFFICIAL FAIL '+str(error),file=sys.stderr);sys.exit(1)

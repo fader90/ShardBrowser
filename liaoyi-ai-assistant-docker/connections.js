@@ -11,7 +11,7 @@ export function createConnectionReports(db, workspace) {
       if(!body || typeof body!=="object" || Array.isArray(body))fail("body");
       const accountId = canonicalJid(body.accountId);
       if(typeof body.clientId!=="string" || !/^[a-zA-Z0-9-]{1,80}$/.test(body.clientId))fail("clientId");
-      if(typeof body.extensionVersion!=="string" || !/^\d+\.\d+\.\d+$/.test(body.extensionVersion))fail("extensionVersion");
+      if(typeof body.extensionVersion!=="string" || !/^\d+(?:\.\d+){2,3}$/.test(body.extensionVersion) || /\s/.test(body.extensionVersion))fail("extensionVersion");
       if (!Array.isArray(body.connections) || body.connections.length !== 3 || new Set(body.connections.map(value=>value?.key)).size !== 3) fail("connections");
       const connections = body.connections.map(value => {
         if (!value || typeof value!=="object" || !["translation","ai","sync"].includes(value.key) || !["docker","direct"].includes(value.mode) || !["ok","error","disabled","direct","unconfigured"].includes(value.status)) fail("connections.route");

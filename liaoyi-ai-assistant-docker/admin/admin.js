@@ -294,23 +294,25 @@
       const list=$("connections-list");if(!list)return;list.replaceChildren();
       const reports=result.reports || [];
       for(const [key,prefix] of [["translation","TRANSLATION"],["ai","AI"],["sync","SYNC"]]) {
-        const value=reports.find(report=>report.connections.some(route=>route.key===key))?.connections.find(route=>route.key===key)?.url;
+        const value=result.configuredRoutes?.[key]?.url || reports.find(report=>report.connections.some(route=>route.key===key))?.connections.find(route=>route.key===key)?.url;
         const field=document.querySelector(`[data-secret-field="${prefix}_DOCKER_URL"]`);
         if(value)reportedConnectionAddresses[prefix+"_DOCKER_URL"]=value;
         if(field && !field.value && document.activeElement!==field && value)field.value=value;
       }
-      $("connections-status").textContent=reports.length?"":"暂无连接状态。";
+      $("connections-status").textContent=reports.length?"":Object.keys(result.configuredRoutes || {}).length?"后台配置已读取，尚无浏览器连接报告。":"尚无浏览器连接报告，后台未设置目标地址。";
       for(const key of ["translation","ai","sync"]) {
         const source=reports.find(report=>report.connections.some(route=>route.key===key));
         const route=source?.connections.find(route=>route.key===key);
+        const configured=result.configuredRoutes?.[key];
+        const notApplied=Boolean(configured?.url && route && (route.mode!=="docker" || route.url!==configured.url));
         const row=document.createElement("div");row.className="connection-route";
-        const dot=document.createElement("i");dot.setAttribute("aria-hidden","true");dot.dataset.status=!route || source.stale?"stale":route.status;
+        const dot=document.createElement("i");dot.setAttribute("aria-hidden","true");dot.dataset.status=!route || source.stale || notApplied?"stale":route.status;
         const label=document.createElement("span");
         const name={translation:"普通翻译",ai:"AI 翻译",sync:"资料 / 聊天同步"}[key];
-        const location=route?.mode==="direct"?"扩展直连":route?.location==="local"?"本地 Docker":route?"远程服务":"待配置";
-        const status=!route?"待检测":source.stale?"离线":{ok:"可用",error:"失败",disabled:"关闭",direct:"直连",unconfigured:"待配置"}[route.status];
+        const location=(!route || notApplied) && configured?.url?configured.configured?"后台已配置":"缺少访问令牌":route?.mode==="direct"?"扩展直连":route?.location==="local"?"本地 Docker":route?"远程服务":"未配置目标地址";
+        const status=notApplied?"浏览器尚未应用后台地址":!route?"等待浏览器上报":source.stale?"离线":{ok:"可用",error:"失败",disabled:"关闭",direct:"直连",unconfigured:"待配置"}[route.status];
         label.textContent=`${name} · ${location} · ${status}`;
-        const address=document.createElement("small");address.textContent=route?.url || "—";
+        const address=document.createElement("small");address.textContent=notApplied?`${route.url || "扩展直连"} → ${configured.url}`:route?.url || configured?.url || "—";
         row.append(dot,label,address);list.append(row);
       }
     }catch(error){if(session===state.session && $("connections-status"))$("connections-status").textContent="读取连接报告失败："+error.message;}

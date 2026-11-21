@@ -6,7 +6,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 # better-sqlite3 13 随包提供 Linux 预编译库；避免 npm ci 误触发隐式 node-gyp。
 # 安装后实际打开 SQLite，缺少目标平台二进制时构建直接失败。
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+RUN npm ci --registry=https://registry.npmmirror.com --fetch-retries=3 --fetch-timeout=120000 --omit=dev --ignore-scripts --no-audit --no-fund \
     && node -e "const D=require('better-sqlite3');const db=new D(':memory:');db.prepare('SELECT 1').get();db.close()"
 
 COPY snapshot-retention.js snapshots.js server.js store.js connections.js runtime-config.js runtime-defaults.json translation.js read-worker.js admin-store.js proxy.js security.js ./

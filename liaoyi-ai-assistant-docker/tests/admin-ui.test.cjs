@@ -478,3 +478,23 @@ test('快照面板展示目录、时间、失败状态；手动创建、关闭�
   f.$('logout').click();assert.equal(f.$('snapshots-list').textContent,'');
  }finally{f.dom.window.close();}
 });
+
+test('模式B后台配置在没有浏览器报告时显示已配置但不伪报可用',async()=>{
+ const configuredRoutes={translation:{url:'http://192.168.9.22:18999',configured:true},ai:{url:'http://192.168.9.22:18999',configured:true},sync:{url:'https://fjniu.88honpay.com',configured:true}};
+ const f=boot(async route=>route==='connections'?{reports:[],configuredRoutes}:undefined);
+ try{
+  await f.login();f.$('config-nav').click();await wait(()=>f.$('connections-list').children.length===3);
+  const text=f.$('connections-list').textContent;
+  assert.match(text,/后台已配置/);assert.match(text,/等待浏览器上报/);assert.match(text,/192\.168\.9\.22:18999/);assert.match(text,/fjniu\.88honpay\.com/);
+  assert.doesNotMatch(text,/待配置|可用/);assert.ok([...f.$('connections-list').querySelectorAll('i')].every(dot=>dot.dataset.status!=='ok'));
+ }finally{f.dom.window.close();}
+});
+
+test('后台目标与浏览器报告不一致时不展示旧地址为已连接',async()=>{
+ const f=boot(async route=>route==='connections'?{configuredRoutes:{sync:{url:'https://fjniu.88honpay.com',configured:true}},reports:[{stale:false,connections:[{key:'sync',url:'http://192.168.9.22:18999',mode:'docker',location:'local',status:'ok'}]}]}:undefined);
+ try{
+  await f.login();f.$('config-nav').click();await wait(()=>f.$('connections-list').children.length===3);
+  const row=[...f.$('connections-list').children].find(row=>row.textContent.includes('资料 / 聊天同步'));
+  assert.match(row.textContent,/尚未应用后台地址/);assert.match(row.textContent,/fjniu\.88honpay\.com/);assert.notEqual(row.querySelector('i').dataset.status,'ok');
+ }finally{f.dom.window.close();}
+});

@@ -62,6 +62,10 @@ pub struct LaunchOutcome {
 /// The built-in webpage assistant is shipped with the launcher and loaded into
 /// every niuniu profile. Installed bundles use Tauri's resource directory;
 /// portable executables extract their compile-time copy on first use.
+fn built_in_extension_name_is_supported(name: Option<&str>) -> bool {
+    matches!(name, Some("niuniu" | "niuniu · 192.168.9.22"))
+}
+
 fn embedded_extension_version() -> Result<String> {
     let manifest = EMBEDDED_EXTENSION
         .get_file("manifest.json")
@@ -69,7 +73,7 @@ fn embedded_extension_version() -> Result<String> {
     let manifest: serde_json::Value = serde_json::from_slice(manifest.contents())
         .context("built-in browser extension manifest is invalid")?;
     ensure!(
-        manifest.get("name").and_then(|v| v.as_str()) == Some("niuniu"),
+        built_in_extension_name_is_supported(manifest.get("name").and_then(|v| v.as_str())),
         "built-in browser extension has an unexpected name"
     );
     let version = manifest
@@ -94,7 +98,7 @@ fn extension_directory_is_current(path: &Path, version: &str) -> bool {
         Some(manifest) => manifest,
         None => return false,
     };
-    if manifest.get("name").and_then(|v| v.as_str()) != Some("niuniu")
+    if !built_in_extension_name_is_supported(manifest.get("name").and_then(|v| v.as_str()))
         || manifest.get("version").and_then(|v| v.as_str()) != Some(version)
     {
         return false;
@@ -248,6 +252,38 @@ mod embedded_extension_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn built_in_extension_names_accept_formal_and_lan_variants_only() {
+        assert!(built_in_extension_name_is_supported(Some("niuniu")));
+        assert!(built_in_extension_name_is_supported(Some("niuniu · 192.168.9.22")));
+        for name in [None, Some(""), Some("other"), Some("niuniu · unexpected")] {
+            assert!(!built_in_extension_name_is_supported(name));
+        }
+    }
+
+    #[test]
+    fn embedded_extension_cache_rejects_wrong_manifest_identity_and_missing_files() {
+        let version = embedded_extension_version().unwrap();
+        let temp = TempDir::new();
+        let path = extract_embedded_extension_at(&temp.0, &version).unwrap();
+        assert!(extension_directory_is_current(&path, &version));
+        let manifest_path = path.join("manifest.json");
+        let original = std::fs::read(&manifest_path).unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        manifest["name"] = serde_json::json!("other");
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert!(!extension_directory_is_current(&path, &version));
+        std::fs::write(&manifest_path, &original).unwrap();
+        assert!(!extension_directory_is_current(&path, "0.0.0"));
+        let script = EMBEDDED_EXTENSION.files()
+            .find(|file| file.path().extension().is_some_and(|ext| ext == "js"))
+            .unwrap();
+        std::fs::remove_file(path.join(script.path())).unwrap();
+        assert!(!extension_directory_is_current(&path, &version));
+        let rebuilt = extract_embedded_extension_at(&temp.0, &version).unwrap();
+        assert!(extension_directory_is_current(&rebuilt, &version));
     }
 
     #[test]
@@ -853,8 +889,9 @@ pub async fn launch_profile_synced(
 /// How long a launch waits for the browser to publish its debugging port. Six
 /// seconds was not enough for a cold start on Windows with a large profile.
 const CDP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-// Keep the entire local Docker subnet direct, regardless of the public proxy chain.
-const LOCAL_BROWSER_PROXY_BYPASS_LIST: &str = "10.0.0.0/24;localhost;127.0.0.1;[::1]";
+// Keep the existing Docker subnet and the independent LAN service direct.
+// Only the explicit LAN host is added; public traffic keeps the configured proxy.
+const LOCAL_BROWSER_PROXY_BYPASS_LIST: &str = "10.0.0.0/24;192.168.9.22;localhost;127.0.0.1;[::1]";
 
 fn browser_proxy_args(proxy_server: &str) -> [String; 2] {
     [
@@ -1159,7 +1196,22 @@ mod timezone_tests {
     fn browser_proxy_keeps_local_docker_subnet_direct() {
         let args = browser_proxy_args("http://127.0.0.1:12345");
         assert_eq!(args[0], "--proxy-server=http://127.0.0.1:12345");
-        assert_eq!(args[1], "--proxy-bypass-list=10.0.0.0/24;localhost;127.0.0.1;[::1]");
+        assert_eq!(args[1], "--proxy-bypass-list=10.0.0.0/24;192.168.9.22;localhost;127.0.0.1;[::1]");
+    }
+
+    #[test]
+    fn lan_service_bypass_preserves_http_and_socks_profile_proxies() {
+        for proxy in ["http://127.0.0.1:12345", "socks5://proxy.example:1080"] {
+            let args = browser_proxy_args(proxy);
+            assert_eq!(args[0], format!("--proxy-server={proxy}"));
+            let bypass = args[1].strip_prefix("--proxy-bypass-list=").unwrap();
+            let hosts: Vec<_> = bypass.split(';').collect();
+            assert!(hosts.contains(&"192.168.9.22"));
+            assert!(hosts.contains(&"10.0.0.0/24"));
+            assert!(!hosts.contains(&"*"));
+            assert!(!hosts.contains(&"192.168.0.0/16"));
+            assert!(!hosts.contains(&"web.whatsapp.com"));
+        }
     }
 
     #[test]

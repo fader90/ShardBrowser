@@ -97,3 +97,16 @@ test("单服务只填统一地址便生成三套连接；其他地址不继承�
  const remote=createRuntimeConfig("",{DOCKER_SERVICE_URL:"https://remote.example",CACHE_API_TOKEN:token,DOCKER_SERVICE_TOKEN:"SAMPLE-other-service-token-1234567890"}).connectionSettings();
  assert.equal(remote.routes.ai.token,"SAMPLE-other-service-token-1234567890");
 });
+
+test("连接报告兼容Chrome四段插件版本，仍拒绝格式错误的版本",()=>{
+ const db=new Database(":memory:");
+ try {
+  const reports=createConnectionReports(db,"mode-b");
+  const input={accountId:"10001@c.us",clientId:"four-part-version",extensionVersion:"1.7.93.2",connections:[
+   {key:"translation",mode:"docker",url:"http://192.168.9.22:18999",status:"ok"},
+   {key:"ai",mode:"docker",url:"http://192.168.9.22:18999",status:"ok"},
+   {key:"sync",mode:"docker",url:"https://fjniu.88honpay.com",status:"ok"}],backup:{enabled:true}};
+  for(const version of ["1.7.93","1.7.93.2","1.7.93.3"]){reports.save({...input,extensionVersion:version});assert.equal(reports.list().reports[0].extensionVersion,version);}
+  for(const version of ["1.7","1.7.93.2.1","v1.7.93","1.7.93.2\n",{}])assert.throws(()=>reports.save({...input,extensionVersion:version}),/extensionVersion/);
+ }finally{db.close();}
+});
