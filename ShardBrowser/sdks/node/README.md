@@ -1,12 +1,15 @@
 # @proxyshard/shardx (Node)
 
-Self-contained Node/TypeScript SDK for the **ShardX anti-detect
-browser** by the [ProxyShard](https://proxyshard.com?utm_source=shardx&utm_medium=referral&utm_campaign=shardx-launcher) team.
+Self-contained Node/TypeScript SDK for the **ShardBrowser anti-detect
+browser**.
+
+ShardBrowser is a free, open-source project. It works with any HTTP/SOCKS5 proxy. Disclosure: the maintainers also work as contractors for ShardX, a proxy provider. ShardX does not own or fund this project.
 
 Does **not** depend on the desktop launcher. On first use it downloads
-the patched Chromium 152 engine, Widevine CDM, and the 220-profile
-fingerprint library from our CDN into a local cache, then launches
-isolated browser sessions on demand.
+the patched Chromium 158 engine and the 220-profile fingerprint library
+from our CDN into a local cache, then launches isolated browser sessions on
+demand. The Widevine CDM comes from Google's component update server, as
+Chrome gets it, and is put into each profile before it starts.
 
 Driven by [patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright)
 (stealth-patched Playwright) — `sdk.session()` returns a ready-to-use
@@ -46,8 +49,8 @@ await sdk.session(profile, { extraArgs: ["--no-sandbox", "--disable-dev-shm-usag
 import { ShardX } from "@proxyshard/shardx";
 
 const sdk = new ShardX();
-// Engine + Widevine + fingerprint library auto-download from CDN on
-// the first session/launch/listProfiles call (~170 MB once, etag-cached
+// Engine + fingerprint library auto-download from CDN (Widevine from Google) on
+// the first session/launch/listProfiles call (~200 MB once, etag-cached
 // afterward).  No separate install step.
 
 // Create a persistent profile from a library template (or createProfile() for
@@ -161,7 +164,9 @@ page — and it does not appear in `/json/protocol`, so a page cannot discover i
 import { ShardX, Motion } from "@proxyshard/shardx";
 
 const { browser, session } = await sdk.session(profile);
-const motion = await Motion.attach(browser);
+const page = await browser.newPage();
+// Motion acts on a page's widget, so it attaches to a page.
+const motion = await Motion.attach(page);
 
 // desktop profile
 await motion.createPointer(20, 20);
@@ -205,6 +210,9 @@ profile.setNoise();                               // all off
 sdk.saveProfile(profile);                          // persist the choice
 ```
 
+Leave `client_rects` (DOMRect) off: noised DOM sizes are values no real
+Chrome reports, and sites detect them.
+
 Seeds are derived **per-profile** at launch — stable across runs, unique per
 profile — so two profiles with the same vectors enabled still produce different
 canvas/audio/WebGL fingerprints. Soft defaults: WebGL `intensity 0.0005`,
@@ -241,7 +249,8 @@ pipeline the desktop launcher uses:
   with the real monitor (minus a 40 px Windows taskbar) and recompute
   `window.outer*` / `window.inner*`.
 
-Default mode is picked from `navigator.platform`. Override per launch:
+Default mode is picked from `navigator.platform`. A phone profile keeps its
+own screen in every mode. Override per launch:
 
 ```ts
 await sdk.session(profile, { screenMode: "profile" });
@@ -339,6 +348,7 @@ with `cdpUrl`, `geo`, `proxyUdpMs`, `quicEnabled`, `webrtcMode`,
 %LOCALAPPDATA%\shardx-sdk\                   (win)
 ~/.cache/shardx-sdk/                         (linux)
 ├── manifest.json             ← etag cache
+├── widevine-cdm/             ← Widevine CDM from Google, rechecked every 5 h
 ├── ShardX-Mac-arm64/         ← extracted engine
 ├── fingerprints/             ← 220 bundled .json templates (read-only)
 └── profiles/<id>/            ← saved profile (createProfile) + its state
@@ -350,6 +360,18 @@ Override:
 
 ```ts
 const sdk = new ShardX({ cacheDir: "/data/shardx" });
+```
+
+## Install the engine ahead of time
+
+The first launch downloads the engine, the protected-video module and the
+fingerprint library. To do it beforehand, for example while building a Docker
+image:
+
+```bash
+npx shardx install             # once the package is installed
+npx shardx install --force     # download again even when up to date
+npx shardx install --cache-dir /opt/shardx
 ```
 
 ## Update the runtime

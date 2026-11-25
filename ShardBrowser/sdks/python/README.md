@@ -1,12 +1,15 @@
 # shardx (Python)
 
-Self-contained Python SDK for the **ShardX anti-detect browser** by the
-[ProxyShard](https://proxyshard.com?utm_source=shardx&utm_medium=referral&utm_campaign=shardx-launcher) team.
+Self-contained Python SDK for the **ShardBrowser anti-detect browser**.
+
+ShardBrowser is a free, open-source project. It works with any HTTP/SOCKS5 proxy. Disclosure: the maintainers also work as contractors for ShardX, a proxy provider. ShardX does not own or fund this project.
 
 This package does **not** depend on the desktop launcher. On first use
-it downloads the patched Chromium 152 engine, Widevine CDM, and the
-220-profile fingerprint library from our CDN into a local cache, then
-launches isolated browser sessions on demand.
+it downloads the patched Chromium 158 engine and the 220-profile
+fingerprint library from our CDN into a local cache, then launches isolated
+browser sessions on demand. The Widevine CDM comes from Google's component
+update server, as Chrome gets it, and is put into each profile before it
+starts.
 
 Driven by [patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python)
 (stealth-patched Playwright) — `sdk.session()` returns a ready-to-use
@@ -48,8 +51,8 @@ from shardx import ShardX
 
 async def main():
     sdk = ShardX()
-    # Engine + Widevine + fingerprint library auto-download from CDN on
-    # the first `session`/`launch`/`list_profiles` call (~170 MB once,
+    # Engine + fingerprint library auto-download from CDN (Widevine from Google) on
+    # the first `session`/`launch`/`list_profiles` call (~200 MB once,
     # etag-cached afterward).  No separate install step.
 
     # Create a persistent profile from a library template (or create_profile()
@@ -156,7 +159,9 @@ page — and it does not appear in `/json/protocol`, so a page cannot discover i
 from shardx import ShardX, Motion
 
 async with sdk.session(profile) as browser:
-    motion = await Motion.attach(browser)
+    page = await browser.new_page()
+    # Motion acts on a page's widget, so it attaches to a page.
+    motion = await Motion.attach(page)
 
     # desktop profile
     await motion.create_pointer(20, 20)
@@ -200,6 +205,9 @@ profile.set_noise()                               # all off
 sdk.save_profile(profile)                          # persist the choice
 ```
 
+Leave `client_rects` (DOMRect) off: noised DOM sizes are values no real
+Chrome reports, and sites detect them.
+
 Seeds are derived **per-profile** at launch — stable across runs, unique per
 profile — so two profiles with the same vectors enabled still produce different
 canvas/audio/WebGL fingerprints. Soft defaults: WebGL `intensity 0.0005`,
@@ -235,7 +243,8 @@ pipeline the desktop launcher uses:
   the real monitor (minus a 40 px Windows taskbar) and recompute
   `window.outer_*` / `window.inner_*` accordingly.
 
-Default mode is picked from `navigator.platform`. Override per launch:
+Default mode is picked from `navigator.platform`. A phone profile keeps its
+own screen in every mode. Override per launch:
 
 ```python
 async with sdk.session(profile, screen_mode="profile") as browser:
@@ -319,7 +328,8 @@ with `cdp_url`, `geo`, `proxy_udp_ms`, `quic_enabled`, `webrtc_mode`,
 ~/Library/Application Support/shardx-sdk/    (mac)
 %LOCALAPPDATA%\shardx-sdk\                   (win)
 ~/.cache/shardx-sdk/                         (linux)
-├── manifest.json             ← etag cache for browser/widevine/fingerprints
+├── manifest.json             ← etag cache for browser/fingerprints
+├── widevine-cdm/             ← Widevine CDM from Google, rechecked every 5 h
 ├── ShardX-Mac-arm64/         ← extracted engine
 │   └── ShardX.app/…
 ├── fingerprints/             ← 220 bundled .json profiles
@@ -335,6 +345,18 @@ Override the cache root:
 
 ```python
 sdk = ShardX(cache_dir="/data/shardx")
+```
+
+## Install the engine ahead of time
+
+The first launch downloads the engine, the protected-video module and the
+fingerprint library. To do it beforehand, for example while building a Docker
+image:
+
+```bash
+shardx install                 # or: python -m shardx install
+shardx install --force         # download again even when up to date
+shardx install --cache-dir /opt/shardx
 ```
 
 ## Update the runtime

@@ -1,6 +1,7 @@
 // Cookie import/export for ShardX profiles (Chromium Cookies sqlite v24).
 // v10 blob = "v10" + cipher; plaintext = SHA256(host) + value.
 //   macOS: AES-128-CBC,  key = PBKDF2(mock_password, saltysalt, 1003)
+//          v11 read compatibility: PBKDF2(mock_password, pepper, 1003), core 158 b1.
 //   Linux: AES-128-CBC,  key = PBKDF2(peanuts,       saltysalt, 1)
 //   Win:   AES-256-GCM,  key = DPAPI-unwrapped Local State os_crypt.encrypted_key
 
@@ -68,6 +69,8 @@ fn now_chromium() -> i64 {
 /// Resolved OSCrypt key; cipher chosen per-OS at compile time.
 struct Crypt {
     key: Vec<u8>,
+    // Never used to write: imports keep the existing v10 format.
+    v11: Option<Vec<u8>>,
 }
 
 impl Crypt {
@@ -75,15 +78,23 @@ impl Crypt {
     fn open(udd: &Path) -> Result<Self> {
         Ok(Self {
             key: os_crypt_key(udd)?,
+            v11: v11_key(),
         })
+    }
+
+    fn key_for<'a>(&'a self, encrypted: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+        if let Some(body) = encrypted.strip_prefix(b"v10") {
+            return Some((&self.key, body));
+        }
+        Some((self.v11.as_deref()?, encrypted.strip_prefix(b"v11")?))
     }
 
     fn decrypt(&self, encrypted: &[u8], plain: &str) -> String {
         // Legacy rows: value in `value` column, no v10 blob.
-        if encrypted.len() < 3 || &encrypted[..3] != b"v10" {
+        let Some((key, body)) = self.key_for(encrypted) else {
             return plain.to_string();
-        }
-        match cipher_decrypt(&self.key, &encrypted[3..]) {
+        };
+        match cipher_decrypt(key, body) {
             Some(pt) => String::from_utf8_lossy(&strip_host_prefix(pt)).into_owned(),
             None => String::new(),
         }
@@ -115,6 +126,18 @@ fn os_crypt_key(_udd: &Path) -> Result<Vec<u8>> {
     let mut key = [0u8; 16];
     pbkdf2::pbkdf2_hmac::<sha1::Sha1>(b"mock_password", b"saltysalt", 1003, &mut key);
     Ok(key.to_vec())
+}
+
+#[cfg(target_os = "macos")]
+fn v11_key() -> Option<Vec<u8>> {
+    let mut key = [0u8; 16];
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(b"mock_password", b"pepper", 1003, &mut key);
+    Some(key.to_vec())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn v11_key() -> Option<Vec<u8>> {
+    None
 }
 
 // ---- Linux: peanuts ----
@@ -477,3 +500,7 @@ fn ensure_schema(conn: &rusqlite::Connection) -> Result<()> {
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "cookies/tests.rs"]
+mod tests;

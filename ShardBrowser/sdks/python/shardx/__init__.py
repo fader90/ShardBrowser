@@ -5,8 +5,8 @@ Quickstart:
     from shardx import ShardX
 
     sdk = ShardX()
-    # Engine + Widevine + fingerprint library auto-download from CDN on
-    # first call — no separate install step.
+    # Engine + fingerprint library auto-download from CDN on first call,
+    # the Widevine CDM from Google — no separate install step.
 
     # Launch a specific profile
     sess = sdk.launch("win-rtx4060", proxy="socks5://user:pass@host:port", cdp=True)
@@ -50,7 +50,7 @@ from .host import (
 )
 from .profile import FingerprintLibrary, Profile
 from .proxy import ParsedProxy, parse_proxy, probe_udp
-from .randomize import randomize_hardware, randomize_platform_version
+from .randomize import randomize_hardware, randomize_platform_version, settle_platform_version
 from .runtime import RUNTIME_DIR, Runtime, apply_engine_version
 from .screen import apply_screen_strategy, default_mode_for
 
@@ -188,8 +188,8 @@ class ShardX:
                 `device_memory` and `platform_version` before launch. Leave it
                 off for a saved profile or its frozen fingerprint will drift.
             proxy, cdp, headless, webrtc, webrtc_public_ip, quic, screen_mode,
-            extra_args, env, probe_timeout: passed to `Browser.launch` — see
-            its docstring.
+            extra_args, env, probe_timeout, hide_profile_name: passed to
+            `Browser.launch` — see its docstring.
         """
         if isinstance(profile, dict):
             profile = Profile(profile)
@@ -273,7 +273,7 @@ __all__ = [
     "Runtime", "RUNTIME_DIR", "apply_engine_version",
     "Profile", "FingerprintLibrary",
     "Browser", "BrowserSession",
-    "randomize_hardware", "randomize_platform_version",
+    "randomize_hardware", "randomize_platform_version", "settle_platform_version",
     "ParsedProxy", "parse_proxy", "probe_udp",
     "host_logical_cores", "host_ram_gb", "host_ram_bucket_gb", "host_screen_size",
     "apply_screen_strategy", "default_mode_for",
@@ -281,4 +281,4 @@ __all__ = [
     "has_auto_fields", "resolve_auto_fields",
     "Motion",
 ]
-__version__ = "2.0.3"
+__version__ = "2.1.7"

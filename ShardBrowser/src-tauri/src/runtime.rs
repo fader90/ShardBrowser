@@ -14,8 +14,8 @@ const PUB_BASE: &str = "https://pub-e57a7c60f6934eb09a6600bf2fc59cdc.r2.dev";
 const MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/ProxyShard/ShardBrowser/main/runtime.json";
 const LAUNCHER_RELEASE_REPO: &str = "ProxyShard/ShardBrowser";
-/// Chromium version baked into the current bundle (used for Mac Framework path).
-pub const CHROMIUM_VERSION: &str = "152.0.7977.65";
+/// Fallback engine version when no installed or remote descriptor is available.
+pub const CHROMIUM_VERSION: &str = "158.0.8127.36";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ArchiveSpec {
@@ -288,10 +288,14 @@ pub struct RuntimeStatus {
     pub launcher_version: String,
 }
 
+type DesktopVersions = std::collections::BTreeMap<String, String>;
+
 #[derive(Default)]
 struct RemoteManifest {
     archives: std::collections::HashMap<String, String>,
     chromium_version: Option<String>,
+    android_chromium_version: Option<String>,
+    desktop_chromium_versions: Option<DesktopVersions>,
     /// GREASE brand/version the engine emits in `sec-ch-ua`. Not derivable from
     /// the version number (it rotates per major release), so it travels in the
     /// manifest as data — migration writes it into every profile/fingerprint.
@@ -314,16 +318,8 @@ struct RemoteManifest {
     min_launcher_version: Option<String>,
 }
 
-/// Fetch the version manifest (GitHub raw) — one request yielding every
-/// archive's current etag + the chromium version, so install/status never poll
-/// R2/S3 per-archive. Empty/None when unreachable.
-async fn fetch_manifest() -> RemoteManifest {
-    async fn inner() -> Option<RemoteManifest> {
-        let resp = reqwest::Client::new().get(MANIFEST_URL).send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let v: serde_json::Value = resp.json().await.ok()?;
+impl RemoteManifest {
+    fn from_value(v: &serde_json::Value) -> Self {
         let archives = v
             .get("archives")
             .and_then(|a| a.as_object())
@@ -334,9 +330,20 @@ async fn fetch_manifest() -> RemoteManifest {
             })
             .unwrap_or_default();
         let str_field = |k: &str| v.get(k).and_then(|s| s.as_str()).map(String::from);
-        Some(RemoteManifest {
+        Self {
             archives,
             chromium_version: str_field("chromium_version"),
+            android_chromium_version: str_field("android_chromium_version"),
+            desktop_chromium_versions: v
+                .get("desktop_chromium_versions")
+                .and_then(|m| m.as_object())
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(os, version)| {
+                            version.as_str().map(|s| (os.clone(), s.to_string()))
+                        })
+                        .collect()
+                }),
             grease_brand: str_field("grease_brand"),
             grease_version: str_field("grease_version"),
             tls: v.get("tls").filter(|t| t.is_object()).cloned(),
@@ -347,9 +354,66 @@ async fn fetch_manifest() -> RemoteManifest {
                 _ => None,
             }),
             min_launcher_version: str_field("min_launcher_version"),
-        })
+        }
+    }
+}
+
+/// Fetch the version manifest (GitHub raw) — one request yielding every
+/// archive's current etag + the chromium version, so install/status never poll
+/// R2/S3 per-archive. Empty/None when unreachable.
+async fn fetch_manifest() -> RemoteManifest {
+    async fn inner() -> Option<RemoteManifest> {
+        let resp = reqwest::Client::new().get(MANIFEST_URL).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let v: serde_json::Value = resp.json().await.ok()?;
+        Some(RemoteManifest::from_value(&v))
     }
     inner().await.unwrap_or_default()
+}
+
+/// Match the engine's three mobile signals, not navigator.platform: Android
+/// profiles can report "Linux armv8l" there.
+fn profile_chromium_version<'a>(
+    cfg: &serde_json::Value,
+    fallback: &'a str,
+    android_version: Option<&'a str>,
+    desktop_versions: Option<&'a DesktopVersions>,
+) -> &'a str {
+    let mobile = cfg
+        .pointer("/client_hints/mobile")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || cfg
+            .pointer("/client_hints/platform")
+            .and_then(|v| v.as_str())
+            .is_some_and(|p| p.to_ascii_lowercase().starts_with("android"))
+        || cfg
+            .pointer("/navigator/user_agent")
+            .and_then(|v| v.as_str())
+            .is_some_and(|ua| ua.to_ascii_lowercase().contains("android"));
+    let candidate = if mobile {
+        android_version
+    } else {
+        let platform = cfg
+            .pointer("/navigator/platform")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        desktop_versions.and_then(|m| m.get(platform)).map(String::as_str)
+    };
+    candidate
+        .filter(|version| {
+            let parts: Vec<&str> = version.split('.').collect();
+            parts.len() == 4
+                && parts.first().copied() == fallback.split('.').next()
+                && parts.iter().all(|p| {
+                    !p.is_empty()
+                        && p.bytes().all(|c| c.is_ascii_digit())
+                        && p.parse::<u32>().is_ok()
+                })
+        })
+        .unwrap_or(fallback)
 }
 
 /// Migrate every `*.json` in `dir` to a new engine descriptor: bump
@@ -365,14 +429,14 @@ fn migrate_dir_to(
     grease_brand: Option<&str>,
     grease_version: Option<&str>,
     tls: Option<&serde_json::Value>,
+    android_version: Option<&str>,
+    desktop_versions: Option<&DesktopVersions>,
 ) -> Result<usize> {
     let parts: Vec<&str> = chromium_version.split('.').collect();
     if parts.len() != 4 {
         return Ok(0);
     }
     let major = parts[0];
-    let build: i64 = parts[2].parse().unwrap_or(0);
-    let patch: i64 = parts[3].parse().unwrap_or(0);
 
     let mut n = 0usize;
     for ent in fs::read_dir(dir)?.flatten() {
@@ -386,6 +450,11 @@ fn migrate_dir_to(
         let Ok(mut cfg) = serde_json::from_str::<serde_json::Value>(&text) else {
             continue;
         };
+        let chromium_version =
+            profile_chromium_version(&cfg, chromium_version, android_version, desktop_versions);
+        let parts: Vec<&str> = chromium_version.split('.').collect();
+        let build: i64 = parts[2].parse().unwrap_or(0);
+        let patch: i64 = parts[3].parse().unwrap_or(0);
         let mut changed = false;
 
         // navigator.user_agent: replace the Chrome/<ver> token with major.0.0.0.
@@ -571,29 +640,61 @@ mod adopt_tests {
 /// user-added) to `chromium_version`. Bundled templates are already at the new
 /// version after the seed; user-added fingerprints get their UA + client_hints
 /// bumped here (their custom fields are preserved).
-fn migrate_all_to(
-    chromium_version: &str,
-    grease_brand: Option<&str>,
-    grease_version: Option<&str>,
-    tls: Option<&serde_json::Value>,
-) -> usize {
+fn migrate_all_to(chromium_version: &str, manifest: &RemoteManifest) -> usize {
     let mut n = 0;
+    let migrate = |dir: &Path| {
+        migrate_dir_to(
+            dir,
+            chromium_version,
+            manifest.grease_brand.as_deref(),
+            manifest.grease_version.as_deref(),
+            manifest.tls.as_ref(),
+            manifest.android_chromium_version.as_deref(),
+            manifest.desktop_chromium_versions.as_ref(),
+        )
+        .unwrap_or(0)
+    };
     if let Ok(d) = crate::store::profiles_dir() {
-        n += migrate_dir_to(&d, chromium_version, grease_brand, grease_version, tls).unwrap_or(0);
+        n += migrate(&d);
         n += adopt_library_fields(&d).unwrap_or(0);
     }
     if let Ok(d) = crate::store::fingerprints_dir() {
-        n += migrate_dir_to(&d, chromium_version, grease_brand, grease_version, tls).unwrap_or(0);
+        n += migrate(&d);
     }
     n
 }
 
+// Increment only when this launcher's migration rules change. Do not reuse the
+// upstream counter: the niuniu branch deliberately does not adopt all its rules.
+const MIGRATION_REV: u32 = 1;
+
+/// Installation and startup must record the same signature, including platform
+/// descriptors and engine rebuilds, otherwise they repeatedly migrate each other.
+fn migration_signature(target: &str, manifest: &RemoteManifest) -> String {
+    format!(
+        "{target}|{}|{}|{}|{}|niuniu-m{MIGRATION_REV}|a{}|d{}",
+        manifest.grease_brand.as_deref().unwrap_or(""),
+        manifest.grease_version.as_deref().unwrap_or(""),
+        manifest
+            .tls
+            .as_ref()
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
+        manifest.engine_build.as_deref().unwrap_or(""),
+        manifest.android_chromium_version.as_deref().unwrap_or(""),
+        manifest
+            .desktop_chromium_versions
+            .as_ref()
+            .map(|m| serde_json::to_string(m).expect("string map serializes"))
+            .unwrap_or_default(),
+    )
+}
+
 /// Startup hook: migrate saved profiles + the fingerprint library (bundled +
 /// user-added) to the manifest's engine descriptor when not already done. One
-/// GitHub-manifest GET (never S3). Guarded by a signature of
-/// `<version>|<grease_brand>|<grease_version>`, so a change to the grease (or any
-/// future manifest field) re-triggers migration even for users already on the
-/// current version — no version bump or constant needed. Also covers users
+/// GitHub-manifest GET (never S3). Guarded by `migration_signature`, so a change
+/// to the platform descriptors or migration revision re-triggers migration even
+/// for users already on the current engine version. Also covers users
 /// whose engine auto-updated via the etag path without an explicit install.
 pub async fn ensure_profiles_migrated() {
     let m = fetch_manifest().await;
@@ -605,23 +706,12 @@ pub async fn ensure_profiles_migrated() {
     // version, and their profiles would keep the previous release's JA4.
     // engine_build is in the signature too: a release that keeps the Chromium
     // version but changes what the engine does would otherwise migrate nobody.
-    let sig = format!(
-        "{target}|{}|{}|{}|{}",
-        m.grease_brand.as_deref().unwrap_or(""),
-        m.grease_version.as_deref().unwrap_or(""),
-        m.tls.as_ref().map(|t| t.to_string()).unwrap_or_default(),
-        m.engine_build.as_deref().unwrap_or(""),
-    );
+    let sig = migration_signature(&target, &m);
     let mut local = load_manifest();
     if local.applied_signature.as_deref() == Some(sig.as_str()) {
         return;
     }
-    let n = migrate_all_to(
-        &target,
-        m.grease_brand.as_deref(),
-        m.grease_version.as_deref(),
-        m.tls.as_ref(),
-    );
+    let n = migrate_all_to(&target, &m);
     if n > 0 {
         eprintln!("[runtime] migrated {n} profile/fingerprint file(s) to {sig}");
     }
@@ -832,23 +922,9 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
         .chromium_version
         .clone()
         .unwrap_or_else(|| CHROMIUM_VERSION.to_string());
-    let sig = format!(
-        "{target_ver}|{}|{}|{}",
-        manifest.grease_brand.as_deref().unwrap_or(""),
-        manifest.grease_version.as_deref().unwrap_or(""),
-        manifest
-            .tls
-            .as_ref()
-            .map(|t| t.to_string())
-            .unwrap_or_default(),
-    );
+    let sig = migration_signature(&target_ver, &manifest);
     if local.applied_signature.as_deref() != Some(sig.as_str()) {
-        let n = migrate_all_to(
-            &target_ver,
-            manifest.grease_brand.as_deref(),
-            manifest.grease_version.as_deref(),
-            manifest.tls.as_ref(),
-        );
+        let n = migrate_all_to(&target_ver, &manifest);
         if n > 0 {
             eprintln!("[runtime] migrated {n} profile/fingerprint file(s) to {sig}");
         }
@@ -877,6 +953,10 @@ pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatu
     let _ = window.emit("runtime:done", ());
     runtime_status().await
 }
+
+#[cfg(test)]
+#[path = "runtime/compat_tests.rs"]
+mod compat_tests;
 
 struct EngineStaging(PathBuf);
 

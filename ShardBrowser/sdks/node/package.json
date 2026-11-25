@@ -1,9 +1,12 @@
 {
   "name": "@proxyshard/shardx",
-  "version": "2.0.3",
-  "description": "Self-contained Node SDK for the ShardX anti-detect browser — downloads the engine + Widevine + fingerprint library on first use, launches isolated profiles.",
+  "version": "2.1.7",
+  "description": "Self-contained Node SDK for the ShardBrowser anti-detect browser — downloads the engine + Widevine + fingerprint library on first use, launches isolated profiles.",
   "type": "module",
   "main": "dist/index.js",
+  "bin": {
+    "shardx": "dist/cli.js"
+  },
   "module": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -18,6 +21,7 @@
   ],
   "scripts": {
     "build": "tsc",
+    "test": "tsc && node --test test/*.test.mjs",
     "prepublishOnly": "npm run build"
   },
   "engines": {
@@ -34,9 +38,9 @@
     "playwright",
     "cdp"
   ],
-  "author": "ProxyShard",
+  "author": "ShardBrowser contributors",
   "license": "MIT",
-  "homepage": "https://github.com/ProxyShard/ShardBrowser",
+  "homepage": "https://shardbrowser.com/sdk/node",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ProxyShard/ShardBrowser.git",
@@ -47,8 +51,8 @@
     "access": "public"
   },
   "dependencies": {
-    "adm-zip": "^0.5.16",
-    "patchright": "^1.49.0",
+    "adm-zip": "^0.6.1",
+    "patchright": "^1.64.3",
     "socks-proxy-agent": "^8.0.4",
     "undici": "^6.19.0"
   },
