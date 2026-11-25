@@ -452,6 +452,9 @@ pub async fn launch_profile_synced(
     // Profiles created before timezone was part of the default form keep a
     // stable zone on launch rather than inheriting the computer's timezone.
     crate::ensure_default_timezone(&mut raw);
+    // Chrome only emits a small set of platform-version shapes. Correct
+    // profiles imported from older templates before passing them to the engine.
+    crate::settle_platform_version(&mut raw);
 
     // These network checks are independent. Running them together prevents a
     // slow SOCKS UDP relay probe from serially delaying auto-location lookup.
@@ -1324,7 +1327,7 @@ fn install_widevine(udd: &Path) -> Result<()> {
     let widevine_root = udd.join("WidevineCdm");
     let versioned = widevine_root.join(version);
     if versioned.exists() {
-        return Ok(());
+        return write_widevine_hint(&widevine_root, &versioned);
     }
     // Clean up any stale flat layout from older launcher versions.
     let flat_manifest = widevine_root.join("manifest.json");
@@ -1340,12 +1343,26 @@ fn install_widevine(udd: &Path) -> Result<()> {
     }
     copy_dir_recursive(&src, &versioned)
         .with_context(|| format!("copy {} → {}", src.display(), versioned.display()))?;
-    // Chromium reads this single-line marker on startup.
-    std::fs::write(
-        widevine_root.join("latest-component-updated-version"),
-        version,
-    )?;
+    write_widevine_hint(&widevine_root, &versioned)?;
     eprintln!("[launcher] widevine pre-warmed: {}", versioned.display());
+    Ok(())
+}
+
+/// Chromium on Linux reads this marker before the component updater sandbox
+/// starts. Keeping it current is harmless on other platforms and makes a
+/// cached CDM usable on the first launch after pre-warming.
+fn write_widevine_hint(root: &Path, versioned: &Path) -> Result<()> {
+    let hint = root.join("latest-component-updated-widevine-cdm");
+    let body = serde_json::json!({ "Path": versioned.to_string_lossy() }).to_string();
+    if std::fs::read_to_string(&hint).ok().as_deref() != Some(body.as_str()) {
+        std::fs::write(&hint, body)?;
+    }
+    if let Some(version) = versioned.file_name().and_then(|v| v.to_str()) {
+        let marker = root.join("latest-component-updated-version");
+        if std::fs::read_to_string(&marker).ok().as_deref() != Some(version) {
+            std::fs::write(marker, version)?;
+        }
+    }
     Ok(())
 }
 
@@ -1412,3 +1429,7 @@ fn host_locale() -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "launch/widevine_tests.rs"]
+mod widevine_tests;

@@ -327,6 +327,7 @@
   "inlineEditor.noiseAudio": "Audio",
   "inlineEditor.noiseCanvas": "Canvas",
   "inlineEditor.noiseClientRects": "Client rects",
+  "inlineEditor.noiseClientRectsNote": "Sites can detect this noise; leaving it off is recommended.",
   "inlineEditor.noiseFonts": "Fonts",
   "inlineEditor.noiseFontsOnText": "Noise",
   "inlineEditor.noiseHeading": "Noise",

@@ -327,6 +327,7 @@
   "inlineEditor.noiseAudio": "音频",
   "inlineEditor.noiseCanvas": "Canvas",
   "inlineEditor.noiseClientRects": "元素尺寸",
+  "inlineEditor.noiseClientRectsNote": "网站可能识别这种噪声，建议关闭。",
   "inlineEditor.noiseFonts": "字体",
   "inlineEditor.noiseFontsOnText": "噪声",
   "inlineEditor.noiseHeading": "噪声",

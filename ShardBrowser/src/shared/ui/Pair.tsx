@@ -3,7 +3,7 @@ import type { NoiseMode } from "../../entities/profile";
 
 /// Two-way toggle (Real/Auto-noise or Allow/Block) — UI-kit SegmentControl.
 export function Pair({
-  label, value, on, blockLabel, onText,
+  label, value, on, blockLabel, onText, note, warn,
 }: {
   label: string;
   value: NoiseMode;
@@ -12,6 +12,8 @@ export function Pair({
   blockLabel?: boolean;
   /// Custom "on" label (default "Auto noise"; Fonts passes "Noise").
   onText?: string;
+  note?: string;
+  warn?: boolean;
 }) {
   const labelFor = (o: NoiseMode) =>
     blockLabel
@@ -27,6 +29,11 @@ export function Pair({
         items={(["real", "auto"] as NoiseMode[]).map((o) => ({ value: o, label: labelFor(o) }))}
         onChange={(v) => on(v as NoiseMode)}
       />
+      {note && (
+        <span className={warn ? "text-[11px] leading-4 text-warning-base" : "text-[11px] leading-4 text-text-soft-400"}>
+          {note}
+        </span>
+      )}
     </label>
   );
 }

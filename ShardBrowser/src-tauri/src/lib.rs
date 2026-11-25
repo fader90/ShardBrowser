@@ -23,6 +23,7 @@ mod modguard;
 mod process;
 mod profile;
 mod profile_icon;
+mod platform_version;
 mod proxy;
 mod psapi;
 mod requests;
@@ -37,6 +38,8 @@ mod wasm;
 mod windows_lifecycle;
 
 pub const DEFAULT_TIMEZONE: &str = "Asia/Shanghai";
+
+pub(crate) use platform_version::settle_platform_version;
 
 pub fn ensure_default_timezone(config: &mut serde_json::Map<String, Value>) {
     if config.get("timezone").and_then(Value::as_str).is_none() {

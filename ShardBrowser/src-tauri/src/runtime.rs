@@ -561,28 +561,29 @@ fn adopt_library_fields(dir: &Path) -> Result<usize> {
             .filter(|s| !s.is_empty())
             .or_else(|| cfg.get("name").and_then(|v| v.as_str()))
             .map(String::from);
-        let Some(src) = key.as_deref().and_then(|k| lib.get(k)) else {
-            continue;
-        };
         let mut changed = false;
-        for key in ["fonts", "fonts_local"] {
-            if cfg.get(key).is_none() {
-                if let Some(v) = src.get(key) {
-                    cfg[key] = v.clone();
-                    changed = true;
+        let src = key.as_deref().and_then(|k| lib.get(k));
+        if let Some(src) = src {
+            for key in ["fonts", "fonts_local"] {
+                if cfg.get(key).is_none() {
+                    if let Some(v) = src.get(key) {
+                        cfg[key] = v.clone();
+                        changed = true;
+                    }
+                }
+            }
+            // features live inside the webgpu block the profile already has; a
+            // profile without that block claims a machine with no adapter.
+            if cfg.pointer("/webgpu/features").is_none() {
+                if let Some(f) = src.pointer("/webgpu/features") {
+                    if let Some(w) = cfg.get_mut("webgpu").and_then(|v| v.as_object_mut()) {
+                        w.insert("features".into(), f.clone());
+                        changed = true;
+                    }
                 }
             }
         }
-        // features live inside the webgpu block the profile already has; a
-        // profile without that block claims a machine with no adapter.
-        if cfg.pointer("/webgpu/features").is_none() {
-            if let Some(f) = src.pointer("/webgpu/features") {
-                if let Some(w) = cfg.get_mut("webgpu").and_then(|v| v.as_object_mut()) {
-                    w.insert("features".into(), f.clone());
-                    changed = true;
-                }
-            }
-        }
+        changed |= adopt_phone_platform_version(&mut cfg, src, &lib);
         if changed {
             if fs::write(&p, serde_json::to_string_pretty(&cfg).unwrap_or(text)).is_ok() {
                 n += 1;
@@ -634,6 +635,52 @@ mod adopt_tests {
         let own = json!({"name": "my own capture", "_meta": {"gpu_preset_id": ""}});
         assert!(pick(&own, &lib).is_none());
     }
+
+    #[test]
+    fn phone_platform_version_uses_selected_android_template() {
+        let cfg = &mut json!({
+            "client_hints": {
+                "mobile": true,
+                "model": "Pixel 8",
+                "platform_version": "19.0.0"
+            },
+            "navigator": {"platform_version": "19.0.0"}
+        });
+        let src = json!({
+            "client_hints": {
+                "model": "Pixel 8",
+                "platform_version": "16.0.0"
+            }
+        });
+        let lib = std::collections::HashMap::new();
+        assert!(super::adopt_phone_platform_version(cfg, Some(&src), &lib));
+        assert_eq!(cfg["client_hints"]["platform_version"], "16.0.0");
+        assert_eq!(cfg["navigator"]["platform_version"], "16.0.0");
+    }
+
+    #[test]
+    fn phone_platform_version_falls_back_to_newest_matching_model() {
+        let cfg = &mut json!({
+            "client_hints": {
+                "mobile": true,
+                "model": "Pixel 8",
+                "platform_version": "19.0.0"
+            },
+            "navigator": {"platform_version": "19.0.0"}
+        });
+        let mut lib = std::collections::HashMap::new();
+        lib.insert(
+            "old".into(),
+            json!({"client_hints": {"model": "Pixel 8", "platform_version": "14.0.0"}}),
+        );
+        lib.insert(
+            "new".into(),
+            json!({"client_hints": {"model": "Pixel 8", "platform_version": "16.0.0"}}),
+        );
+        assert!(super::adopt_phone_platform_version(cfg, None, &lib));
+        assert_eq!(cfg["client_hints"]["platform_version"], "16.0.0");
+        assert_eq!(cfg["navigator"]["platform_version"], "16.0.0");
+    }
 }
 
 /// Migrate both the saved profiles AND the fingerprint library (bundled +
@@ -666,7 +713,7 @@ fn migrate_all_to(chromium_version: &str, manifest: &RemoteManifest) -> usize {
 
 // Increment only when this launcher's migration rules change. Do not reuse the
 // upstream counter: the niuniu branch deliberately does not adopt all its rules.
-const MIGRATION_REV: u32 = 1;
+const MIGRATION_REV: u32 = 2;
 
 /// Installation and startup must record the same signature, including platform
 /// descriptors and engine rebuilds, otherwise they repeatedly migrate each other.
@@ -1038,6 +1085,72 @@ fn install_staged_engine(
     }
     let _ = fs::remove_dir_all(&backup);
     Ok(())
+}
+
+/// Android templates must carry an Android release in platform_version.
+/// Older desktop templates were sometimes copied into a phone profile; repair
+/// those values from the selected template or the newest matching model.
+fn adopt_phone_platform_version(
+    cfg: &mut serde_json::Value,
+    src: Option<&serde_json::Value>,
+    lib: &std::collections::HashMap<String, serde_json::Value>,
+) -> bool {
+    use crate::platform_version::is_android_release;
+    let Some(obj) = cfg.as_object() else {
+        return false;
+    };
+    if !crate::profile::claims_mobile(obj) {
+        return false;
+    }
+    let read = |value: &serde_json::Value, block: &str| {
+        value
+            .get(block)
+            .and_then(|v| v.get("platform_version"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    let current = read(cfg, "client_hints").or_else(|| read(cfg, "navigator"));
+    if current.as_deref().is_none_or(is_android_release) {
+        return false;
+    }
+    let release = |template: &serde_json::Value| {
+        read(template, "client_hints").filter(|v| is_android_release(v))
+    };
+    let model = cfg
+        .pointer("/client_hints/model")
+        .and_then(|v| v.as_str())
+        .filter(|m| !m.is_empty());
+    let by_model = || {
+        lib.values()
+            .filter(|template| {
+                model.is_some()
+                    && template
+                        .pointer("/client_hints/model")
+                        .and_then(|v| v.as_str())
+                        == model
+            })
+            .filter_map(release)
+            .max_by_key(|v| {
+                v.split('.')
+                    .next()
+                    .and_then(|m| m.parse::<u32>().ok())
+                    .unwrap_or(0)
+            })
+    };
+    let Some(want) = src.and_then(release).or_else(by_model) else {
+        return false;
+    };
+    let mut changed = false;
+    for block in ["client_hints", "navigator"] {
+        if read(cfg, block).is_some_and(|v| !is_android_release(&v)) {
+            if let Some(target) = cfg.get_mut(block).and_then(|v| v.as_object_mut()) {
+                target.insert("platform_version".into(), want.clone().into());
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 #[cfg(test)]
