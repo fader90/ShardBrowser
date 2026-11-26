@@ -1,0 +1,92 @@
+{
+  "checked_date": "2026-11-26",
+  "note": "HTML title/HTTP status validation; dynamic Help Center bodies were not fully extracted. No actual account login.",
+  "sources": [
+    {
+      "id": "telegram-faq",
+      "url": "https://telegram.org/faq",
+      "status": 200,
+      "title": [
+        "Telegram FAQ",
+        "English",
+        "Bahasa Indonesia"
+      ]
+    },
+    {
+      "id": "telegram-qr",
+      "url": "https://core.telegram.org/api/qr-login",
+      "status": 200,
+      "title": [
+        "Login via QR code",
+        "Follow on X",
+        "Home"
+      ]
+    },
+    {
+      "id": "telegram-apps",
+      "url": "https://telegram.org/apps",
+      "status": 200,
+      "title": [
+        "Telegram Applications",
+        "English",
+        "Bahasa Indonesia"
+      ]
+    },
+    {
+      "id": "whatsapp-help",
+      "url": "https://faq.whatsapp.com/1317564962315842",
+      "status": 200,
+      "title": [
+        "How to link a device  | WhatsApp Help Center"
+      ]
+    },
+    {
+      "id": "whatsapp-features",
+      "url": "https://www.whatsapp.com/features",
+      "status": 200,
+      "title": [
+        "WhatsApp Voice and Video Calling",
+        "Features",
+        "Calling"
+      ]
+    },
+    {
+      "id": "facebook-2fa",
+      "url": "https://www.facebook.com/help/148233965247823",
+      "status": 200,
+      "title": [
+        "How two-factor authentication works on Facebook | Facebook Help Center"
+      ]
+    },
+    {
+      "id": "facebook-passkeys",
+      "url": "https://about.fb.com/news/2025/06/introducing-passkeys-facebook/",
+      "status": 200,
+      "title": [
+        "Introducing Passkeys on Facebook for an Easier Sign-In",
+        "Skip to content",
+        "Viewing this site in"
+      ]
+    },
+    {
+      "id": "ferdium",
+      "url": "https://ferdium.org/",
+      "status": 200,
+      "title": [
+        "Ferdium | The home for all your services",
+        "⚠️ The only official domain for Ferdium is",
+        "https://ferdium.org"
+      ]
+    },
+    {
+      "id": "rambox",
+      "url": "https://rambox.app/features/",
+      "status": 200,
+      "title": [
+        "Rambox Features: Workspaces, Multi-Login, Focus Mode",
+        "Skip to content",
+        "Home"
+      ]
+    }
+  ]
+}

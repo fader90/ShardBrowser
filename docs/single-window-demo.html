@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#edf4ee">
+  <title>ShardX · 社交账号工作台</title>
+  <style>
+:root{color-scheme:light;--ink:#22352e;--muted:#67796e;--line:#e2e8e2;--green:#246d51;--paper:#fbfcf9;font-family:"Avenir Next","PingFang SC","Microsoft YaHei",sans-serif;font-size:13px}
+*{box-sizing:border-box}body{margin:0;background:#e8ede7;color:var(--ink)}button,input,select,textarea{font:inherit;color:inherit}button,a{touch-action:manipulation}button{cursor:pointer;border:0;background:transparent}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #68a88a;outline-offset:2px}button:disabled{cursor:default;opacity:.55}a{color:var(--green)}.app{height:100dvh;min-height:600px;display:grid;grid-template-rows:34px 68px minmax(0,1fr)}.titlebar{display:flex;align-items:center;justify-content:space-between;background:#e8ede7;padding:0 20px;font-size:11px;color:#5d7063}.traffic{display:flex;gap:7px}.traffic i{width:9px;height:9px;border-radius:50%;background:#ea8d80}.traffic i:nth-child(2){background:#e0bd68}.traffic i:nth-child(3){background:#88b891}.titlebar small{font-size:10px}.header{display:flex;align-items:center;gap:25px;padding:0 22px;background:var(--paper);border-bottom:1px solid var(--line)}.brand{display:flex;align-items:center;gap:10px;min-width:204px;font-weight:750;font-size:19px;letter-spacing:-.7px}.brand-mark{display:grid;place-items:center;width:32px;height:32px;border-radius:11px 11px 11px 3px;background:var(--green);color:white}.brand small{color:#65786b;font-size:9px;letter-spacing:1.6px;margin-left:2px}.breadcrumb{font-size:12px;color:var(--muted)}.breadcrumb strong{color:var(--ink);font-weight:600}.header-actions{display:flex;align-items:center;gap:10px;margin-left:auto}.demo-label{font-size:10px;border:1px solid #dfd4b5;border-radius:5px;padding:5px 8px;color:#80632b;background:#faf6eb}.icon-btn{height:32px;min-width:32px;display:inline-grid;place-items:center;border-radius:7px;font-size:17px}.icon-btn:hover{background:#eaf0e9}.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:33px;padding:0 12px;border:1px solid #d5dfd5;border-radius:7px;background:white;font-size:11px}.button:hover{background:#f0f5ef}.button.primary{background:var(--green);border-color:var(--green);color:white}.button.primary:hover{background:#1f5c45}.button.soft{background:#edf4ee;border-color:transparent;color:var(--green)}.shell{min-height:0;display:grid;grid-template-columns:60px 216px minmax(370px,1fr) 272px}.services{background:#f0f4ed;border-right:1px solid var(--line);padding:17px 8px;display:flex;flex-direction:column;gap:13px;align-items:center}.service-button{position:relative;width:39px;height:40px;border-radius:11px;color:#58705f;display:grid;place-items:center}.service-button:hover{background:#e3ebe0}.service-button.active{background:#fff;box-shadow:0 2px 6px #264a3012}.service-button.active:before{content:"";position:absolute;left:-8px;height:20px;width:3px;background:var(--green);border-radius:0 3px 3px 0}.service-mark{display:inline-grid;place-items:center;width:25px;height:25px;font-size:15px;line-height:1;font-weight:750;border-radius:8px;background:var(--service,#247b58);color:white;flex-shrink:0}.service-mark.whatsapp{border-radius:50% 50% 50% 4px;font-size:12px}.service-mark.telegram{border-radius:50%;font-size:22px}.service-mark.facebook{font:750 23px Georgia,serif}.rail-bottom{margin-top:auto}.profiles{display:flex;flex-direction:column;min-height:0;background:var(--paper);border-right:1px solid var(--line)}.profiles-head{padding:23px 17px 13px;display:flex;align-items:center;justify-content:space-between}.profiles-head h2{margin:0;font-size:13px}.count{color:#62766a;font-size:10px;background:#edf2eb;padding:3px 6px;border-radius:5px}.search{margin:0 12px 17px;display:flex;align-items:center;gap:6px;padding:0 8px;border:1px solid #dce4dc;border-radius:6px;height:32px;color:#728274}.search input{border:0;background:none;width:100%;font-size:11px}.profile-list{padding:0 9px;overflow:auto;flex:1}.group-label{padding:2px 8px 9px;font-size:9px;color:#6b7e70;letter-spacing:1px}.profile{display:flex;width:100%;align-items:center;gap:8px;padding:11px 8px;border-radius:9px;text-align:left;margin-bottom:4px;border:1px solid transparent}.profile:hover{background:#f1f5ef}.profile.active{background:#eaf2e8;border-color:#dce8d8}.profile .service-mark{width:27px;height:27px}.profile-copy{min-width:0;flex:1}.profile-copy strong{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;font-weight:650}.profile-copy small{display:block;margin-top:5px;font-size:9px;color:#64796a}.profile-count{padding:2px 5px;background:#39805b;border-radius:5px;color:white;font-size:9px}.profile-foot{padding:13px 14px;border-top:1px solid var(--line)}.profile-foot .button{width:100%;border-style:dashed;background:transparent}.profile-foot p{margin:9px 0 1px;color:#6e8172;font-size:9px;line-height:1.6}.main{min-width:0;min-height:0;display:flex;flex-direction:column;background:#ecf0e9}.tabs-bar{display:flex;align-items:end;padding:10px 12px 0;gap:4px;background:#f3f6ef;height:46px;flex-shrink:0}.tabs{display:flex;overflow-x:auto;min-width:0;scrollbar-width:thin}.tab{display:flex;align-items:center;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;min-width:125px;max-width:210px;color:#66796c}.tab.active{background:var(--paper);border-color:var(--line);color:var(--ink)}.tab-select{display:flex;align-items:center;gap:7px;min-width:0;padding:10px 6px 10px 10px;font-size:10px}.tab-select span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tab .service-mark{width:15px;height:15px;font-size:10px;border-radius:4px}.tab-close{padding:6px;color:#6d7e72}.add-tab{flex-shrink:0;margin-bottom:4px}.address-row{display:flex;align-items:center;padding:9px 12px;gap:7px;background:var(--paper);border-bottom:1px solid var(--line)}.nav-tools{display:flex;gap:1px}.nav-tools .icon-btn{height:27px;min-width:24px}.address{flex:1;min-width:0;display:flex;align-items:center;gap:7px;font-size:10px;border:1px solid #e0e7dd;background:#f4f7f0;border-radius:6px;padding:8px 10px;color:#51685a}.address-value{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.address em{font-style:normal;font-size:9px;color:#6b7f70;margin-left:auto;white-space:nowrap}.session-bar{display:flex;align-items:center;gap:8px;margin:12px 15px 0;padding:9px 11px;border:1px solid #d5e3d4;background:#f4f9f0;border-radius:7px;font-size:10px}.status-dot{display:inline-block;width:6px;height:6px;background:#408462;border-radius:50%;flex-shrink:0}.status-dot.pending{background:#b68d44}.status-dot.offline{background:#b56c60}.session-title{font-weight:650}.session-bar select{border:1px solid #d8e3d5;background:#fff;border-radius:5px;max-width:155px;padding:4px 5px;font-size:10px}.viewport-shell{flex:1;min-height:0;padding:12px 15px 0}.viewport{height:100%;overflow:auto;background:white;border:1px solid #dce5da;border-radius:9px;box-shadow:0 10px 30px #203c2710;min-height:220px}.workspace-footer{padding:9px 16px;display:flex;justify-content:space-between;font-size:9px;color:#627466}.inspector{min-height:0;overflow:auto;background:var(--paper);border-left:1px solid var(--line)}.inspector-head{display:flex;align-items:center;justify-content:space-between;padding:21px 17px 14px;border-bottom:1px solid var(--line)}.inspector-head strong{font-size:12px}.inspector-content{padding:17px}.identity-card{display:flex;align-items:center;gap:9px;padding-bottom:16px}.identity-card strong{font-size:12px}.identity-card p{font-size:10px;color:#697e6e;margin:4px 0 0}.avatar{width:34px;height:34px;border-radius:9px;background:#e0ecd9;display:grid;place-items:center;color:#44764f;font-size:12px;font-weight:650}.inspect-section{padding:14px 0;border-top:1px solid var(--line)}.inspect-section h3{display:flex;align-items:center;justify-content:space-between;font-size:10px;margin:0 0 11px;color:#526b59}.text-button{font-size:10px;color:var(--green);padding:0}.kv{display:flex;align-items:start;gap:8px;justify-content:space-between;margin:8px 0;font-size:10px;line-height:1.5}.kv dt{color:#6b7f70;flex-shrink:0}.kv dd{margin:0;text-align:right;max-width:160px;overflow-wrap:anywhere;color:#304b38}.kv dd.mono{font-family:ui-monospace,monospace;font-size:9px}.note{display:block;font-size:9px;line-height:1.7;color:#697d6c}.pill{display:inline-flex;align-items:center;gap:5px;border:1px solid #dce7d7;border-radius:5px;padding:4px 6px;background:#f2f7ee;font-size:9px;color:#526e58}
+.service-page{height:100%;min-height:390px;display:flex;flex-direction:column}.platform-header{height:57px;display:flex;align-items:center;justify-content:space-between;padding:0 24px;border-bottom:1px solid #e9ede8;background:#fcfdfb;flex-shrink:0}.platform-brand{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:650}.preview-tag{font-size:9px;color:#6d8071;background:#edf3e9;border-radius:4px;padding:4px 6px}.login-layout{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 160px;gap:25px;align-items:center;padding:28px 30px;max-width:760px;width:100%;margin:auto}.eyebrow{font-size:9px;letter-spacing:1.8px;color:#698370;margin:0 0 10px;text-transform:uppercase}.login-layout h1{font-family:"Iowan Old Style","Songti SC",Georgia,serif;font-weight:500;font-size:27px;line-height:1.4;letter-spacing:-.5px;margin:0 0 12px}.login-layout p{font-size:11px;line-height:1.85;color:#617969;margin:0 0 13px}.steps{padding:0;list-style:none;counter-reset:step;display:grid;gap:10px;margin:18px 0}.steps li{counter-increment:step;display:flex;align-items:start;gap:9px;font-size:10px;color:#526d5c;line-height:1.7}.steps li:before{content:counter(step);background:#eaf1e5;border-radius:50%;width:19px;height:19px;display:grid;place-items:center;flex-shrink:0;font-size:10px;color:#437553}.login-actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:19px}.qr-illustration{align-self:center;background:#f4f8f0;border:1px solid #dce7d7;border-radius:14px;padding:20px;width:160px;height:185px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px}.scan-glyph{font-size:45px;font-weight:400;color:#6c9a71;line-height:1}.qr-illustration strong{font-size:10px;color:#52755a}.qr-illustration small{font-size:9px;color:#6a7f6b}.auth-illustration{border:1px solid #dce7d7;background:#f5f8f1;width:150px;height:175px;border-radius:50px 50px 14px 14px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:17px;font-size:48px;color:#65916e}.auth-illustration small{font-size:10px;color:#5e7866}.flow-foot{padding:13px 24px;background:#f7f9f4;border-top:1px solid #e5ece1;font-size:9px;color:#647b69;line-height:1.7}.chat-layout{display:grid;grid-template-columns:180px minmax(0,1fr);flex:1;min-height:320px}.chat-list{border-right:1px solid #e6ece3;background:#fbfcf9;padding:12px 8px}.chat-list-label{padding:7px 9px 12px;font-size:10px;color:#6e826f;display:flex;justify-content:space-between}.chat-item{display:flex;gap:8px;align-items:center;padding:11px 7px;border-radius:7px}.chat-item.selected{background:#e9f1e5}.chat-item .avatar{width:28px;height:28px;font-size:10px;flex-shrink:0}.chat-item strong{font-size:10px;font-weight:600;display:block}.chat-item p{font-size:9px;color:#6c7e6f;margin:4px 0 0}.conversation{display:flex;flex-direction:column;background:#f1f5ed;min-width:0}.conversation-head{padding:13px 16px;background:#fcfdfb;font-size:11px;border-bottom:1px solid #e3eade;display:flex;align-items:center;gap:8px}.conversation-head small{font-size:9px;color:#7d8a7e;margin-left:auto}.messages{padding:22px 18px;flex:1;background:radial-gradient(#6a8c6017 .6px,transparent .6px);background-size:15px 15px}.day{text-align:center;font-size:8px;color:#6c7f6e;margin:0 0 22px}.bubble{width:fit-content;max-width:92%;padding:10px 12px;font-size:11px;line-height:1.7;border-radius:0 10px 10px 10px;background:#fff;box-shadow:0 1px 2px #2a402c09;margin-bottom:13px}.bubble.out{margin-left:auto;background:#deedcf;border-radius:10px 0 10px 10px}.bubble time{display:block;text-align:right;font-size:8px;color:#6e8269;margin-top:3px}.composer{padding:10px 12px;display:flex;gap:8px;background:#f7faf3;border-top:1px solid #e2e9de}.composer input{flex:1;min-width:0;border:1px solid #dee7d9;background:white;border-radius:6px;padding:9px;font-size:10px}.composer .button{font-size:10px}.fb-dashboard{padding:28px}.fb-dashboard h1{font-family:Georgia,"Songti SC",serif;font-size:27px;font-weight:500;margin:8px 0 10px}.fb-dashboard p{font-size:11px;color:#677d6c;line-height:1.8}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:23px}.metric{padding:16px 12px;border:1px solid #e1e9dc;border-radius:8px;background:#fafcf7}.metric strong{font:400 24px Georgia,serif;display:block;margin:10px 0 5px}.metric span,.metric small{font-size:9px;color:#637b66}
+dialog{width:510px;max-width:calc(100vw - 32px);border:1px solid #d5e0d1;background:var(--paper);border-radius:12px;padding:0;box-shadow:0 24px 100px #1c30294a;color:var(--ink)}dialog::backdrop{background:#1c302958;backdrop-filter:blur(3px)}.dialog-header{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--line)}.dialog-header strong{font-size:14px}.dialog-body{padding:18px 20px;display:grid;gap:14px;max-height:65vh;overflow:auto}.field{display:grid;gap:6px;font-size:11px;color:#5c7665}.field input,.field select,.field textarea{width:100%;padding:9px 10px;border:1px solid #d1dece;border-radius:6px;background:white;font-size:12px}.field textarea{min-height:70px;resize:vertical}.field-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.dialog-footer{display:flex;gap:8px;justify-content:flex-end;padding:13px 20px;border-top:1px solid var(--line)}.dialog-note{font-size:10px;line-height:1.8;color:#667d6b;margin:0}.form-error{color:#9d463b;font-size:11px;margin:0}.resources-list{margin:0;padding:0;list-style:none;display:grid;gap:12px}.resources-list a{font-size:12px}.resources-list p{font-size:10px;margin:5px 0 0;color:#677c6b;line-height:1.7}.toast{position:fixed;bottom:25px;left:50%;transform:translateX(-50%);padding:11px 16px;background:#223c2d;color:#fff;border-radius:8px;box-shadow:0 5px 30px #17381b25;font-size:11px;max-width:80vw;z-index:5}.toast[hidden]{display:none}.empty{padding:20px 8px;color:#6f8270;font-size:11px}.inspector-toggle{display:none}.inspector-hidden .shell{grid-template-columns:60px 216px minmax(370px,1fr)}.inspector-hidden .inspector{display:none}.inspector-hidden .inspector-toggle{display:inline-grid}.skip-link{position:absolute;top:-70px;left:20px;background:#fff;padding:10px;z-index:8}.skip-link:focus{top:40px}
+@media(min-width:1600px){.shell{grid-template-columns:66px 230px minmax(370px,1fr) 295px}.viewport-shell{padding:18px 23px 0}.session-bar{margin:18px 23px 0}.profile-copy strong{font-size:12px}.kv{font-size:11px}.login-layout{padding:40px}.login-layout h1{font-size:33px}.chat-list{padding-top:20px}}
+@media(max-width:1180px){.shell{grid-template-columns:52px 190px minmax(340px,1fr) 234px}.services{padding-inline:6px}.brand{min-width:178px}.brand small{display:none}.kv{font-size:9px}.kv dd{max-width:130px}.chat-layout{grid-template-columns:145px minmax(0,1fr)}.login-layout{padding:24px;grid-template-columns:minmax(0,1fr)}.qr-illustration,.auth-illustration{display:none}.inspector-content{padding:14px}.header{gap:15px}.header-actions .demo-label{display:none}}
+@media(max-width:980px){.shell,.inspector-hidden .shell{grid-template-columns:52px 190px minmax(0,1fr)}.inspector{display:none}.inspector-toggle{display:inline-grid}.inspector-open .inspector{display:block;position:fixed;inset:102px 0 0 auto;width:280px;box-shadow:-15px 0 50px #19382129;z-index:3}.app{min-height:560px}.header .breadcrumb{display:none}}
+@media(max-width:650px){.shell,.inspector-hidden .shell{grid-template-columns:48px minmax(0,1fr)}.profiles{display:none}.header{padding:0 12px}.header-actions{gap:5px}.header-actions>.button{padding-inline:8px}.brand{min-width:0;font-size:17px}.brand-mark{width:27px;height:27px}.titlebar{padding:0 12px}.titlebar small{display:none}.chat-layout{grid-template-columns:minmax(0,1fr)}.chat-list{display:none}.viewport-shell{padding-inline:8px}.session-bar{margin-inline:8px;flex-wrap:wrap}.session-bar select{max-width:130px}.nav-tools{display:none}.workspace-footer span:last-child{display:none}.platform-header{padding-inline:15px}.login-layout h1{font-size:24px}.profiles-open .profiles{display:flex;position:fixed;z-index:4;inset:102px auto 0 48px;width:220px;box-shadow:15px 0 50px #19382129}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+
+</style>
+</head>
+<body>
+  <a class="skip-link" href="#viewport">跳至平台内容</a>
+  <div class="app">
+    <div class="titlebar"><div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div><span>ShardX · 单窗口社交工作台</span><small>设计预览 / 2026.11</small></div>
+    <header class="header">
+      <div class="brand"><span class="brand-mark">S</span>ShardX <small>WORKSPACE</small></div>
+      <span class="breadcrumb">增长团队 / <strong>社交账号工作台</strong></span>
+      <div class="header-actions"><span class="demo-label">演示数据 · 不连接真实账号</span><button class="button" id="sources">调研与依据 ↗</button><button class="button primary" id="newProfile">＋ 添加账号</button></div>
+    </header>
+    <div class="shell">
+      <nav class="services" aria-label="平台筛选">
+        <button class="service-button active" data-filter="all" title="全部账号" aria-label="全部账号" aria-pressed="true">▦</button>
+        <button class="service-button" data-filter="whatsapp" title="WhatsApp" aria-label="WhatsApp 平台" aria-pressed="false"><span class="service-mark whatsapp">W</span></button>
+        <button class="service-button" data-filter="facebook" title="Facebook" aria-label="Facebook 平台" aria-pressed="false"><span class="service-mark facebook" style="--service:#356cc1">f</span></button>
+        <button class="service-button" data-filter="telegram" title="Telegram" aria-label="Telegram 平台" aria-pressed="false"><span class="service-mark telegram" style="--service:#2986ae">↗</span></button>
+        <button class="service-button rail-bottom" id="profileMenu" title="查看账号列表" aria-label="查看账号列表">☷</button>
+      </nav>
+      <aside class="profiles" aria-label="账号档案">
+        <div class="profiles-head"><h2 id="profileHeading">全部账号</h2><span class="count" id="profileCount">4</span></div>
+        <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="搜索账号" placeholder="搜索账号或平台"></label>
+        <div class="group-label">MY ACCOUNTS / 账号档案</div>
+        <div class="profile-list" id="profiles"></div>
+        <div class="profile-foot"><button class="button" id="addAccount">＋ 新建独立档案</button><p>每个账号关联一个浏览器档案。<br>代理与指纹配置随档案切换。</p></div>
+      </aside>
+      <main class="main" aria-label="活动账号工作区">
+        <div class="tabs-bar"><div class="tabs" id="tabs" role="tablist" aria-label="当前档案标签"></div><button class="icon-btn add-tab" id="addTab" aria-label="新建档案标签">＋</button></div>
+        <div class="address-row"><div class="nav-tools"><button class="icon-btn" id="home" aria-label="返回平台首页">⌂</button><button class="icon-btn" id="refresh" aria-label="刷新演示视图">↻</button></div><div class="address"><span aria-hidden="true">◇</span><span class="address-value" id="address"></span><em>官方域名</em></div><button class="icon-btn inspector-toggle" id="showInspector" aria-label="查看代理和指纹配置">☷</button></div>
+        <div class="session-bar"><span class="status-dot" id="statusDot"></span><span class="session-title" id="sessionStatus"></span><span id="sessionPlatform"></span><label for="scenario" style="margin-left:auto;font-size:9px">场景演示</label><select id="scenario" aria-label="切换登录演示状态"></select></div>
+        <section class="viewport-shell"><div class="viewport" id="viewport" tabindex="-1"></div></section>
+        <footer class="workspace-footer"><span id="contextLabel"></span><span>单窗口 · 按档案保留标签与草稿</span></footer>
+      </main>
+      <aside class="inspector" aria-label="当前档案配置">
+        <div class="inspector-head"><strong>档案与会话</strong><button class="icon-btn" id="hideInspector" aria-label="收起配置面板">›</button></div>
+        <div class="inspector-content" id="inspectorContent"></div>
+      </aside>
+    </div>
+  </div>
+  <dialog id="editDialog" aria-labelledby="editHeading">
+    <form id="editForm">
+      <div class="dialog-header"><strong id="editHeading">编辑演示档案</strong><button class="icon-btn" type="button" data-close="editDialog" aria-label="关闭编辑">×</button></div>
+      <div class="dialog-body">
+        <label class="field">档案名称<input id="editName" required maxlength="50"></label>
+        <div class="field-row"><label class="field">代理绑定<select id="editProxy"></select></label><label class="field">设备指纹模板<select id="editTemplate"></select></label></div>
+        <div class="field-row"><label class="field">时区（IANA）<input id="editTimezone" required></label><label class="field">语言<input id="editLanguage" required></label></div>
+        <div class="field-row"><label class="field">WebRTC<select id="editWebrtc"><option value="auto">自动</option><option value="tcp_only">仅 TCP</option><option value="block">阻止</option></select></label><label class="field">Canvas<select id="editCanvas"><option value="auto">自动噪声</option><option value="real">真实</option></select></label></div>
+        <label class="field">备注<textarea id="editNotes" maxlength="500"></textarea></label>
+        <p class="dialog-note">设备模板将同步更新 UA、WebGL 和屏幕概要。演示只修改内存，刷新后重置；真实档案保存沿用现有接口及版本校验。</p>
+        <p id="editError" class="form-error" role="alert"></p>
+      </div>
+      <div class="dialog-footer"><button class="button" type="button" data-close="editDialog">取消</button><button class="button primary" type="submit">保存演示配置</button></div>
+    </form>
+  </dialog>
+  <dialog id="addDialog" aria-labelledby="addHeading">
+    <form id="addForm">
+      <div class="dialog-header"><strong id="addHeading">添加社交账号档案</strong><button class="icon-btn" type="button" data-close="addDialog" aria-label="关闭添加账号">×</button></div>
+      <div class="dialog-body"><label class="field">平台<select id="addPlatform"><option value="whatsapp">WhatsApp</option><option value="facebook">Facebook</option><option value="telegram">Telegram</option></select></label><label class="field">档案名称<input id="addName" placeholder="例如：北美 · 客户服务 02" required maxlength="50"></label><p class="dialog-note">新档案将进入相应平台的登录引导。平台登录在正式产品的官方页面内完成；此原型不采集账号、密码或验证码。</p><p id="addError" class="form-error" role="alert"></p></div>
+      <div class="dialog-footer"><button class="button" type="button" data-close="addDialog">取消</button><button class="button primary" type="submit">创建演示档案</button></div>
+    </form>
+  </dialog>
+  <dialog id="sourceDialog" aria-labelledby="sourceHeading">
+    <div class="dialog-header"><strong id="sourceHeading">设计参考与官方资料</strong><button class="icon-btn" data-close="sourceDialog" aria-label="关闭调研资料">×</button></div>
+    <div class="dialog-body">
+      <p class="dialog-note">核对日期：2026-11-26。以下链接用于查阅资料；演示中的登录状态由场景选择器驱动，未进行真实登录检测。</p>
+      <ul class="resources-list">
+        <li><a href="https://ferdium.org/" target="_blank" rel="noopener noreferrer">Ferdium · 服务与工作区</a><p>参考服务侧栏、同一平台多个账号、工作区组织方式。</p></li>
+        <li><a href="https://rambox.app/features/" target="_blank" rel="noopener noreferrer">Rambox · Workspaces / Multi-login</a><p>参考按工作区组织服务、区分会话与配置。</p></li>
+        <li><a href="https://faq.whatsapp.com/1317564962315842" target="_blank" rel="noopener noreferrer">WhatsApp · How to link a device</a><p>采用关联设备引导；实际二维码由官方网页生成。</p></li>
+        <li><a href="https://www.facebook.com/help/148233965247823" target="_blank" rel="noopener noreferrer">Facebook · Two-factor authentication</a><p>保留官方登录及额外验证界面。</p></li>
+        <li><a href="https://telegram.org/apps" target="_blank" rel="noopener noreferrer">Telegram · 官方 WebA / WebK</a> · <a href="https://core.telegram.org/api/qr-login" target="_blank" rel="noopener noreferrer">二维码授权流程</a><p>考虑扫码、授权过期、额外验证和断线状态。</p></li>
+      </ul>
+    </div>
+    <div class="dialog-footer"><button class="button primary" data-close="sourceDialog">返回工作台</button></div>
+  </dialog>
+  <div class="toast" id="notice" role="status" aria-live="polite" hidden></div>
+  <script>
+(() => {
+'use strict';
+const platforms = {
+  whatsapp: { name: "WhatsApp", mark: "W", color: "#247b58", url: "https://web.whatsapp.com/", start: "qr", states: ["qr", "expired", "verifying", "connected", "offline", "unknown"] },
+  facebook: { name: "Facebook", mark: "f", color: "#356cc1", url: "https://www.facebook.com/", start: "login", states: ["login", "verifying", "connected", "offline", "unknown"] },
+  telegram: { name: "Telegram", mark: "↗", color: "#2986ae", url: "https://web.telegram.org/k/", start: "qr", states: ["qr", "expired", "login", "verifying", "connected", "offline", "unknown"] },
+};
+const stateLabels = { qr: "待扫码", expired: "二维码过期", login: "待登录", verifying: "等待额外验证", connected: "已连接", offline: "连接中断", unknown: "状态未确认" };
+const templates = {
+  windows: { name: "Windows · RTX 3060", ua: "Windows NT 10.0 · Chrome 132", gpu: "NVIDIA GeForce RTX 3060", screen: "1920 × 1080", cpu: "8 核 / 16 GB" },
+  mac: { name: "macOS · Apple M3", ua: "Macintosh · Chrome 132", gpu: "Apple M3", screen: "1512 × 982", cpu: "8 核 / 8 GB" },
+  android: { name: "Android · Pixel 8", ua: "Android 14 · Chrome 132", gpu: "Mali-G715", screen: "412 × 915", cpu: "8 核 / 8 GB" },
+};
+const proxyChoices = {
+  us: { name: "US · 洛杉矶", address: "198.51.100.24:8080", protocol: "HTTP", zone: "America/Los_Angeles", language: "en-US" },
+  de: { name: "DE · 法兰克福", address: "203.0.113.18:1080", protocol: "SOCKS5", zone: "Europe/Berlin", language: "de-DE" },
+  hk: { name: "HK · 香港", address: "192.0.2.77:1080", protocol: "SOCKS5", zone: "Asia/Hong_Kong", language: "zh-HK" },
+  direct: { name: "不绑定代理", address: "直连", protocol: "Direct", zone: "Asia/Shanghai", language: "zh-CN" },
+};
+function initialProfiles() {
+  return [
+    { id: "wa-us", name: "北美 · 客户服务", platform: "whatsapp", proxy: "us", template: "windows", state: "connected", unread: 3, timezone: "America/Los_Angeles", language: "en-US", webrtc: "auto", canvas: "auto", notes: "北美零售业务 · 日常客户沟通" },
+    { id: "fb-de", name: "欧洲 · 品牌运营", platform: "facebook", proxy: "de", template: "mac", state: "login", unread: 0, timezone: "Europe/Berlin", language: "de-DE", webrtc: "tcp_only", canvas: "auto", notes: "品牌主页与商务工具" },
+    { id: "tg-hk", name: "香港 · 社群运营", platform: "telegram", proxy: "hk", template: "windows", state: "qr", unread: 0, timezone: "Asia/Hong_Kong", language: "zh-HK", webrtc: "block", canvas: "auto", notes: "社群服务 · Telegram WebK" },
+    { id: "wa-b", name: "备用 · 客户服务", platform: "whatsapp", proxy: "direct", template: "windows", state: "unknown", unread: 0, timezone: "Asia/Shanghai", language: "zh-CN", webrtc: "auto", canvas: "real", notes: "新环境 · 尚未确认登录" },
+  ].map(p => ({ ...p, tabs: [{ id: `${p.id}-home`, title: platforms[p.platform].name, url: platforms[p.platform].url }], activeTab: `${p.id}-home`, draft: "" }));
+}
+class Workspace {
+  constructor() { this.profiles = initialProfiles(); this.activeId = this.profiles[0].id; this.sequence = 0; }
+  get active() { return this.profiles.find(p => p.id === this.activeId); }
+  select(id) {
+    if (!this.profiles.some(p => p.id === id)) throw new Error("档案不存在");
+    this.activeId = id; return this.active;
+  }
+  setState(state) {
+    if (!platforms[this.active.platform].states.includes(state)) throw new Error("该平台不支持此演示状态");
+    this.active.state = state;
+  }
+  addProfile(name, platform) {
+    if (!platforms[platform] || !name.trim()) throw new Error("请填写档案名称与平台");
+    const id = `demo-${++this.sequence}`;
+    const p = { ...initialProfiles()[0], id, name: name.trim(), platform, state: platforms[platform].start, proxy: "direct", timezone: "Asia/Shanghai", language: "zh-CN", unread: 0, notes: "", draft: "", tabs: [{ id: `${id}-home`, title: platforms[platform].name, url: platforms[platform].url }], activeTab: `${id}-home` };
+    this.profiles.push(p); this.activeId = id; return p;
+  }
+  addTab() {
+    const p = this.active, service = platforms[p.platform];
+    const tab = { id: `tab-${++this.sequence}`, title: `${service.name} · 新标签`, url: service.url };
+    p.tabs.push(tab); p.activeTab = tab.id; return tab;
+  }
+  selectTab(id) {
+    if (!this.active.tabs.some(t => t.id === id)) throw new Error("标签不属于当前档案");
+    this.active.activeTab = id;
+  }
+  closeTab(id) {
+    const p = this.active, i = p.tabs.findIndex(t => t.id === id);
+    if (i < 0) throw new Error("标签不存在");
+    if (p.tabs.length === 1) return false;
+    p.tabs.splice(i, 1);
+    if (p.activeTab === id) p.activeTab = p.tabs[Math.min(i, p.tabs.length - 1)].id;
+    return true;
+  }
+  updateConfig(patch) {
+    const p = this.active;
+    if (Object.keys(patch).some(k => !["name", "notes", "proxy", "template", "timezone", "language", "webrtc", "canvas"].includes(k))) throw new Error("不支持的配置字段");
+    if (patch.name !== undefined && !patch.name.trim()) throw new Error("档案名称不能为空");
+    if (patch.proxy !== undefined && !proxyChoices[patch.proxy]) throw new Error("代理不存在");
+    if (patch.template !== undefined && !templates[patch.template]) throw new Error("指纹模板不存在");
+    if (patch.webrtc !== undefined && !["auto", "tcp_only", "block"].includes(patch.webrtc)) throw new Error("WebRTC 设置无效");
+    if (patch.canvas !== undefined && !["auto", "real"].includes(patch.canvas)) throw new Error("Canvas 设置无效");
+    if (patch.timezone !== undefined) {
+      try { new Intl.DateTimeFormat("en", { timeZone: patch.timezone }).format(); } catch { throw new Error("请输入有效的 IANA 时区"); }
+    }
+    if (patch.language !== undefined) {
+      try { if (!patch.language) throw new Error(); Intl.getCanonicalLocales(patch.language); } catch { throw new Error("请输入有效的语言标记"); }
+    }
+    Object.assign(p, patch);
+  }
+}
+
+const store = new Workspace();
+const $ = s => document.querySelector(s);
+const escape = v => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let filter = 'all', toastTimer;
+const mark = key => `<span class="service-mark ${key}" style="--service:${platforms[key].color}" aria-hidden="true">${platforms[key].mark}</span>`;
+const row = (key, value, mono = false) => `<div class="kv"><dt>${key}</dt><dd${mono ? ' class="mono"' : ''}>${escape(value)}</dd></div>`;
+function notify(text) {
+  $('#notice').textContent = text; $('#notice').hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('#notice').hidden = true; }, 3000);
+}
+function renderProfiles() {
+  const query = $('#search').value.toLocaleLowerCase();
+  const profiles = store.profiles.filter(p => (filter === 'all' || p.platform === filter) && `${p.name} ${platforms[p.platform].name}`.toLocaleLowerCase().includes(query));
+  $('#profiles').innerHTML = profiles.map(p => `<button class="profile${p.id === store.activeId ? ' active' : ''}" data-profile="${p.id}" aria-pressed="${p.id === store.activeId}">${mark(p.platform)}<span class="profile-copy"><strong>${escape(p.name)}</strong><small>${stateLabels[p.state]} · ${proxyChoices[p.proxy].name}</small></span>${p.unread ? `<span class="profile-count" aria-label="${p.unread} 条演示未读">${p.unread}</span>` : ''}</button>`).join('') || '<p class="empty">没有匹配的账号</p>';
+  $('#profileCount').textContent = profiles.length;
+  $('#profileHeading').textContent = filter === 'all' ? '全部账号' : platforms[filter].name;
+  document.querySelectorAll('[data-filter]').forEach(b => { b.classList.toggle('active', b.dataset.filter === filter); b.setAttribute('aria-pressed', String(b.dataset.filter === filter)); });
+}
+function renderInspector() {
+  const p = store.active, template = templates[p.template], proxy = proxyChoices[p.proxy];
+  $('#inspectorContent').innerHTML = `
+    <div class="identity-card"><span class="avatar">${escape(p.name.slice(0, 1))}</span><div><strong>${escape(p.name)}</strong><p>${platforms[p.platform].name} · 独立档案</p></div></div>
+    <span class="pill">◇ 配置预览 · 尚未检测真实环境</span>
+    <section class="inspect-section" style="margin-top:16px"><h3>平台与会话<button class="text-button" data-action="reset-login">演示重新登录</button></h3><dl>${row('登录状态', `${stateLabels[p.state]} · 演示`)}${row('档案 ID', p.id, true)}${row('会话边界', '当前 profile 的用户数据目录')}</dl><small class="note">运行状态与登录状态分开显示。切换账号保留页面，不等于退出登录。</small></section>
+    <section class="inspect-section"><h3>代理连接<button class="text-button" data-action="edit">编辑</button></h3><dl>${row('绑定代理', proxy.name)}${row('协议', proxy.protocol)}${row('地址', proxy.address, true)}${row('出口检测', '未执行真实检测')}${row('WebRTC', {auto:'自动', tcp_only:'仅 TCP', block:'阻止'}[p.webrtc])}</dl></section>
+    <section class="inspect-section"><h3>设备指纹<button class="text-button" data-action="edit">编辑</button></h3><dl>${row('模板', template.name)}${row('User Agent', template.ua)}${row('WebGL', template.gpu)}${row('屏幕', template.screen)}${row('CPU / 内存', template.cpu)}${row('Canvas', p.canvas === 'auto' ? '自动噪声' : '真实')}</dl></section>
+    <section class="inspect-section"><h3>区域与语言<button class="text-button" data-action="edit">编辑</button></h3><dl>${row('时区', p.timezone, true)}${row('语言', p.language)}</dl></section>
+    <small class="note">${escape(p.notes || '尚未填写备注')}<br>以上数据为设计示例。真实登录由官方页面完成；此处没有密码、验证码或登录令牌。</small>`;
+}
+function renderTabs() {
+  const p = store.active;
+  $('#tabs').innerHTML = p.tabs.map(t => `<div class="tab${t.id === p.activeTab ? ' active' : ''}"><button class="tab-select" role="tab" aria-controls="viewport" aria-selected="${t.id === p.activeTab}" data-tab="${t.id}">${mark(p.platform)}<span>${escape(t.title)}</span></button><button class="tab-close" data-close-tab="${t.id}" aria-label="关闭 ${escape(t.title)} 标签"${p.tabs.length === 1 ? ' disabled' : ''}>×</button></div>`).join('');
+  $('#address').textContent = p.tabs.find(t => t.id === p.activeTab).url;
+}
+function loginContent(p) {
+  const service = platforms[p.platform];
+  const plans = {
+    whatsapp: { title:'把客户沟通，留在这个窗口。', intro:'关联已有 WhatsApp 账号，继续处理消息。', steps:['在手机 WhatsApp 中打开「已关联设备」。','选择关联设备，并扫描官方网页显示的二维码。','完成关联后，回到当前档案继续工作。'] },
+    telegram: { title:'你的社群，在同一个工作区。', intro:'使用 Telegram 官方 WebK 页面授权当前设备。', steps:['在已登录的 Telegram 客户端打开设备设置。','按官方页面提示扫描二维码并确认授权。','如果要求额外验证，继续在官方页面完成。'] },
+    facebook: { title:'品牌运营，从一个账号开始。', intro:'在本档案的 Facebook 官方网页中完成登录。', steps:['打开 Facebook 官方登录页面。','按照页面提供的方式登录账号。','若出现双重验证或身份确认，保留原页面继续操作。'] },
+  };
+  let {title, intro, steps} = plans[p.platform];
+  let buttons = `<button class="button primary" data-action="state" data-state="verifying">演示：下一步验证 →</button><button class="button" data-action="state" data-state="connected">演示：已完成登录</button>`;
+  if (p.state === 'expired') {
+    title = '二维码已过期，重新获取即可。'; intro = '演示中的过期提示不代表账号失效，也不会清理此档案。';
+    steps = ['保留当前档案与代理配置。','在官方页面刷新二维码。','从已登录的手机客户端重新扫描并确认。'];
+    buttons = '<button class="button primary" data-action="state" data-state="qr">演示：刷新二维码 ↻</button>';
+  } else if (p.state === 'verifying') {
+    title = '继续完成官方验证。'; intro = p.platform === 'facebook' ? '可能出现双重验证或其他身份确认，实际步骤以 Facebook 页面为准。' : '如果官方页面要求验证码或两步验证，请在原页面继续。';
+    steps = ['保持当前页面、档案与代理不变。','在官方界面完成额外验证。','由真实页面结果决定是否登录成功。'];
+    buttons = '<button class="button primary" data-action="state" data-state="connected">演示：验证完成 →</button><button class="button" data-action="reset-login">返回登录引导</button>';
+  } else if (p.state === 'offline') {
+    title = '连接中断，先保留你的会话。'; intro = '暂时断网不等于退出登录。恢复连接时先尝试当前会话，避免反复扫码。';
+    steps = ['检查网络与当前档案代理。','重连后从官方页面确认登录状态。','只有页面要求重新登录时，才回到登录流程。'];
+    buttons = '<button class="button primary" data-action="state" data-state="connected">演示：重连成功 ↻</button><button class="button" data-action="edit">查看代理配置</button>';
+  } else if (p.state === 'unknown') {
+    title = '先确认页面，再判断登录状态。'; intro = '页面未加载完成、检测失败或网页结构变化时，不把账号直接判为已退出。';
+    steps = ['显示当前档案的真实官方网页。','保留会话数据，等待页面加载完成。','由用户或经验证的检测器确认状态。'];
+    buttons = '<button class="button primary" data-action="reset-login">演示：页面要求登录</button><button class="button" data-action="state" data-state="connected">演示：页面已登录</button>';
+  } else if (p.platform === 'telegram' && p.state === 'login') {
+    title = '也可以使用手机号登录。'; intro = '手机号、验证码及额外验证均在 Telegram 官方页面填写。';
+    steps = ['在官方 Web 页面选择手机号登录。','按官方提示完成验证码确认。','如已设置两步验证，继续完成密码验证。'];
+  }
+  if (p.platform === 'telegram' && p.state === 'qr') buttons += '<button class="button" data-action="state" data-state="login">演示：使用手机号</button>';
+  const qr = ['qr', 'expired'].includes(p.state);
+  return `<div class="login-layout"><div><div class="eyebrow">${service.name.toUpperCase()} / ${stateLabels[p.state]}</div><h1>${title}</h1><p>${intro}</p><ol class="steps">${steps.map(s => `<li>${s}</li>`).join('')}</ol><div class="login-actions">${buttons}</div></div>${qr ? `<div class="qr-illustration"><span class="scan-glyph" aria-hidden="true">⌗</span><strong>${p.state === 'expired' ? '授权过期示意' : '扫码授权示意'}</strong><small>非二维码 · 不可扫码</small></div>` : '<div class="auth-illustration" aria-hidden="true">◇<small>官方页面完成验证</small></div>'}</div><div class="flow-foot">此处为流程示意。正式产品显示完整官方网页，并保留其弹窗、权限与登录步骤；不会用此卡片代替真实登录页面。</div>`;
+}
+function connectedContent(p) {
+  if (p.platform === 'facebook') return `<div class="fb-dashboard"><div class="eyebrow">FACEBOOK / WORKSPACE PREVIEW</div><h1>品牌运营，各有归属。</h1><p>当前为「${escape(p.name)}」档案。主页、消息和商务工具在同一身份下使用；切换档案时保留各自的登录环境。</p><div class="metrics"><div class="metric"><span>主页动态 · 示例</span><strong>12</strong><small>待处理内容</small></div><div class="metric"><span>消息 · 示例</span><strong>8</strong><small>近期会话</small></div><div class="metric"><span>通知 · 示例</span><strong>3</strong><small>需要关注</small></div></div><div class="login-actions"><button class="button primary" data-action="notify" data-message="正式产品将在当前档案打开 Meta Business Suite；此处仅展示工作流。">商务工具入口示意 ↗</button><button class="button" data-action="edit">查看账号环境</button></div></div>`;
+  const tg = p.platform === 'telegram';
+  return `<div class="chat-layout"><aside class="chat-list" aria-label="演示会话列表"><div class="chat-list-label">${tg ? '社群与消息' : '近期会话'}<span>示例</span></div><div class="chat-item selected"><span class="avatar">${tg ? 'G' : 'AL'}</span><div><strong>${tg ? 'Growth Community' : 'Alex Lee'}</strong><p>${tg ? '欢迎加入我们的社群' : '请问今天可以发货吗？'}</p></div></div><div class="chat-item"><span class="avatar">MK</span><div><strong>Marketing Team</strong><p>明天的内容已准备好</p></div></div><div class="chat-item"><span class="avatar">JL</span><div><strong>Jamie Liu</strong><p>好的，谢谢！</p></div></div></aside><section class="conversation" aria-label="会话预览"><div class="conversation-head"><span class="status-dot"></span>${tg ? 'Growth Community' : 'Alex Lee'}<small>示例会话</small></div><div class="messages"><p class="day">今天 · 演示内容</p><div class="bubble">${tg ? '欢迎来到社群，新一周的活动已更新。' : '你好，请问这笔订单今天可以发货吗？'}<time>09:41</time></div><div class="bubble out">${tg ? '收到，我稍后会在这里同步进展。' : '可以的，我们会在发货后同步物流信息。'}<time>09:42 ✓✓</time></div><div class="bubble">${tg ? '好的，谢谢你的支持。' : '太好了，谢谢！'}<time>09:43</time></div></div><div class="composer"><input id="draft" aria-label="演示消息草稿" value="${escape(p.draft)}" placeholder="输入草稿，切换档案后仍保留…"><button class="button soft" data-action="notify" data-message="草稿已保留在本档案的演示内存中，未发送任何消息。">仅保留草稿</button></div></section></div>`;
+}
+function renderViewport() {
+  const p = store.active, service = platforms[p.platform];
+  $('#viewport').innerHTML = `<div class="service-page"><header class="platform-header"><div class="platform-brand">${mark(p.platform)}${service.name}<span style="font-weight:400;color:#6f8173">/ ${escape(p.name)}</span></div><span class="preview-tag">界面示意</span></header>${p.state === 'connected' ? connectedContent(p) : loginContent(p)}</div>`;
+  $('#viewport').scrollTop = 0;
+}
+function render() {
+  const p = store.active;
+  renderProfiles(); renderTabs(); renderInspector(); renderViewport();
+  $('#sessionStatus').textContent = `${stateLabels[p.state]} · 演示`;
+  $('#sessionPlatform').textContent = platforms[p.platform].name;
+  $('#statusDot').className = `status-dot ${p.state === 'connected' ? '' : p.state === 'offline' ? 'offline' : 'pending'}`;
+  $('#scenario').innerHTML = platforms[p.platform].states.map(s => `<option value="${s}"${s === p.state ? ' selected' : ''}>${stateLabels[s]}</option>`).join('');
+  $('#contextLabel').textContent = `${p.name} · ${proxyChoices[p.proxy].name}`;
+}
+function openEditor() {
+  const p = store.active;
+  $('#editProxy').innerHTML = Object.entries(proxyChoices).map(([id, v]) => `<option value="${id}">${v.name}</option>`).join('');
+  $('#editTemplate').innerHTML = Object.entries(templates).map(([id, v]) => `<option value="${id}">${v.name}</option>`).join('');
+  for (const key of ['name','proxy','template','timezone','language','webrtc','canvas','notes']) $('#edit' + key[0].toUpperCase() + key.slice(1)).value = p[key];
+  $('#editError').textContent = ''; $('#editDialog').showModal();
+}
+function openAdd() { $('#addName').value = ''; $('#addError').textContent = ''; $('#addPlatform').value = filter === 'all' ? 'whatsapp' : filter; $('#addDialog').showModal(); }
+$('#profiles').addEventListener('click', e => { const button = e.target.closest('[data-profile]'); if (button) { store.select(button.dataset.profile); document.body.classList.remove('profiles-open'); render(); } });
+document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => { filter = button.dataset.filter; $('#search').value = ''; if (filter !== 'all') { const p = store.profiles.find(p => p.platform === filter); if (p) store.select(p.id); } render(); }));
+$('#search').addEventListener('input', renderProfiles);
+$('#tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]'), tab = e.target.closest('[data-tab]'); if (close) store.closeTab(close.dataset.closeTab); else if (tab) store.selectTab(tab.dataset.tab); else return; renderTabs(); renderViewport(); });
+$('#addTab').addEventListener('click', () => { store.addTab(); renderTabs(); });
+$('#scenario').addEventListener('change', e => { store.setState(e.target.value); render(); });
+$('#viewport').addEventListener('input', e => { if (e.target.id === 'draft') store.active.draft = e.target.value; });
+document.addEventListener('click', e => {
+  const close = e.target.closest('[data-close]'); if (close) document.getElementById(close.dataset.close).close();
+  const action = e.target.closest('[data-action]'); if (!action) return;
+  switch (action.dataset.action) {
+    case 'edit': openEditor(); break;
+    case 'state': store.setState(action.dataset.state); render(); break;
+    case 'reset-login': store.setState(platforms[store.active.platform].start); render(); break;
+    case 'notify': notify(action.dataset.message); break;
+  }
+});
+$('#editForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const patch = {};
+  for (const key of ['name','proxy','template','timezone','language','webrtc','canvas','notes']) patch[key] = $('#edit' + key[0].toUpperCase() + key.slice(1)).value.trim();
+  try { store.updateConfig(patch); $('#editDialog').close(); render(); notify('演示配置已保存 · 尚未写入真实档案'); } catch (error) { $('#editError').textContent = error.message; }
+});
+$('#addForm').addEventListener('submit', e => {
+  e.preventDefault(); try { store.addProfile($('#addName').value, $('#addPlatform').value); filter = 'all'; $('#search').value = ''; $('#addDialog').close(); render(); } catch (error) { $('#addError').textContent = error.message; }
+});
+$('#newProfile').addEventListener('click', openAdd); $('#addAccount').addEventListener('click', openAdd);
+$('#sources').addEventListener('click', () => $('#sourceDialog').showModal());
+$('#hideInspector').addEventListener('click', () => { document.body.classList.add('inspector-hidden'); document.body.classList.remove('inspector-open'); });
+$('#showInspector').addEventListener('click', () => { document.body.classList.remove('inspector-hidden'); document.body.classList.add('inspector-open'); });
+$('#profileMenu').addEventListener('click', () => document.body.classList.toggle('profiles-open'));
+$('#refresh').addEventListener('click', () => { renderViewport(); notify('已刷新演示视图 · 登录状态仍由场景选择器控制'); });
+$('#home').addEventListener('click', () => { store.selectTab(store.active.tabs[0].id); renderTabs(); renderViewport(); });
+render();
+
+})();
+</script>
+</body>
+</html>

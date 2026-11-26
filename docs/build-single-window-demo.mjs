@@ -1,0 +1,10 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+const dir = new URL('./', import.meta.url);
+const [html, css, model, ui] = await Promise.all(['single-window-demo.template.html', 'single-window-demo.css', 'single-window-model.mjs', 'single-window-demo.mjs'].map(name => readFile(new URL(name, dir), 'utf8')));
+const script = `(() => {\n'use strict';\n${model.replace(/^export /gm, '')}\n${ui.replace(/^import .*;\n/, '')}\n})();`;
+new Function(script);
+const result = html.replace('<link rel="stylesheet" href="./single-window-demo.css">', `<style>\n${css}\n</style>`).replace('<script type="module" src="./single-window-demo.mjs"></script>', `<script>\n${script.replaceAll('</script', '<\\/script')}\n</script>`);
+if (result === html || result.includes('type="module"')) throw new Error('Standalone bundling failed');
+await writeFile(new URL('single-window-demo.html', dir), result);
+console.log(`BUILD PASS: standalone HTML generated (${Buffer.byteLength(result)} bytes)`);

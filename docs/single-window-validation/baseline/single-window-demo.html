@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f5f2">
+  <title>ShardX · 单窗口工作台原型</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #202523;
+      --muted: #77807b;
+      --line: #e4e8e3;
+      --paper: #fbfcf9;
+      --canvas: #f0f2ee;
+      --green: #28795b;
+      --green-soft: #e5f1e9;
+      --lime: #d8ef72;
+      --shadow: 0 20px 55px #20252312;
+      font-family: "Avenir Next", Avenir, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 1020px; min-height: 600px; height: 100vh; color: var(--ink); background: var(--canvas); }
+    button, input { font: inherit; }
+    button { color: inherit; }
+    .app { display: grid; grid-template-rows: 38px 52px minmax(0, 1fr); width: 100%; height: 100%; overflow: hidden; }
+    .titlebar { display: flex; align-items: center; justify-content: space-between; padding: 0 16px; background: #e8ebe6; color: #66706a; font-size: 11px; user-select: none; }
+    .traffic { display: flex; gap: 6px; }
+    .traffic i { width: 9px; height: 9px; border-radius: 50%; background: #f4786c; }
+    .traffic i:nth-child(2) { background: #e7bd54; }.traffic i:nth-child(3) { background: #6cb881; }
+    .title-center { margin-left: -50px; letter-spacing: .02em; }
+    .topline { display: flex; align-items: center; gap: 20px; padding: 0 18px; background: var(--paper); border-bottom: 1px solid var(--line); }
+    .brand { display: flex; align-items: center; gap: 9px; width: 204px; flex: 0 0 204px; font-weight: 700; font-size: 15px; }
+    .brand-mark { width: 25px; height: 25px; display: grid; place-items: center; border-radius: 8px 8px 8px 2px; color: white; background: #27795b; font-size: 13px; }
+    .workspace-name { font-weight: 650; font-size: 13px; }
+    .top-actions { display: flex; gap: 8px; margin-left: auto; }
+    .icon-btn { display: inline-grid; place-items: center; width: 30px; height: 30px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: #66716b; cursor: pointer; }
+    .icon-btn:hover { border-color: var(--line); background: white; }
+    .body { min-height: 0; display: grid; grid-template-columns: 218px minmax(0, 1fr) 250px; }
+    .rail { display: flex; flex-direction: column; min-height: 0; background: var(--paper); border-right: 1px solid var(--line); }
+    .rail-head { display: flex; align-items: center; justify-content: space-between; height: 55px; padding: 0 15px 0 18px; border-bottom: 1px solid var(--line); }
+    .rail-head strong { font-size: 12px; }.count { padding: 3px 7px; border-radius: 10px; background: #eef1ed; color: var(--muted); font-size: 10px; }
+    .profile-list { padding: 9px; overflow: auto; }
+    .profile { width: 100%; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 9px; padding: 9px 8px; margin: 2px 0; text-align: left; border: 1px solid transparent; border-radius: 9px; background: transparent; cursor: pointer; }
+    .profile:hover { background: #f3f5f1; }
+    .profile.active { background: #eaf3ec; border-color: #d6e8dc; }
+    .avatar { width: 27px; height: 27px; display: grid; place-items: center; border-radius: 8px; color: #316a54; background: #dcebe1; font-size: 11px; font-weight: 700; }
+    .avatar.blue { color: #406684; background: #dce9f2; }.avatar.gold { color: #8c6c36; background: #f2e9d7; }.avatar.rose { color: #8b5362; background: #f3e1e5; }
+    .profile-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 620; }
+    .profile-meta { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; font-weight: 450; }
+    .presence { width: 7px; height: 7px; border-radius: 50%; background: #55a478; box-shadow: 0 0 0 3px #e0efe5; }
+    .presence.idle { background: #c4cbc5; box-shadow: 0 0 0 3px #eff1ee; }
+    .rail-bottom { margin-top: auto; padding: 13px; border-top: 1px solid var(--line); }
+    .new-profile { display: flex; justify-content: center; align-items: center; gap: 7px; width: 100%; padding: 9px; border: 1px dashed #ccd5cd; border-radius: 8px; background: transparent; color: #4d6556; font-size: 11px; cursor: pointer; }
+    .new-profile:hover { background: #f1f6f1; border-color: #90b39a; }
+    .main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
+    .inspector { min-height: 0; overflow-y: auto; background: var(--paper); border-left: 1px solid var(--line); }
+    .inspector-head { display: flex; align-items: center; justify-content: space-between; padding: 17px 15px 13px; border-bottom: 1px solid var(--line); }
+    .inspector-head strong { font-size: 11px; }.inspector-body { padding: 14px 15px; }
+    .inspect-profile { display: flex; align-items: center; gap: 9px; padding-bottom: 13px; border-bottom: 1px solid #edf0ec; }
+    .inspect-profile .avatar { width: 31px; height: 31px; }.inspect-name { font-size: 10px; font-weight: 650; }.inspect-state { display: block; margin-top: 3px; color: #62806c; font-size: 9px; }
+    .inspect-section { padding: 13px 0 11px; border-bottom: 1px solid #edf0ec; }
+    .inspect-label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; color: #818b84; font-size: 9px; font-weight: 650; }
+    .inspect-link { padding: 0; border: 0; background: none; color: var(--green); font-size: 9px; cursor: pointer; }
+    .inspect-row { display: flex; justify-content: space-between; gap: 10px; margin: 7px 0; font-size: 9px; }
+    .inspect-row span:first-child { color: #89928c; }.inspect-row span:last-child { max-width: 145px; overflow: hidden; color: #39443d; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+    .inspect-chip { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border: 1px solid #dce9df; border-radius: 6px; background: #f1f7f1; color: #4d7659; font-size: 9px; }
+    .inspect-chip i { width: 5px; height: 5px; border-radius: 50%; background: #58a276; }
+    .inspect-foot { padding-top: 12px; color: #89928c; font-size: 8px; line-height: 1.6; }
+    dialog { width: 420px; padding: 0; border: 1px solid #dfe5df; border-radius: 10px; background: var(--paper); color: var(--ink); box-shadow: 0 20px 70px #141b1640; }
+    dialog::backdrop { background: #20272266; backdrop-filter: blur(2px); }
+    .dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 15px 18px; border-bottom: 1px solid var(--line); }
+    .dialog-head strong { font-size: 13px; }.dialog-body { display: grid; gap: 12px; padding: 17px 18px; }
+    .field { display: grid; gap: 5px; color: #77817a; font-size: 9px; }.field input, .field select { width: 100%; height: 32px; padding: 0 9px; border: 1px solid #dfe5df; border-radius: 6px; background: white; color: var(--ink); font-size: 10px; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 7px; padding: 12px 18px; border-top: 1px solid var(--line); }
+    .browser-head { display: flex; flex-direction: column; background: #f9faf7; border-bottom: 1px solid var(--line); }
+    .tabs-row { display: flex; align-items: end; min-height: 42px; padding: 7px 12px 0; gap: 4px; }
+    .site-tab { display: flex; align-items: center; gap: 7px; height: 34px; max-width: 205px; min-width: 115px; padding: 0 10px; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; background: transparent; color: #66716b; font-size: 10px; cursor: pointer; }
+    .site-tab.active { background: white; border-color: var(--line); color: var(--ink); }
+    .site-tab span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .favicon { width: 15px; height: 15px; display: grid; place-items: center; flex: 0 0 15px; border-radius: 4px; background: #e6efe7; color: #41835d; font-size: 9px; font-weight: 700; }
+    .tab-close { margin-left: auto; padding: 0 1px; color: #a1aaa3; font-size: 13px; }
+    .add-tab { width: 28px; height: 28px; margin-bottom: 3px; border: 0; border-radius: 7px; background: transparent; color: #738078; font-size: 18px; cursor: pointer; }
+    .address-row { display: flex; align-items: center; gap: 9px; padding: 8px 13px 10px; }
+    .nav-icons { display: flex; gap: 1px; }.nav-icons .icon-btn { width: 25px; height: 25px; }
+    .address { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; height: 31px; padding: 0 11px; border: 1px solid #e4e8e3; border-radius: 8px; background: white; color: #5e6962; font-size: 10px; }
+    .lock { color: #51906a; font-size: 11px; }.address-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .identity-pill { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 5px 8px; border: 1px solid #d8e7dc; border-radius: 7px; background: #eef6ef; color: #426851; font-size: 9px; }
+    .viewport-shell { min-height: 0; flex: 1; padding: 14px; background: #e9ece8; }
+    .viewport { height: 100%; min-height: 340px; overflow: auto; border: 1px solid #dfe4df; border-radius: 8px; background: white; box-shadow: var(--shadow); }
+    .page-nav { display: flex; align-items: center; justify-content: space-between; height: 49px; padding: 0 5.3%; border-bottom: 1px solid #edf0ed; }
+    .site-brand { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; }.site-logo { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 7px; background: #e3f0e7; color: #408459; }
+    .site-links { display: flex; gap: 21px; color: #707b74; font-size: 9px; }.site-links b { color: #267751; font-weight: 650; }
+    .page-content { max-width: 790px; margin: 0 auto; padding: 38px 36px 32px; }
+    .page-eyebrow { display: flex; align-items: center; gap: 7px; color: #41835d; font-size: 9px; font-weight: 700; text-transform: uppercase; }
+    .page-eyebrow i { width: 6px; height: 6px; border-radius: 50%; background: #68aa7d; }
+    h1 { max-width: 610px; margin: 12px 0 8px; font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif; font-size: clamp(27px, 3vw, 40px); line-height: 1.12; font-weight: 500; letter-spacing: 0; }
+    .lede { max-width: 540px; margin: 0; color: #78817b; font-size: 11px; line-height: 1.7; }
+    .page-actions { display: flex; gap: 8px; margin-top: 18px; }
+    .action { padding: 8px 12px; border: 1px solid #dfe5df; border-radius: 7px; background: white; font-size: 9px; cursor: pointer; }.action.primary { border-color: #28795b; background: #28795b; color: white; }
+    .feature-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-top: 27px; }
+    .feature { min-height: 82px; padding: 12px; border: 1px solid #edf0ec; border-radius: 7px; background: #fbfcfa; }
+    .feature-icon { width: 23px; height: 23px; display: grid; place-items: center; border-radius: 7px; background: #eff5ed; color: #4d8661; font-size: 11px; }
+    .feature strong { display: block; margin-top: 8px; font-size: 9px; }.feature small { display: block; margin-top: 3px; color: #8b938d; font-size: 8px; }
+    .switch-note { position: absolute; right: 29px; bottom: 23px; display: flex; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid #dce9df; border-radius: 8px; background: #fbfdfb; box-shadow: 0 6px 22px #20252310; color: #587161; font-size: 9px; opacity: 0; transform: translateY(4px); transition: .2s ease; pointer-events: none; }
+    .switch-note.show { opacity: 1; transform: translateY(0); }.switch-note i { width: 6px; height: 6px; border-radius: 50%; background: #54a477; }
+    @media (max-width: 1180px) { .body { grid-template-columns: 190px minmax(0, 1fr) 225px; }.brand { width: 173px; flex-basis: 173px; }.identity-pill { display: none; }.site-links { gap: 12px; } }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="titlebar"><div class="traffic"><i></i><i></i><i></i></div><span class="title-center">ShardX · 单窗口工作台</span><span>⌘ K</span></div>
+    <header class="topline">
+      <div class="brand"><span class="brand-mark">S</span><span>ShardX</span><span style="color:#a4ada6;font-size:10px;font-weight:500">WORKSPACE</span></div>
+      <span class="workspace-name">增长团队 <span style="color:#87918a;font-weight:400">/ 工作台</span></span>
+      <div class="top-actions">
+        <button class="icon-btn" aria-label="搜索" title="搜索">⌕</button>
+        <button class="icon-btn" aria-label="通知" title="通知">♧</button>
+        <button class="icon-btn" aria-label="设置" title="设置">⚙</button>
+      </div>
+    </header>
+    <div class="body">
+      <aside class="rail">
+        <div class="rail-head"><strong>浏览器档案</strong><span class="count">4 个</span></div>
+        <div class="profile-list" id="profiles">
+          <button class="profile active" data-profile="北美 · 店铺 A" data-country="美国 · 洛杉矶" data-proxy="US Residential · 198.51.100.24:8080" data-fingerprint="Windows 11 · RTX 3060" data-ua="Windows NT 10.0 · Chrome 132" data-screen="1920 × 1080 · 60 Hz" data-gpu="NVIDIA GeForce RTX 3060" data-timezone="America/Los_Angeles" data-language="en-US" data-webrtc="Auto · 代理 UDP" data-canvas="自动噪声"><span class="avatar">A</span><span class="profile-name">北美 · 店铺 A<span class="profile-meta">美国 · Los Angeles</span></span><i class="presence"></i></button>
+          <button class="profile" data-profile="欧洲 · 品牌站" data-country="德国 · 法兰克福" data-proxy="DE Residential · 203.0.113.18:1080" data-fingerprint="macOS 15 · Apple M3" data-ua="Macintosh · Chrome 132" data-screen="1512 × 982 · 60 Hz" data-gpu="Apple M3" data-timezone="Europe/Berlin" data-language="de-DE" data-webrtc="TCP only" data-canvas="自动噪声"><span class="avatar blue">E</span><span class="profile-name">欧洲 · 品牌站<span class="profile-meta">德国 · Frankfurt</span></span><i class="presence"></i></button>
+          <button class="profile" data-profile="社媒 · 运营 02" data-country="日本 · 东京" data-proxy="JP Mobile · 192.0.2.77:443" data-fingerprint="Android 14 · Pixel 8" data-ua="Android 14 · Chrome 132" data-screen="412 × 915 · 120 Hz" data-gpu="Adreno 750" data-timezone="Asia/Tokyo" data-language="ja-JP" data-webrtc="Block" data-canvas="真实"><span class="avatar gold">02</span><span class="profile-name">社媒 · 运营 02<span class="profile-meta">日本 · Tokyo</span></span><i class="presence idle"></i></button>
+          <button class="profile" data-profile="测试 · 新环境" data-country="英国 · 伦敦" data-proxy="Direct · 未绑定" data-fingerprint="Windows 11 · Intel UHD" data-ua="Windows NT 10.0 · Chrome 132" data-screen="2560 × 1440 · 144 Hz" data-gpu="Intel UHD Graphics" data-timezone="Europe/London" data-language="en-GB" data-webrtc="Auto" data-canvas="自动噪声"><span class="avatar rose">QA</span><span class="profile-name">测试 · 新环境<span class="profile-meta">最近使用 · 2 小时前</span></span><i class="presence idle"></i></button>
+        </div>
+        <div class="rail-bottom"><button class="new-profile" id="newProfile"><span>＋</span> 新建浏览器档案</button></div>
+      </aside>
+      <main class="main">
+        <section class="browser-head">
+          <div class="tabs-row" id="tabs">
+            <button class="site-tab active" data-title="概览" data-domain="dashboard.shopify.com"><span class="favicon">S</span><span>概览</span><span class="tab-close">×</span></button>
+            <button class="site-tab" data-title="订单管理" data-domain="admin.shopify.com/orders"><span class="favicon" style="background:#e8e8f5;color:#6964a7">O</span><span>订单管理</span><span class="tab-close">×</span></button>
+            <button class="site-tab" data-title="广告中心" data-domain="business.facebook.com"><span class="favicon" style="background:#e5eefb;color:#4778b1">f</span><span>广告中心</span><span class="tab-close">×</span></button>
+            <button class="add-tab" id="addTab" aria-label="新建标签页" title="新建标签页">＋</button>
+          </div>
+          <div class="address-row">
+            <div class="nav-icons"><button class="icon-btn" aria-label="后退">‹</button><button class="icon-btn" aria-label="前进">›</button><button class="icon-btn" aria-label="刷新">↻</button></div>
+            <div class="address"><span class="lock">●</span><span class="address-value" id="address">https://dashboard.shopify.com</span></div>
+            <span class="identity-pill"><i class="presence"></i><span id="identityName">北美 · 店铺 A</span></span>
+            <button class="icon-btn" id="details" aria-label="档案详情" title="档案详情">☷</button>
+          </div>
+        </section>
+        <section class="viewport-shell">
+          <div class="viewport">
+            <div class="page-nav">
+              <div class="site-brand"><span class="site-logo">S</span>Shopify<span style="color:#98a19a;font-weight:450">admin</span></div>
+              <div class="site-links"><span><b>概览</b></span><span>订单</span><span>产品</span><span>客户</span><span>分析</span></div>
+              <span class="avatar" style="width:23px;height:23px;border-radius:50%;font-size:9px">A</span>
+            </div>
+            <div class="page-content">
+              <div class="page-eyebrow"><i></i><span>MONDAY, JUNE 16</span></div>
+              <h1 id="pageTitle">早上好，Alex。<br>你的店铺状态不错。</h1>
+              <p class="lede" id="pageText">昨日销售额较上周增长 12.8%。最近的订单、流量来源和需要关注的事项，都在这里。</p>
+              <div class="page-actions"><button class="action primary">查看今日概览　↗</button><button class="action">管理店铺</button></div>
+              <div class="feature-strip">
+                <div class="feature"><span class="feature-icon">↗</span><strong>销售额</strong><small>过去 7 天 · +12.8%</small></div>
+                <div class="feature"><span class="feature-icon">▤</span><strong>待处理订单</strong><small>8 笔订单需要发货</small></div>
+                <div class="feature"><span class="feature-icon">⌁</span><strong>访客</strong><small>实时访问 · 24 人</small></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+      <aside class="inspector" aria-label="当前档案配置">
+        <div class="inspector-head"><strong>档案配置</strong><span class="count">隔离正常</span></div>
+        <div class="inspector-body">
+          <div class="inspect-profile"><span class="avatar" id="inspectAvatar">A</span><span><span class="inspect-name" id="inspectName">北美 · 店铺 A</span><span class="inspect-state">● 正在此窗口运行</span></span></div>
+          <section class="inspect-section">
+            <div class="inspect-label"><span>代理连接</span><button class="inspect-link" data-edit="proxy">编辑</button></div>
+            <div class="inspect-row"><span>代理</span><span id="inspectProxy">US Residential · 198.51.100.24:8080</span></div>
+            <div class="inspect-row"><span>出口地区</span><span id="inspectCountry">美国 · 洛杉矶</span></div>
+            <div class="inspect-row"><span>WebRTC</span><span id="inspectWebrtc">Auto · 代理 UDP</span></div>
+          </section>
+          <section class="inspect-section">
+            <div class="inspect-label"><span>指纹环境</span><button class="inspect-link" data-edit="fingerprint">编辑</button></div>
+            <div class="inspect-row"><span>设备模板</span><span id="inspectFingerprint">Windows 11 · RTX 3060</span></div>
+            <div class="inspect-row"><span>User Agent</span><span id="inspectUa">Windows NT 10.0 · Chrome 132</span></div>
+            <div class="inspect-row"><span>屏幕</span><span id="inspectScreen">1920 × 1080 · 60 Hz</span></div>
+            <div class="inspect-row"><span>WebGL</span><span id="inspectGpu">NVIDIA GeForce RTX 3060</span></div>
+            <div class="inspect-row"><span>Canvas</span><span id="inspectCanvas">自动噪声</span></div>
+          </section>
+          <section class="inspect-section">
+            <div class="inspect-label"><span>区域与语言</span></div>
+            <div class="inspect-row"><span>时区</span><span id="inspectTimezone">America/Los_Angeles</span></div>
+            <div class="inspect-row"><span>语言</span><span id="inspectLanguage">en-US</span></div>
+          </section>
+          <div class="inspect-foot">此处配置对应当前浏览器档案。切换档案只切换活动视图，不共享 Cookie、代理或指纹数据。</div>
+        </div>
+      </aside>
+    </div>
+    <div class="switch-note" id="notice"><i></i><span>配置已更新</span></div>
+    <dialog id="editDialog">
+      <form id="editForm">
+        <div class="dialog-head"><strong>编辑档案配置</strong><button class="icon-btn" type="button" id="closeDialog" aria-label="关闭">×</button></div>
+        <div class="dialog-body">
+          <label class="field">代理<select id="editProxy"><option>US Residential · 198.51.100.24:8080</option><option>DE Residential · 203.0.113.18:1080</option><option>JP Mobile · 192.0.2.77:443</option><option>Direct · 未绑定</option></select></label>
+          <label class="field">指纹模板<select id="editFingerprint"><option>Windows 11 · RTX 3060</option><option>macOS 15 · Apple M3</option><option>Android 14 · Pixel 8</option><option>Windows 11 · Intel UHD</option></select></label>
+          <label class="field">User Agent<input id="editUa" value="Windows NT 10.0 · Chrome 132"></label>
+          <label class="field">时区<input id="editTimezone" value="America/Los_Angeles"></label>
+          <p style="margin:0;color:#88928b;font-size:9px;line-height:1.6">原型编辑仅更新演示状态；接入产品后将调用现有档案保存接口。</p>
+        </div>
+        <div class="dialog-actions"><button class="action" type="button" id="cancelEdit">取消</button><button class="action primary" type="submit">保存配置</button></div>
+      </form>
+    </dialog>
+  </div>
+  <script>
+    const profiles = document.querySelector("#profiles");
+    const tabs = document.querySelector("#tabs");
+    const address = document.querySelector("#address");
+    const note = document.querySelector("#notice");
+    const dialog = document.querySelector("#editDialog");
+    let noticeTimer;
+    const fieldMap = {
+      profile: "inspectName", proxy: "inspectProxy", country: "inspectCountry",
+      webrtc: "inspectWebrtc", fingerprint: "inspectFingerprint", ua: "inspectUa",
+      screen: "inspectScreen", gpu: "inspectGpu", canvas: "inspectCanvas",
+      timezone: "inspectTimezone", language: "inspectLanguage",
+    };
+    function renderProfile(button) {
+      for (const [key, id] of Object.entries(fieldMap)) {
+        const value = button.dataset[key];
+        if (value) document.getElementById(id).textContent = value;
+      }
+      const avatar = button.querySelector(".avatar");
+      document.querySelector("#inspectAvatar").textContent = avatar.textContent;
+      document.querySelector("#inspectAvatar").className = avatar.className;
+    }
+    function openEditor(section) {
+      const current = profiles.querySelector(".active");
+      document.querySelector("#editProxy").value = current.dataset.proxy;
+      document.querySelector("#editFingerprint").value = current.dataset.fingerprint;
+      document.querySelector("#editUa").value = current.dataset.ua;
+      document.querySelector("#editTimezone").value = current.dataset.timezone;
+      dialog.dataset.section = section || "all";
+      dialog.showModal();
+    }
+    function showNotice(message) {
+      note.querySelector("span").textContent = message;
+      note.classList.add("show");
+      clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => note.classList.remove("show"), 2400);
+    }
+    profiles.addEventListener("click", (event) => {
+      const button = event.target.closest(".profile");
+      if (!button || button.classList.contains("active")) return;
+      profiles.querySelector(".active")?.classList.remove("active");
+      button.classList.add("active");
+      document.querySelector("#identityName").textContent = button.dataset.profile;
+      address.textContent = "https://" + (button.dataset.profile.includes("欧洲") ? "shop.example.de" : button.dataset.profile.includes("社媒") ? "business.facebook.com" : button.dataset.profile.includes("测试") ? "example.test" : "dashboard.shopify.com");
+      document.querySelector("#pageTitle").innerHTML = `欢迎回来，${button.dataset.profile.split(" · ")[1]}。<br>档案已在此工作区就绪。`;
+      document.querySelector("#pageText").textContent = `${button.dataset.country} · ${button.dataset.ua} · ${button.dataset.proxy}。此演示使用静态数据，真实环境中各档案的浏览器数据仍独立保存。`;
+      renderProfile(button);
+      showNotice(`已切换至「${button.dataset.profile}」 · 当前窗口`);
+    });
+    tabs.addEventListener("click", (event) => {
+      const close = event.target.closest(".tab-close");
+      if (close) {
+        const tab = close.closest(".site-tab");
+        const wasActive = tab.classList.contains("active");
+        const next = tab.nextElementSibling?.classList.contains("site-tab") ? tab.nextElementSibling : tab.previousElementSibling;
+        if (next?.classList.contains("site-tab")) {
+          tab.remove();
+          if (wasActive) next.click();
+        }
+        return;
+      }
+      const tab = event.target.closest(".site-tab");
+      if (!tab) return;
+      tabs.querySelector(".site-tab.active")?.classList.remove("active");
+      tab.classList.add("active");
+      address.textContent = "https://" + tab.dataset.domain;
+      document.querySelector("#pageTitle").innerHTML = `${tab.dataset.title}<br>仍在同一个浏览器窗口。`;
+    });
+    document.querySelector("#addTab").addEventListener("click", () => {
+      const tab = document.createElement("button");
+      tab.className = "site-tab active";
+      tab.dataset.title = "新标签页";
+      tab.dataset.domain = "www.google.com";
+      tab.innerHTML = '<span class="favicon">G</span><span>新标签页</span><span class="tab-close">×</span>';
+      tabs.querySelector(".site-tab.active")?.classList.remove("active");
+      tabs.insertBefore(tab, document.querySelector("#addTab"));
+      tab.click();
+    });
+    document.querySelector("#newProfile").addEventListener("click", () => {
+      const button = document.createElement("button");
+      button.className = "profile";
+      button.dataset.profile = "新建 · 工作档案";
+      button.dataset.country = "未配置地区";
+      button.dataset.proxy = "Direct · 未绑定代理";
+      button.dataset.ua = "Windows 11 · Chrome 132";
+      button.dataset.fingerprint = "Windows 11 · Intel UHD";
+      button.dataset.screen = "1920 × 1080 · 60 Hz";
+      button.dataset.gpu = "Intel UHD Graphics";
+      button.dataset.timezone = "Asia/Shanghai";
+      button.dataset.language = "zh-CN";
+      button.dataset.webrtc = "Auto";
+      button.dataset.canvas = "自动噪声";
+      button.innerHTML = '<span class="avatar rose">＋</span><span class="profile-name">新建 · 工作档案<span class="profile-meta">未配置</span></span><i class="presence idle"></i>';
+      profiles.append(button);
+      button.click();
+      document.querySelector(".count").textContent = `${profiles.querySelectorAll(".profile").length} 个`;
+    });
+    document.querySelectorAll("[data-edit]").forEach((button) => {
+      button.addEventListener("click", () => openEditor(button.dataset.edit));
+    });
+    document.querySelector("#details").addEventListener("click", () => openEditor("all"));
+    document.querySelector("#closeDialog").addEventListener("click", () => dialog.close());
+    document.querySelector("#cancelEdit").addEventListener("click", () => dialog.close());
+    document.querySelector("#editForm").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const current = profiles.querySelector(".active");
+      current.dataset.proxy = document.querySelector("#editProxy").value;
+      current.dataset.fingerprint = document.querySelector("#editFingerprint").value;
+      current.dataset.ua = document.querySelector("#editUa").value;
+      current.dataset.timezone = document.querySelector("#editTimezone").value;
+      renderProfile(current);
+      dialog.close();
+      showNotice("演示配置已更新 · 尚未写入真实档案");
+    });
+  </script>
+</body>
+</html>
