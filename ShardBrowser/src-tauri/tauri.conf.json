@@ -1,22 +1,22 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "niuniu",
+  "productName": "niuniu Single Window Preview",
   "version": "2.1.40",
-  "identifier": "com.niuniu.launcher",
+  "identifier": "com.niuniu.launcher.singlewindow",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "devUrl": "http://127.0.0.1:1420",
+    "devUrl": "http://127.0.0.1:1422",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
   "app": {
     "windows": [
       {
-        "title": "niuniu",
+        "title": "niuniu 单窗口预览",
         "width": 1280,
         "height": 800,
-        "minWidth": 1280,
-        "minHeight": 800,
+        "minWidth": 760,
+        "minHeight": 600,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "dragDropEnabled": false

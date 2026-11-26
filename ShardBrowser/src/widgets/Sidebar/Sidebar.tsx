@@ -25,6 +25,7 @@ export function Sidebar() {
     {
       label: t("sidebar.groupWorkspace"),
       items: [
+        { id: "workspace", label: t("workspace.title"), svg: <NavBrowsersIcon className="size-[18px]" /> },
         { id: "browsers", label: t("sidebar.navBrowsers"), svg: <NavBrowsersIcon className="size-[18px]" /> },
         { id: "proxies", label: t("sidebar.navProxies"), svg: <RouteIcon className="size-[18px]" /> },
       ],

@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspectExtension } from "./lib/extension-variant.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "..");
@@ -12,6 +13,7 @@ const destination = path.join(
 );
 
 const configuredSource = process.env.SHARDX_EXTENSION_SOURCE;
+const variant = process.env.NIUNIU_DEPLOYMENT_VARIANT || "lan-10";
 const source = configuredSource
   ? path.resolve(repoRoot, configuredSource)
   : path.resolve(repoRoot, "..", "shardx-web-assistant-local");
@@ -32,6 +34,7 @@ async function syncExtension() {
     const bundledManifest = path.join(destination, "manifest.json");
     try {
       await readFile(bundledManifest, "utf8");
+      await inspectExtension(destination, variant);
     } catch {
       throw new Error(
         `找不到插件源 ${source}，且仓库内没有可用的 ${bundledManifest}`,
@@ -53,6 +56,8 @@ async function syncExtension() {
     throw new Error(`插件源缺少 manifest.json：${source}`);
   }
 
+  // Validate before deleting or replacing any bundled resource.
+  await inspectExtension(source, variant);
   await mkdir(destination, { recursive: true });
   const keep = new Set(sourceEntries.map((entry) => entry.name));
 
@@ -70,6 +75,7 @@ async function syncExtension() {
       path.join(destination, entry.name),
     );
   }
+  await inspectExtension(destination, variant);
 
   const manifest = JSON.parse(
     await readFile(path.join(destination, "manifest.json"), "utf8"),

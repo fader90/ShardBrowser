@@ -14,10 +14,12 @@
     "package:win:github": "bash scripts/windows-test-exe.sh",
     "package:win:local": "powershell -ExecutionPolicy Bypass -File scripts/windows-local-build.ps1",
     "package:dmg": "bash scripts/package-macos-dmg.sh",
+    "package:preview": "node scripts/package-single-window-preview.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "check:i18n": "node scripts/check-i18n.mjs",
     "test:profile-transfer": "node --test scripts/tests/profile-selection.test.mjs scripts/tests/workspace-transfer.test.mjs",
+    "test:workspace": "node --test scripts/tests/profile-compat.test.mjs scripts/tests/profile-editor-race.test.mjs scripts/tests/workspace-state.test.mjs scripts/tests/workspace-dom.test.mjs scripts/tests/extension-variant.test.mjs",
     "test:notifications": "node --test scripts/tests/unread-count.test.cjs scripts/tests/notification-bridge.test.cjs scripts/tests/browser-unread-native.test.mjs"
   },
   "dependencies": {
@@ -39,6 +41,7 @@
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
+    "jsdom": "^26.1.0",
     "typescript": "~5.8.3",
     "vite": "^5.4.10"
   }

@@ -53,6 +53,7 @@ export const defaultForm = (): ProfileForm => ({
 export function fromStored(stored: any): ProfileForm {
   const f = defaultForm();
   if (!stored) return f;
+  f.original = JSON.parse(JSON.stringify(stored));
   f.id = stored?._meta?.id ?? "";
   f.rev = stored?._meta?.rev ?? 0;
   f.proxy_id = stored?._meta?.proxy_id ?? null;
@@ -69,6 +70,7 @@ export function fromStored(stored: any): ProfileForm {
   f.screen_w = stored?.screen?.width ?? 0;
   f.screen_h = stored?.screen?.height ?? 0;
   f.device_memory = stored?.navigator?.device_memory ?? 16;
+  f.platform_version = stored?.navigator?.platform_version ?? stored?.client_hints?.platform_version ?? "";
   f.timezone = stored?.timezone ?? DEFAULT_TIMEZONE;
   f.language = stored?.navigator?.language ?? AUTO_LANG;
   f.webrtc = (stored?.webrtc === "replace" ? "tcp_only" : stored?.webrtc) ?? "auto";
@@ -103,19 +105,39 @@ export function fromStored(stored: any): ProfileForm {
 
 /// Build on-disk FingerprintConfig from library payload + user-edited fields.
 export function toStored(f: ProfileForm, lib: FingerprintEntry | null): any {
-  const base: any = lib && lib.payload ? JSON.parse(JSON.stringify(lib.payload)) : {};
+  const clone = (value: any) => JSON.parse(JSON.stringify(value));
+  const base: any = f.original ? clone(f.original) : {};
+  // A different donor replaces its own fields while preserving unrelated
+  // integration fields. An unchanged donor must not reset the saved profile.
+  const applyDonor = (target: any, donor: any) => {
+    for (const [key, value] of Object.entries(donor)) {
+      if (key === "_meta") continue;
+      if (value && typeof value === "object" && !Array.isArray(value)
+          && target[key] && typeof target[key] === "object" && !Array.isArray(target[key])) {
+        applyDonor(target[key], value);
+      } else {
+        target[key] = clone(value);
+      }
+    }
+  };
+  if (lib?.payload && (!f.original || f.original._meta?.gpu_preset_id !== f.gpu_preset_id)) {
+    applyDonor(base, lib.payload);
+  }
 
   base._meta = {
+    ...(base._meta || {}),
     id: f.id,
     rev: f.rev,
     proxy_id: f.proxy_id,
-    last_launched_at: null,
+    last_launched_at: base._meta?.last_launched_at ?? null,
     gpu_preset_id: f.gpu_preset_id,
     // Absent, not empty: that is what "derive it" means on disk.
     ...(f.color ? { color: f.color } : {}),
     extensions: f.extensions,
     ...(f.android_media ? { android_media: true } : {}),
   };
+  if (!f.color) delete base._meta.color;
+  if (!f.android_media) delete base._meta.android_media;
   base.name = f.name || "untitled";
   base.notes = f.notes;
   // "auto" sentinel: resolver replaces at launch; persists across edits.
@@ -168,28 +190,38 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null): any {
   }
 
   base.media_devices = {
+    ...(base.media_devices || {}),
     audio_input_count: f.media_audio_in,
     audio_output_count: f.media_audio_out,
     video_input_count: f.media_video_in,
   };
 
-  base.geolocation =
-    f.geo_mode === "manual"
-      ? { mode: "manual", latitude: f.geo_lat, longitude: f.geo_lng, accuracy: f.geo_accuracy }
-      : { mode: "auto" };
+  const geo = { ...(base.geolocation || {}) };
+  for (const key of ["mode", "latitude", "longitude", "accuracy"]) delete geo[key];
+  base.geolocation = f.geo_mode === "manual"
+    ? { ...geo, mode: "manual", latitude: f.geo_lat, longitude: f.geo_lng, accuracy: f.geo_accuracy }
+    : { ...geo, mode: "auto" };
 
-  // seed: 0 is the "derive automatically" sentinel — the launcher fills each
-  // vector with a stable per-profile seed once the real profile id exists
-  // (see fill_noise_seeds in profile.rs).  Computing seeds here is impossible
-  // for new profiles (no id yet) and previously collapsed every new profile
-  // onto one shared seed, giving them all an identical fingerprint.
+  // Preserve existing seeds and custom vector fields. New vectors use zero as
+  // the backend's per-profile seed derivation sentinel.
+  const noiseVector = (key: string, mode: NoiseMode, defaults = {}) => {
+    const previous = base.noise?.[key] || {};
+    const enabled = mode === "auto";
+    return {
+      ...previous,
+      enabled,
+      seed: previous.seed ?? 0,
+      ...(previous.enabled === enabled ? {} : defaults),
+    };
+  };
   base.noise = {
-    canvas:       { enabled: f.noise_canvas === "auto",       seed: 0 },
-    webgl:        { enabled: f.noise_webgl === "auto",        seed: 0, intensity: f.noise_webgl === "auto" ? WEBGL_NOISE_INTENSITY : 0 },
-    audio:        { enabled: f.noise_audio === "auto",        seed: 0 },
-    client_rects: { enabled: f.noise_client_rects === "auto", seed: 0, max_offset: f.noise_client_rects === "auto" ? CLIENT_RECTS_MAX_OFFSET : 0 },
-    sensors:      { enabled: f.noise_sensors === "auto",      seed: 0 },
-    fonts:        { enabled: f.noise_fonts === "auto",        seed: 0 },
+    ...(base.noise || {}),
+    canvas: noiseVector("canvas", f.noise_canvas),
+    webgl: noiseVector("webgl", f.noise_webgl, { intensity: f.noise_webgl === "auto" ? WEBGL_NOISE_INTENSITY : 0 }),
+    audio: noiseVector("audio", f.noise_audio),
+    client_rects: noiseVector("client_rects", f.noise_client_rects, { max_offset: f.noise_client_rects === "auto" ? CLIENT_RECTS_MAX_OFFSET : 0 }),
+    sensors: noiseVector("sensors", f.noise_sensors),
+    fonts: noiseVector("fonts", f.noise_fonts),
   };
   base.blocked_ports = [...f.blocked_ports].sort((a, b) => a - b);
 

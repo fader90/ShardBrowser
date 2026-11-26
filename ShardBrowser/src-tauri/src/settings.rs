@@ -75,7 +75,7 @@ fn default_api_enabled() -> bool {
 }
 
 fn default_api_port() -> u16 {
-    40325
+    40326
 }
 
 /// Why the settings file could not be read, if it could not. The file is kept
@@ -112,6 +112,14 @@ mod tests {
 
         let enabled: Settings = serde_json::from_str(r#"{"helper_enabled":true}"#).unwrap();
         assert!(enabled.helper_enabled);
+    }
+
+    #[test]
+    fn preview_uses_a_distinct_default_api_port_and_keeps_explicit_choices() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.api_port, 40326);
+        let custom: Settings = serde_json::from_str(r#"{"api_port":40400}"#).unwrap();
+        assert_eq!(custom.api_port, 40400);
     }
 }
 

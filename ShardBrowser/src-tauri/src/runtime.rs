@@ -58,7 +58,7 @@ pub fn host_spec() -> Option<PlatformSpec> {
 /// Runtime dir under the platform data dir; kept outside the launcher bundle.
 pub fn runtime_dir() -> Result<PathBuf> {
     let base = dirs::data_dir().context("platform data dir not available")?;
-    Ok(crate::store::branded_directory(&base, "niuniu", "shardx-launcher")?.join("runtime"))
+    Ok(crate::store::preview_directory(&base)?.join("runtime"))
 }
 
 /// Path to the chrome binary inside the extracted runtime.

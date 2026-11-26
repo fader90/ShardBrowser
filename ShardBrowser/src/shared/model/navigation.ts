@@ -8,6 +8,6 @@ type NavState = {
 };
 
 export const useNav = create<NavState>((set) => ({
-  section: "browsers",
+  section: "workspace",
   setSection: (section) => set({ section }),
 }));

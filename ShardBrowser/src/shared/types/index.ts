@@ -1,5 +1,6 @@
 export type Theme = "dark" | "light";
 export type Section =
+  | "workspace"
   | "browsers"
   | "proxies"
   | "proxyshard"

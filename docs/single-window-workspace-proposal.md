@@ -6,7 +6,7 @@
 
 平台登录、会话模型、竞品布局和现有接口映射已补充到 [社交平台调研](social-platform-research.md)。调研覆盖 Facebook、WhatsApp、Telegram 官方资料及 Ferdium、Rambox；动态帮助页仅取得标题的部分已明确标注。
 
-当前分支只交付设计原型，未启动新版本桌面进程。Git 分支与 worktree 隔离代码，不隔离运行数据：正式新版本还必须独立 app identifier、config/data root、runtime 和 API 端口，再讨论迁移复制旧档案，避免两个版本写同一 Chromium 用户数据目录。
+2026-11-27 已在独立目录接入 React 工作台、真实档案/代理/指纹读取与完整原编辑器，并实现独立 app identifier、config/data/runtime 和默认 API 端口。具体进度、功能对照、验证和原生承载阻塞见 [实施台账](single-window-implementation-2026-11-27.md)。HTML 原型继续保留。真实 Chromium 原生单窗口承载、桌面安装包验收和已有插件存储的跨目录迁移仍待完成。
 
 ## 当前实现线索
 

@@ -105,7 +105,9 @@ fn ignores_malformed_or_other_major_platform_overrides() {
 fn migration_signature_is_stable_and_includes_new_rules_and_all_descriptors() {
     let m = manifest();
     let base = migration_signature(CHROMIUM_VERSION, &m);
-    assert!(base.contains("|niuniu-m1|"));
+    // Revision 2 must invalidate the first batch's migration marker.
+    assert!(base.contains("|niuniu-m2|"));
+    assert_ne!(base, base.replace("|niuniu-m2|", "|niuniu-m1|"));
     let reordered = RemoteManifest::from_value(&json!({
         "chromium_version": CHROMIUM_VERSION,
         "desktop_chromium_versions": {"Linux": "158.0.8127.36", "Windows": "158.0.8127.37", "macOS": "158.0.8127.37"}

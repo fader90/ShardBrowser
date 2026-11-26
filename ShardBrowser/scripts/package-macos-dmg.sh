@@ -16,12 +16,14 @@ done
 
 target="aarch64-apple-darwin"
 version="$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).version')"
-app_name="niuniu.app"
-app_path="$root_dir/src-tauri/target/$target/release/bundle/macos/$app_name"
+app_name="$(node -p 'JSON.parse(require("node:fs").readFileSync("src-tauri/tauri.conf.json", "utf8")).productName + ".app"')"
+target_dir="${CARGO_TARGET_DIR:-$root_dir/src-tauri/target}"
+[[ "$target_dir" = /* ]] || target_dir="$root_dir/$target_dir"
+app_path="$target_dir/$target/release/bundle/macos/$app_name"
 output_dir="${SHARDX_MACOS_OUTPUT_DIR:-$repo_dir/artifacts/archive/current/packages/desktop/macos}"
 mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd)"
-dmg_name="niuniu_${version}_aarch64.dmg"
+dmg_name="${SHARDX_PACKAGE_PREFIX:-niuniu}_${version}_aarch64.dmg"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/niuniu-dmg-stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 

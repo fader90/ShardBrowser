@@ -25,6 +25,8 @@ export type ProfileMeta = {
 };
 
 export type ProfileForm = {
+  /** Original configuration for preserving fields the editor does not expose. */
+  original?: Record<string, any>;
   id: string;
   /** The file's version when the editor opened it; a save carries it back. */
   rev: number;

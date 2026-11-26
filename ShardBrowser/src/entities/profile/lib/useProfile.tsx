@@ -52,6 +52,7 @@ export type ProfileSort =
   | "runtime-desc";
 
 const SORT_KEY = "shardx.profiles.sort";
+let editorRequest = 0;
 
 export const loadSort = (): ProfileSort => {
   try {
@@ -361,12 +362,21 @@ export const useProfile = create<ProfileStore>((set, get) => ({
   clearSelected: () => set({ selected: new Set<string>(), anchorId: null }),
 
   expand: async (id) => {
+    const request = ++editorRequest;
     if (get().expanded === id) { set({ expanded: null, draft: null }); return; }
-    const stored = await profileGet(id);
-    set({ draft: fromStored(stored), expanded: id });
+    set({ expanded: id, draft: null });
+    try {
+      const stored = await profileGet(id);
+      if (request === editorRequest) set({ draft: fromStored(stored) });
+    } catch (error) {
+      if (request === editorRequest) {
+        set({ expanded: null, draft: null });
+        toast.err(String(error));
+      }
+    }
   },
-  newProfile: () => set({ draft: defaultForm(), expanded: "__new__" }),
-  cancelEdit: () => set({ expanded: null, draft: null }),
+  newProfile: () => { ++editorRequest; set({ draft: defaultForm(), expanded: "__new__" }); },
+  cancelEdit: () => { ++editorRequest; set({ expanded: null, draft: null }); },
 
   saveDraft: async () => {
     const { draft, fingerprints, folder } = get();
@@ -403,7 +413,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
           toast.err(t("useProfile.draftCookiesLoadFailed", { e: String(e) }));
         }
       }
-      set({ expanded: null, draft: null });
+      if (get().draft === draft) get().cancelEdit();
       get().reload();
       storeBus.emit("profiles");
       toast.ok(draft.id

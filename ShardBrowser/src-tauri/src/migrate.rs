@@ -58,6 +58,7 @@ pub fn run(app: &tauri::AppHandle, dst: &Path) -> Result<u64> {
 }
 
 fn do_run(app: &tauri::AppHandle, dst: &Path) -> Result<u64> {
+    store::ensure_preview_data_root(dst)?;
     let src = store::data_root()?;
     let dst = dst.to_path_buf();
     if dst == src {

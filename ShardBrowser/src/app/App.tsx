@@ -12,6 +12,7 @@ import { BookmarksPage } from "../pages/bookmarks";
 import { TrashPage } from "../pages/trash";
 import { SettingsPage } from "../pages/settings";
 import { PatchLogPage } from "../pages/patchlog";
+import { WorkspacePage } from "../pages/workspace";
 import { useNav } from "../shared/model/navigation";
 import { useLauncherWarning } from "../shared/hooks/useLauncherWarning";
 import { LicenseNotice } from "../widgets/LicenseNotice/LicenseNotice";
@@ -29,7 +30,7 @@ export function App() {
       <HelperWatcher />
       <WhatsNewGate />
       <FirstRunGate>
-        <div
+        {section === "workspace" ? <div style={{ paddingTop: "var(--titlebar-h)" }}><WorkspacePage /></div> : <div
           className="grid overflow-hidden bg-bg-weak-50 [grid-template-columns:240px_1fr] [@media(min-width:1700px)]:[grid-template-columns:280px_1fr]"
           style={{ height: "100vh", paddingTop: "var(--titlebar-h)" }}
         >
@@ -51,9 +52,9 @@ export function App() {
           >
             v{packageInfo.version}
           </div>
-          <ToastHost />
-          <ConfirmHost />
-        </div>
+        </div>}
+        <ToastHost />
+        <ConfirmHost />
       </FirstRunGate>
     </>
   );
