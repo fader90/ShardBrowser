@@ -14,36 +14,74 @@
     <header class="header">
       <div class="brand"><span class="brand-mark">S</span>ShardX <small>WORKSPACE</small></div>
       <span class="breadcrumb">增长团队 / <strong>社交账号工作台</strong></span>
-      <div class="header-actions"><span class="demo-label">演示数据 · 不连接真实账号</span><button class="button" id="sources">调研与依据 ↗</button><button class="button primary" id="newProfile">＋ 添加账号</button></div>
+      <div class="header-actions"><span class="demo-label">演示数据 · 不连接真实账号</span><button class="button" id="sources">调研与依据 ↗</button><button class="button primary" id="newProfile">＋ 添加账号</button><button class="icon-btn" data-hide-region="header" aria-label="收起顶部工作台" title="收起顶部工作台">⌃</button></div>
     </header>
     <div class="shell">
-      <nav class="services" aria-label="平台筛选">
+      <nav class="services" id="servicesPanel" aria-label="平台筛选">
         <button class="service-button active" data-filter="all" title="全部账号" aria-label="全部账号" aria-pressed="true">▦</button>
-        <button class="service-button" data-filter="whatsapp" title="WhatsApp" aria-label="WhatsApp 平台" aria-pressed="false"><span class="service-mark whatsapp">W</span></button>
-        <button class="service-button" data-filter="facebook" title="Facebook" aria-label="Facebook 平台" aria-pressed="false"><span class="service-mark facebook" style="--service:#356cc1">f</span></button>
-        <button class="service-button" data-filter="telegram" title="Telegram" aria-label="Telegram 平台" aria-pressed="false"><span class="service-mark telegram" style="--service:#2986ae">↗</span></button>
-        <button class="service-button rail-bottom" id="profileMenu" title="查看账号列表" aria-label="查看账号列表">☷</button>
+        <div class="service-list" id="serviceList"></div>
+        <button class="service-button add-service" id="addService" title="添加平台或网站" aria-label="添加平台或网站">＋</button>
+        <span class="rail-spacer"></span>
+        <button class="service-button" id="profileMenu" title="显示或收起账号列表" aria-label="显示或收起账号列表">☷</button>
+        <button class="service-button" data-hide-region="services" title="收起平台侧栏" aria-label="收起平台侧栏">‹</button>
       </nav>
-      <aside class="profiles" aria-label="账号档案">
-        <div class="profiles-head"><h2 id="profileHeading">全部账号</h2><span class="count" id="profileCount">4</span></div>
+      <aside class="profiles" id="profilesPanel" aria-label="账号档案">
+        <div class="profiles-head"><h2 id="profileHeading">全部账号</h2><span class="count" id="profileCount">4</span><button class="icon-btn" data-hide-region="profiles" aria-label="收起账号档案" title="收起账号档案">‹</button></div>
         <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="搜索账号" placeholder="搜索账号或平台"></label>
+        <div class="profile-options"><label>显示<select id="accountView" aria-label="账号显示筛选"><option value="all">全部账号</option><option value="unread">有未读</option><option value="pending">待处理登录</option></select></label><label>排序<select id="accountSort" aria-label="账号排序"><option value="default">创建顺序</option><option value="name">名称</option></select></label></div>
         <div class="group-label">MY ACCOUNTS / 账号档案</div>
         <div class="profile-list" id="profiles"></div>
         <div class="profile-foot"><button class="button" id="addAccount">＋ 新建独立档案</button><p>每个账号关联一个浏览器档案。<br>代理与指纹配置随档案切换。</p></div>
       </aside>
+      <div class="panel-resizer" id="profilesResize" role="separator" aria-label="调整账号档案宽度" aria-orientation="vertical" aria-controls="profilesPanel" aria-valuemin="190" aria-valuemax="420" aria-valuenow="240" tabindex="0" title="拖动调整宽度；方向键微调；双击恢复"></div>
       <main class="main" aria-label="活动账号工作区">
         <div class="tabs-bar"><div class="tabs" id="tabs" role="tablist" aria-label="当前档案标签"></div><button class="icon-btn add-tab" id="addTab" aria-label="新建档案标签">＋</button></div>
-        <div class="address-row"><div class="nav-tools"><button class="icon-btn" id="home" aria-label="返回平台首页">⌂</button><button class="icon-btn" id="refresh" aria-label="刷新演示视图">↻</button></div><div class="address"><span aria-hidden="true">◇</span><span class="address-value" id="address"></span><em>官方域名</em></div><button class="icon-btn inspector-toggle" id="showInspector" aria-label="查看代理和指纹配置">☷</button></div>
+        <div class="address-row"><div class="nav-tools"><button class="icon-btn" id="home" aria-label="返回平台首页">⌂</button><button class="icon-btn" id="refresh" aria-label="刷新演示视图">↻</button></div><div class="address"><span aria-hidden="true">◇</span><span class="address-value" id="address"></span><em id="domainLabel">官方域名</em></div><button class="button soft" id="showInspector" aria-label="查看代理和指纹配置" aria-controls="inspectorPanel">◇ 代理 / 指纹</button></div>
         <div class="session-bar"><span class="status-dot" id="statusDot"></span><span class="session-title" id="sessionStatus"></span><span id="sessionPlatform"></span><label for="scenario" style="margin-left:auto;font-size:9px">场景演示</label><select id="scenario" aria-label="切换登录演示状态"></select></div>
         <section class="viewport-shell"><div class="viewport" id="viewport" tabindex="-1"></div></section>
-        <footer class="workspace-footer"><span id="contextLabel"></span><span>单窗口 · 按档案保留标签与草稿</span></footer>
+        <footer class="workspace-footer"><span id="contextLabel"></span><span><span id="viewSize"></span> · 切换保留标签与草稿</span></footer>
       </main>
-      <aside class="inspector" aria-label="当前档案配置">
+      <div class="panel-resizer" id="inspectorResize" role="separator" aria-label="调整配置面板宽度" aria-orientation="vertical" aria-controls="inspectorPanel" aria-valuemin="240" aria-valuemax="440" aria-valuenow="288" tabindex="0" title="拖动调整宽度；方向键微调；双击恢复"></div>
+      <aside class="inspector" id="inspectorPanel" aria-label="当前档案配置">
         <div class="inspector-head"><strong>档案与会话</strong><button class="icon-btn" id="hideInspector" aria-label="收起配置面板">›</button></div>
         <div class="inspector-content" id="inspectorContent"></div>
       </aside>
     </div>
   </div>
+  <div class="workspace-dock" aria-label="工作区快捷操作">
+    <span class="dock-demo">演示</span><button id="quickAccounts" title="所有面板收起后仍可切换账号">☷ 账号</button><button id="focusMode" aria-pressed="false" title="收起周边区域；按 Esc 恢复">⤢ 专注</button><button id="layoutSettings" aria-label="布局与显示" title="调整区域显示与面板宽度">◫ 布局</button>
+  </div>
+  <dialog id="layoutDialog" aria-labelledby="layoutHeading">
+    <div class="dialog-header"><div><strong id="layoutHeading">让页面拥有更多空间</strong><p class="dialog-note">各区域独立收起，布局会保存在本机。</p></div><button class="icon-btn" data-close="layoutDialog" aria-label="关闭布局设置">×</button></div>
+    <div class="dialog-body">
+      <div class="layout-presets"><button class="button primary" id="layoutFocus">⤢ 进入专注模式</button><button class="button" id="layoutReset">恢复默认布局</button></div>
+      <div class="region-grid" id="regionOptions"></div>
+      <div class="layout-widths">
+        <label class="field">账号栏宽度 <output id="profilesWidthValue"></output><input id="profilesWidth" type="range" min="190" max="420" step="1" aria-label="账号栏宽度"></label>
+        <label class="field">配置栏宽度 <output id="inspectorWidthValue"></output><input id="inspectorWidth" type="range" min="240" max="440" step="1" aria-label="配置栏宽度"></label>
+      </div>
+      <label class="field">账号列表密度<select id="accountDensity"><option value="comfortable">舒适 · 显示完整概要</option><option value="compact">紧凑 · 更多账号同时可见</option></select></label>
+      <p class="dialog-note">分隔线支持拖拽、方向键调整和双击复位。窄窗口中侧栏以抽屉打开。专注模式只显示页面，按 Esc 恢复之前的布局；右下角始终保留账号与布局入口。</p>
+      <p class="dialog-note" id="layoutStorageStatus" role="status"></p>
+    </div>
+    <div class="dialog-footer"><button class="button primary" data-close="layoutDialog">完成</button></div>
+  </dialog>
+  <dialog id="switchDialog" aria-labelledby="switchHeading">
+    <div class="dialog-header"><strong id="switchHeading">快速切换账号</strong><button class="icon-btn" data-close="switchDialog" aria-label="关闭账号切换">×</button></div>
+    <div class="dialog-body"><label class="search"><span aria-hidden="true">⌕</span><input id="switchSearch" type="search" aria-label="查找切换账号" placeholder="搜索全部平台的账号"></label><div id="switchList"></div><button class="button" id="switchAdd">＋ 添加账号</button></div>
+  </dialog>
+  <dialog id="serviceDialog" aria-labelledby="serviceHeading">
+    <div class="dialog-header"><div><strong id="serviceHeading">添加平台与应用</strong><p class="dialog-note">一个平台，多个独立账号；在一个窗口切换。</p></div><button class="icon-btn" data-close="serviceDialog" aria-label="关闭平台库">×</button></div>
+    <div class="dialog-body">
+      <label class="search"><span aria-hidden="true">⌕</span><input id="serviceSearch" type="search" aria-label="搜索平台" placeholder="搜索平台或网站"></label>
+      <div class="service-catalog" id="serviceCatalog"></div>
+      <form id="customServiceForm" class="custom-service-form">
+        <h3>＋ 自定义网站</h3><p class="dialog-note">可为其他社交或业务网站建立档案入口。此演示展示配置流程，网页承载仍需接入浏览器内核。</p>
+        <div class="field-row"><label class="field">平台名称<input id="customServiceName" required maxlength="30" placeholder="例如：客服中心"></label><label class="field">网站地址<input id="customServiceUrl" type="url" required placeholder="https://example.com"></label></div>
+        <p class="form-error" id="customServiceError" role="alert"></p><button class="button" type="submit">添加网站并配置账号 →</button>
+      </form>
+    </div>
+  </dialog>
   <dialog id="editDialog" aria-labelledby="editHeading">
     <form id="editForm">
       <div class="dialog-header"><strong id="editHeading">编辑演示档案</strong><button class="icon-btn" type="button" data-close="editDialog" aria-label="关闭编辑">×</button></div>
@@ -62,7 +100,16 @@
   <dialog id="addDialog" aria-labelledby="addHeading">
     <form id="addForm">
       <div class="dialog-header"><strong id="addHeading">添加社交账号档案</strong><button class="icon-btn" type="button" data-close="addDialog" aria-label="关闭添加账号">×</button></div>
-      <div class="dialog-body"><label class="field">平台<select id="addPlatform"><option value="whatsapp">WhatsApp</option><option value="facebook">Facebook</option><option value="telegram">Telegram</option></select></label><label class="field">档案名称<input id="addName" placeholder="例如：北美 · 客户服务 02" required maxlength="50"></label><p class="dialog-note">新档案将进入相应平台的登录引导。平台登录在正式产品的官方页面内完成；此原型不采集账号、密码或验证码。</p><p id="addError" class="form-error" role="alert"></p></div>
+      <div class="dialog-body">
+        <div class="form-step"><span>01</span><strong>账号与平台</strong><small>配置好环境，再进入登录流程</small></div>
+        <label class="field">平台<select id="addPlatform"></select></label><label class="field">档案名称<input id="addName" placeholder="例如：北美 · 客户服务 02" required maxlength="50"></label>
+        <div class="form-step"><span>02</span><strong>代理与设备指纹</strong></div>
+        <div class="field-row"><label class="field">代理绑定<select id="addProxy"></select></label><label class="field">设备指纹模板<select id="addTemplate"></select></label></div>
+        <div class="config-summary" id="addConfigSummary"></div>
+        <div class="field-row"><label class="field">时区（IANA）<input id="addTimezone" required></label><label class="field">语言<input id="addLanguage" required></label></div>
+        <div class="field-row"><label class="field">WebRTC<select id="addWebrtc"><option value="auto">自动</option><option value="tcp_only">仅 TCP</option><option value="block">阻止</option></select></label><label class="field">Canvas<select id="addCanvas"><option value="auto">自动噪声</option><option value="real">真实</option></select></label></div>
+        <p class="dialog-note">新档案进入平台登录引导。配置及账号均为内存中的演示数据，刷新重置；此页面不采集密码、验证码或登录令牌。</p><p id="addError" class="form-error" role="alert"></p>
+      </div>
       <div class="dialog-footer"><button class="button" type="button" data-close="addDialog">取消</button><button class="button primary" type="submit">创建演示档案</button></div>
     </form>
   </dialog>

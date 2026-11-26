@@ -16,6 +16,149 @@ dialog{width:510px;max-width:calc(100vw - 32px);border:1px solid #d5e0d1;backgro
 @media(max-width:650px){.shell,.inspector-hidden .shell{grid-template-columns:48px minmax(0,1fr)}.profiles{display:none}.header{padding:0 12px}.header-actions{gap:5px}.header-actions>.button{padding-inline:8px}.brand{min-width:0;font-size:17px}.brand-mark{width:27px;height:27px}.titlebar{padding:0 12px}.titlebar small{display:none}.chat-layout{grid-template-columns:minmax(0,1fr)}.chat-list{display:none}.viewport-shell{padding-inline:8px}.session-bar{margin-inline:8px;flex-wrap:wrap}.session-bar select{max-width:130px}.nav-tools{display:none}.workspace-footer span:last-child{display:none}.platform-header{padding-inline:15px}.login-layout h1{font-size:24px}.profiles-open .profiles{display:flex;position:fixed;z-index:4;inset:102px auto 0 48px;width:220px;box-shadow:15px 0 50px #19382129}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 
+/* Workspace layout controls: every chrome region has an independent display state. */
+[hidden]{display:none!important}
+html,body{height:100%;overflow:hidden}
+.app{height:100dvh;min-height:0;grid-template-rows:var(--titlebar-size,28px) var(--header-size,60px) minmax(0,1fr)}
+.titlebar{grid-row:1;font-size:10px}
+.header{grid-row:2;padding:0 18px;gap:16px;min-width:0}
+.brand{min-width:180px}
+.breadcrumb{font-size:11px;white-space:nowrap}
+.header-actions{min-width:0;gap:8px}
+.shell{grid-row:3;grid-template-columns:var(--rail-size,56px) var(--profiles-size,240px) var(--profiles-divider,6px) minmax(0,1fr) var(--inspector-divider,6px) var(--inspector-size,288px);position:relative;min-width:0}
+.services{grid-column:1;min-width:0;min-height:0;padding:14px 5px 9px;gap:10px;overflow:auto;scrollbar-width:none}
+.service-list{display:flex;flex-direction:column;align-items:center;gap:12px;flex-shrink:0}
+.service-button{width:40px;height:40px;flex-shrink:0}
+.service-button.active:before{left:-5px}
+.service-button .rail-count{position:absolute;right:1px;bottom:1px;font-size:8px;line-height:1.2;padding:1px 3px;border:2px solid #f0f4ed;border-radius:4px;background:#e2eadf;color:#315c42}
+.rail-spacer{flex:1;min-height:8px}
+.add-service{border:1px dashed #a8bdab;font-size:24px;color:var(--green);margin-top:4px}
+.profiles{grid-column:2;min-width:0;border-right:0}
+.profiles-head{gap:6px;padding:14px 12px 10px}
+.profiles-head h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.profiles-head .icon-btn{min-width:26px;height:28px}
+.search{min-width:0;flex-shrink:0;margin-bottom:12px}
+.search input{outline-offset:3px;min-width:0;height:28px}
+.profile-options{padding:0 12px 14px;display:flex;justify-content:space-between;gap:8px}
+.profile-options label{font-size:9px;color:#546b5a;display:grid;gap:5px;min-width:0}
+.profile-options select{border:1px solid #dae4d7;border-radius:5px;background:#f8faf5;padding:5px;font-size:10px;max-width:100%}
+.group-label{padding-left:14px;letter-spacing:.7px}
+.profile-list{padding:0 6px}
+.profile-entry{display:flex;align-items:center;position:relative;margin-bottom:5px;border:1px solid transparent;border-radius:8px;gap:1px}
+.profile-entry.selected{background:#eaf2e8;border-color:#dce8d8}
+.profile-entry:hover{background:#f0f5ec}
+.profile-entry .profile{margin:0;padding:11px 5px 11px 7px;border:0;min-width:0;flex:1;background:transparent}
+.profile-entry .profile .service-mark{width:25px;height:25px}
+.profile-edit{display:grid;place-items:center;min-width:26px;height:30px;font-size:13px;border-radius:5px;margin-right:2px;color:#607564}
+.profile-edit:hover{background:#dce8d9;color:var(--green)}
+.profile-copy small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9px}
+.profile-foot{padding:12px}
+.main{grid-column:4;position:relative}
+.inspector{grid-column:6;border-left:0;display:block;min-width:0}
+.inspector-content{padding:16px 16px 60px}
+.inspector-head{padding:14px 14px 10px}
+.kv{font-size:10px}.kv dd{max-width:65%}
+.inspector-toggle{display:inline-grid}
+#showInspector{white-space:nowrap;padding-inline:9px;font-size:10px;flex-shrink:0}
+.panel-resizer{position:relative;min-height:0;cursor:col-resize;touch-action:none;background:#e7ede3;z-index:2;border-inline:1px solid #e0e7dc}
+#profilesResize{grid-column:3}#inspectorResize{grid-column:5}
+.panel-resizer:after{content:"";position:absolute;inset:0 -3px;z-index:1}
+.panel-resizer:before{content:"";position:absolute;left:1px;width:2px;height:24px;top:calc(50% - 12px);border-radius:2px;background:#9db2a0}
+.panel-resizer:hover,.panel-resizer:focus-visible{background:#8eb89a}
+.panel-resizer:focus-visible{outline:2px solid #246d51;outline-offset:-2px}
+.is-resizing{user-select:none;cursor:col-resize}
+.workspace-footer{min-height:30px;padding-right:235px;gap:12px;flex-wrap:wrap;font-size:9px}
+.workspace-footer span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.workspace-footer>span:last-child{display:none}
+.workspace-dock{position:fixed;bottom:6px;right:10px;z-index:5;display:flex;align-items:center;padding:3px 5px;gap:1px;border:1px solid #c8d8c6;background:#f9fcf5f5;border-radius:8px;box-shadow:0 3px 12px #1c3c2214;backdrop-filter:blur(10px)}
+.workspace-dock button{min-height:26px;padding:3px 8px;font-size:10px;border-radius:5px;white-space:nowrap}
+.workspace-dock button:hover{background:#e5efdf}
+.workspace-dock button[aria-pressed=true]{background:#246d51;color:#fff}
+.dock-demo{font-size:8px;color:#77612e;padding:0 5px;border-right:1px solid #d9e2d5}
+.footer-hidden .workspace-dock{bottom:auto;top:10px;right:12px;opacity:.9}
+.focus-mode .viewport-shell{padding:0}
+.focus-mode .viewport{border:0;border-radius:0;box-shadow:none;min-height:0}
+.focus-mode .platform-header{display:none}
+.focus-mode .service-page{min-height:100%}
+.focus-mode .chat-layout{min-height:0}
+.compact-accounts .profile-entry .profile{padding-block:7px}
+.compact-accounts .profile-copy small{margin-top:2px}
+.compact-accounts .profile-foot p{display:none}
+.profile-entry .profile:focus-visible{outline-offset:-2px}
+#switchList .profile-entry .profile{padding:12px}
+#switchDialog .search,#serviceDialog .search{margin:0}
+#serviceDialog{width:670px}
+.service-catalog{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.service-card{display:flex;align-items:center;gap:10px;border:1px solid #dbe5d7;border-radius:9px;padding:13px 10px;background:#fff;min-width:0}
+.service-card>div{flex:1;min-width:0}
+.service-card h3{font-size:12px;margin:0 0 5px;overflow-wrap:anywhere}
+.service-card p{font-size:9px;color:#627568;margin:0 0 4px;overflow-wrap:anywhere}
+.service-card small{font-size:9px;color:#657e6b}
+.service-card .button{font-size:10px;padding:0 7px;min-height:30px;white-space:nowrap}
+.custom-service-form{display:grid;gap:12px;border:1px dashed #b9cdb5;border-radius:10px;padding:16px;margin-top:6px;background:#f2f7ed}
+.custom-service-form h3{font-size:13px;margin:0}
+.custom-service-form>.button{justify-self:start;background:#fff}
+.layout-presets{display:flex;gap:8px;flex-wrap:wrap}
+.region-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.region-option{display:flex;align-items:center;justify-content:space-between;padding:12px;border:1px solid #dee7d9;border-radius:7px;background:white;font-size:11px;gap:10px;cursor:pointer}
+.region-option input{width:16px;height:16px;accent-color:var(--green);margin:0}
+.layout-widths{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:6px 0}
+.layout-widths .field{grid-template-columns:1fr auto}
+.layout-widths input{grid-column:1 / -1;padding:0;accent-color:var(--green);border:0}
+.layout-widths output{font-size:10px;font-variant-numeric:tabular-nums}
+.form-step{display:flex;align-items:center;gap:8px;border-bottom:1px solid #e0e8dc;padding-bottom:10px;font-size:11px}
+.form-step>span{color:#447154;background:#e8f0e1;padding:4px 5px;border-radius:4px;font-size:9px}
+.form-step small{font-size:9px;color:#657e6b;margin-left:auto}
+.config-summary{padding:12px;background:#eef4e7;border:1px solid #dbe6d2;border-radius:7px;overflow-wrap:anywhere}
+.config-summary strong{font-size:11px}.config-summary p{font-size:10px;line-height:1.7;margin:6px 0;color:#526d58}.config-summary small{font-size:9px;color:#627d67}
+.dialog-header strong{display:block;margin-bottom:4px}
+.dialog-body{max-height:70dvh}
+.chat-layout,.service-page{min-height:0}
+.platform-brand{min-width:0;font-size:12px}
+.platform-brand>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tabs-bar{height:42px;padding-top:7px}
+.session-bar{margin-top:10px}
+.viewport{min-height:0}
+@media(min-width:1600px){.workspace-footer>span:last-child{display:block}}
+@media(max-width:1119px){
+  .header .breadcrumb{display:none}
+  .inspector{display:none}
+  .inspector-drawer .inspector{display:block;position:fixed;inset:var(--drawer-top,88px) 0 0 auto;width:min(320px,calc(100vw - 24px));box-shadow:-20px 0 80px #17351b35;z-index:4;border-left:1px solid #c8d8c5}
+  .inspector-drawer .inspector-content{padding-bottom:60px}
+}
+@media(max-width:759px){
+  .profiles{display:none}
+  .profiles-drawer .profiles{display:flex;position:fixed;inset:var(--drawer-top,88px) auto 0 var(--rail-size,56px);width:min(290px,calc(100vw - var(--rail-size,56px) - 12px));box-shadow:20px 0 80px #17351b35;z-index:4;border-right:1px solid #c8d8c5}
+  .header{padding-inline:10px;gap:8px}
+  .brand{min-width:0;font-size:17px;gap:7px}.brand small{display:none}.brand-mark{width:27px;height:27px}
+  .header-actions{gap:4px}.header-actions>.demo-label{display:none}
+  .header-actions>.button{font-size:10px;padding-inline:8px}
+  .titlebar>span{font-size:9px}.titlebar small{display:none}
+  .login-layout{padding:20px;grid-template-columns:minmax(0,1fr)}
+  .qr-illustration,.auth-illustration{display:none}
+  .viewport-shell{padding:8px 6px 0}.session-bar{margin-inline:6px;padding:6px;gap:5px;flex-wrap:wrap}
+  .session-bar #sessionPlatform{display:none}
+  .workspace-footer{height:38px;padding:4px 10px}.workspace-footer>span{display:none}
+  .address-row{padding:7px 6px;gap:4px}.nav-tools{display:none}.address em{display:none}
+  .chat-layout{grid-template-columns:minmax(0,1fr)}.chat-list{display:none}
+  .service-catalog{grid-template-columns:1fr}
+  .service-card .button{font-size:11px}
+}
+@media(max-width:450px){
+  .header-actions #sources{display:none}
+  .brand{font-size:15px}.header-actions>.icon-btn{min-width:26px}
+  .platform-header{padding-inline:12px}.platform-brand{font-size:11px;gap:6px}.preview-tag{display:none}
+  .session-bar label{display:none}.session-bar select{margin-left:auto;max-width:120px}
+  .address{padding-inline:6px;font-size:9px}#showInspector{font-size:9px;padding-inline:5px}
+  .field-row{grid-template-columns:1fr}.region-grid{gap:5px}.region-option{padding:9px;font-size:10px}
+  .layout-widths{grid-template-columns:1fr}.form-step small{display:none}
+  .login-layout h1{font-size:23px}.login-layout{padding:18px}.login-actions .button{font-size:10px}
+  .metrics{grid-template-columns:1fr}.fb-dashboard{padding:20px}
+  .composer{padding:8px;gap:5px}.composer input{padding:8px;font-size:10px}.composer .button{padding-inline:6px;font-size:9px}
+}
+@media(prefers-contrast:more){:root{--line:#98ac9a;--muted:#415b49}.note,.dialog-note,.profile-copy small{color:#395442}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
 </style>
 </head>
 <body>
@@ -25,36 +168,74 @@ dialog{width:510px;max-width:calc(100vw - 32px);border:1px solid #d5e0d1;backgro
     <header class="header">
       <div class="brand"><span class="brand-mark">S</span>ShardX <small>WORKSPACE</small></div>
       <span class="breadcrumb">增长团队 / <strong>社交账号工作台</strong></span>
-      <div class="header-actions"><span class="demo-label">演示数据 · 不连接真实账号</span><button class="button" id="sources">调研与依据 ↗</button><button class="button primary" id="newProfile">＋ 添加账号</button></div>
+      <div class="header-actions"><span class="demo-label">演示数据 · 不连接真实账号</span><button class="button" id="sources">调研与依据 ↗</button><button class="button primary" id="newProfile">＋ 添加账号</button><button class="icon-btn" data-hide-region="header" aria-label="收起顶部工作台" title="收起顶部工作台">⌃</button></div>
     </header>
     <div class="shell">
-      <nav class="services" aria-label="平台筛选">
+      <nav class="services" id="servicesPanel" aria-label="平台筛选">
         <button class="service-button active" data-filter="all" title="全部账号" aria-label="全部账号" aria-pressed="true">▦</button>
-        <button class="service-button" data-filter="whatsapp" title="WhatsApp" aria-label="WhatsApp 平台" aria-pressed="false"><span class="service-mark whatsapp">W</span></button>
-        <button class="service-button" data-filter="facebook" title="Facebook" aria-label="Facebook 平台" aria-pressed="false"><span class="service-mark facebook" style="--service:#356cc1">f</span></button>
-        <button class="service-button" data-filter="telegram" title="Telegram" aria-label="Telegram 平台" aria-pressed="false"><span class="service-mark telegram" style="--service:#2986ae">↗</span></button>
-        <button class="service-button rail-bottom" id="profileMenu" title="查看账号列表" aria-label="查看账号列表">☷</button>
+        <div class="service-list" id="serviceList"></div>
+        <button class="service-button add-service" id="addService" title="添加平台或网站" aria-label="添加平台或网站">＋</button>
+        <span class="rail-spacer"></span>
+        <button class="service-button" id="profileMenu" title="显示或收起账号列表" aria-label="显示或收起账号列表">☷</button>
+        <button class="service-button" data-hide-region="services" title="收起平台侧栏" aria-label="收起平台侧栏">‹</button>
       </nav>
-      <aside class="profiles" aria-label="账号档案">
-        <div class="profiles-head"><h2 id="profileHeading">全部账号</h2><span class="count" id="profileCount">4</span></div>
+      <aside class="profiles" id="profilesPanel" aria-label="账号档案">
+        <div class="profiles-head"><h2 id="profileHeading">全部账号</h2><span class="count" id="profileCount">4</span><button class="icon-btn" data-hide-region="profiles" aria-label="收起账号档案" title="收起账号档案">‹</button></div>
         <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="搜索账号" placeholder="搜索账号或平台"></label>
+        <div class="profile-options"><label>显示<select id="accountView" aria-label="账号显示筛选"><option value="all">全部账号</option><option value="unread">有未读</option><option value="pending">待处理登录</option></select></label><label>排序<select id="accountSort" aria-label="账号排序"><option value="default">创建顺序</option><option value="name">名称</option></select></label></div>
         <div class="group-label">MY ACCOUNTS / 账号档案</div>
         <div class="profile-list" id="profiles"></div>
         <div class="profile-foot"><button class="button" id="addAccount">＋ 新建独立档案</button><p>每个账号关联一个浏览器档案。<br>代理与指纹配置随档案切换。</p></div>
       </aside>
+      <div class="panel-resizer" id="profilesResize" role="separator" aria-label="调整账号档案宽度" aria-orientation="vertical" aria-controls="profilesPanel" aria-valuemin="190" aria-valuemax="420" aria-valuenow="240" tabindex="0" title="拖动调整宽度；方向键微调；双击恢复"></div>
       <main class="main" aria-label="活动账号工作区">
         <div class="tabs-bar"><div class="tabs" id="tabs" role="tablist" aria-label="当前档案标签"></div><button class="icon-btn add-tab" id="addTab" aria-label="新建档案标签">＋</button></div>
-        <div class="address-row"><div class="nav-tools"><button class="icon-btn" id="home" aria-label="返回平台首页">⌂</button><button class="icon-btn" id="refresh" aria-label="刷新演示视图">↻</button></div><div class="address"><span aria-hidden="true">◇</span><span class="address-value" id="address"></span><em>官方域名</em></div><button class="icon-btn inspector-toggle" id="showInspector" aria-label="查看代理和指纹配置">☷</button></div>
+        <div class="address-row"><div class="nav-tools"><button class="icon-btn" id="home" aria-label="返回平台首页">⌂</button><button class="icon-btn" id="refresh" aria-label="刷新演示视图">↻</button></div><div class="address"><span aria-hidden="true">◇</span><span class="address-value" id="address"></span><em id="domainLabel">官方域名</em></div><button class="button soft" id="showInspector" aria-label="查看代理和指纹配置" aria-controls="inspectorPanel">◇ 代理 / 指纹</button></div>
         <div class="session-bar"><span class="status-dot" id="statusDot"></span><span class="session-title" id="sessionStatus"></span><span id="sessionPlatform"></span><label for="scenario" style="margin-left:auto;font-size:9px">场景演示</label><select id="scenario" aria-label="切换登录演示状态"></select></div>
         <section class="viewport-shell"><div class="viewport" id="viewport" tabindex="-1"></div></section>
-        <footer class="workspace-footer"><span id="contextLabel"></span><span>单窗口 · 按档案保留标签与草稿</span></footer>
+        <footer class="workspace-footer"><span id="contextLabel"></span><span><span id="viewSize"></span> · 切换保留标签与草稿</span></footer>
       </main>
-      <aside class="inspector" aria-label="当前档案配置">
+      <div class="panel-resizer" id="inspectorResize" role="separator" aria-label="调整配置面板宽度" aria-orientation="vertical" aria-controls="inspectorPanel" aria-valuemin="240" aria-valuemax="440" aria-valuenow="288" tabindex="0" title="拖动调整宽度；方向键微调；双击恢复"></div>
+      <aside class="inspector" id="inspectorPanel" aria-label="当前档案配置">
         <div class="inspector-head"><strong>档案与会话</strong><button class="icon-btn" id="hideInspector" aria-label="收起配置面板">›</button></div>
         <div class="inspector-content" id="inspectorContent"></div>
       </aside>
     </div>
   </div>
+  <div class="workspace-dock" aria-label="工作区快捷操作">
+    <span class="dock-demo">演示</span><button id="quickAccounts" title="所有面板收起后仍可切换账号">☷ 账号</button><button id="focusMode" aria-pressed="false" title="收起周边区域；按 Esc 恢复">⤢ 专注</button><button id="layoutSettings" aria-label="布局与显示" title="调整区域显示与面板宽度">◫ 布局</button>
+  </div>
+  <dialog id="layoutDialog" aria-labelledby="layoutHeading">
+    <div class="dialog-header"><div><strong id="layoutHeading">让页面拥有更多空间</strong><p class="dialog-note">各区域独立收起，布局会保存在本机。</p></div><button class="icon-btn" data-close="layoutDialog" aria-label="关闭布局设置">×</button></div>
+    <div class="dialog-body">
+      <div class="layout-presets"><button class="button primary" id="layoutFocus">⤢ 进入专注模式</button><button class="button" id="layoutReset">恢复默认布局</button></div>
+      <div class="region-grid" id="regionOptions"></div>
+      <div class="layout-widths">
+        <label class="field">账号栏宽度 <output id="profilesWidthValue"></output><input id="profilesWidth" type="range" min="190" max="420" step="1" aria-label="账号栏宽度"></label>
+        <label class="field">配置栏宽度 <output id="inspectorWidthValue"></output><input id="inspectorWidth" type="range" min="240" max="440" step="1" aria-label="配置栏宽度"></label>
+      </div>
+      <label class="field">账号列表密度<select id="accountDensity"><option value="comfortable">舒适 · 显示完整概要</option><option value="compact">紧凑 · 更多账号同时可见</option></select></label>
+      <p class="dialog-note">分隔线支持拖拽、方向键调整和双击复位。窄窗口中侧栏以抽屉打开。专注模式只显示页面，按 Esc 恢复之前的布局；右下角始终保留账号与布局入口。</p>
+      <p class="dialog-note" id="layoutStorageStatus" role="status"></p>
+    </div>
+    <div class="dialog-footer"><button class="button primary" data-close="layoutDialog">完成</button></div>
+  </dialog>
+  <dialog id="switchDialog" aria-labelledby="switchHeading">
+    <div class="dialog-header"><strong id="switchHeading">快速切换账号</strong><button class="icon-btn" data-close="switchDialog" aria-label="关闭账号切换">×</button></div>
+    <div class="dialog-body"><label class="search"><span aria-hidden="true">⌕</span><input id="switchSearch" type="search" aria-label="查找切换账号" placeholder="搜索全部平台的账号"></label><div id="switchList"></div><button class="button" id="switchAdd">＋ 添加账号</button></div>
+  </dialog>
+  <dialog id="serviceDialog" aria-labelledby="serviceHeading">
+    <div class="dialog-header"><div><strong id="serviceHeading">添加平台与应用</strong><p class="dialog-note">一个平台，多个独立账号；在一个窗口切换。</p></div><button class="icon-btn" data-close="serviceDialog" aria-label="关闭平台库">×</button></div>
+    <div class="dialog-body">
+      <label class="search"><span aria-hidden="true">⌕</span><input id="serviceSearch" type="search" aria-label="搜索平台" placeholder="搜索平台或网站"></label>
+      <div class="service-catalog" id="serviceCatalog"></div>
+      <form id="customServiceForm" class="custom-service-form">
+        <h3>＋ 自定义网站</h3><p class="dialog-note">可为其他社交或业务网站建立档案入口。此演示展示配置流程，网页承载仍需接入浏览器内核。</p>
+        <div class="field-row"><label class="field">平台名称<input id="customServiceName" required maxlength="30" placeholder="例如：客服中心"></label><label class="field">网站地址<input id="customServiceUrl" type="url" required placeholder="https://example.com"></label></div>
+        <p class="form-error" id="customServiceError" role="alert"></p><button class="button" type="submit">添加网站并配置账号 →</button>
+      </form>
+    </div>
+  </dialog>
   <dialog id="editDialog" aria-labelledby="editHeading">
     <form id="editForm">
       <div class="dialog-header"><strong id="editHeading">编辑演示档案</strong><button class="icon-btn" type="button" data-close="editDialog" aria-label="关闭编辑">×</button></div>
@@ -73,7 +254,16 @@ dialog{width:510px;max-width:calc(100vw - 32px);border:1px solid #d5e0d1;backgro
   <dialog id="addDialog" aria-labelledby="addHeading">
     <form id="addForm">
       <div class="dialog-header"><strong id="addHeading">添加社交账号档案</strong><button class="icon-btn" type="button" data-close="addDialog" aria-label="关闭添加账号">×</button></div>
-      <div class="dialog-body"><label class="field">平台<select id="addPlatform"><option value="whatsapp">WhatsApp</option><option value="facebook">Facebook</option><option value="telegram">Telegram</option></select></label><label class="field">档案名称<input id="addName" placeholder="例如：北美 · 客户服务 02" required maxlength="50"></label><p class="dialog-note">新档案将进入相应平台的登录引导。平台登录在正式产品的官方页面内完成；此原型不采集账号、密码或验证码。</p><p id="addError" class="form-error" role="alert"></p></div>
+      <div class="dialog-body">
+        <div class="form-step"><span>01</span><strong>账号与平台</strong><small>配置好环境，再进入登录流程</small></div>
+        <label class="field">平台<select id="addPlatform"></select></label><label class="field">档案名称<input id="addName" placeholder="例如：北美 · 客户服务 02" required maxlength="50"></label>
+        <div class="form-step"><span>02</span><strong>代理与设备指纹</strong></div>
+        <div class="field-row"><label class="field">代理绑定<select id="addProxy"></select></label><label class="field">设备指纹模板<select id="addTemplate"></select></label></div>
+        <div class="config-summary" id="addConfigSummary"></div>
+        <div class="field-row"><label class="field">时区（IANA）<input id="addTimezone" required></label><label class="field">语言<input id="addLanguage" required></label></div>
+        <div class="field-row"><label class="field">WebRTC<select id="addWebrtc"><option value="auto">自动</option><option value="tcp_only">仅 TCP</option><option value="block">阻止</option></select></label><label class="field">Canvas<select id="addCanvas"><option value="auto">自动噪声</option><option value="real">真实</option></select></label></div>
+        <p class="dialog-note">新档案进入平台登录引导。配置及账号均为内存中的演示数据，刷新重置；此页面不采集密码、验证码或登录令牌。</p><p id="addError" class="form-error" role="alert"></p>
+      </div>
       <div class="dialog-footer"><button class="button" type="button" data-close="addDialog">取消</button><button class="button primary" type="submit">创建演示档案</button></div>
     </form>
   </dialog>
@@ -112,6 +302,65 @@ const proxyChoices = {
   hk: { name: "HK · 香港", address: "192.0.2.77:1080", protocol: "SOCKS5", zone: "Asia/Hong_Kong", language: "zh-HK" },
   direct: { name: "不绑定代理", address: "直连", protocol: "Direct", zone: "Asia/Shanghai", language: "zh-CN" },
 };
+function validateConfig(patch) {
+  if (Object.keys(patch).some(k => !["name", "notes", "proxy", "template", "timezone", "language", "webrtc", "canvas"].includes(k))) throw new Error("不支持的配置字段");
+  if (Object.values(patch).some(v => typeof v !== "string")) throw new Error("配置必须为文本");
+  if (patch.name !== undefined && (!patch.name.trim() || patch.name.length > 50)) throw new Error("档案名称须为 1–50 个字符");
+  if (patch.notes !== undefined && patch.notes.length > 500) throw new Error("备注最多 500 个字符");
+  if (patch.proxy !== undefined && !Object.hasOwn(proxyChoices, patch.proxy)) throw new Error("代理不存在");
+  if (patch.template !== undefined && !Object.hasOwn(templates, patch.template)) throw new Error("指纹模板不存在");
+  if (patch.webrtc !== undefined && !["auto", "tcp_only", "block"].includes(patch.webrtc)) throw new Error("WebRTC 设置无效");
+  if (patch.canvas !== undefined && !["auto", "real"].includes(patch.canvas)) throw new Error("Canvas 设置无效");
+  if (patch.timezone !== undefined) {
+    try { if (!patch.timezone) throw new Error(); new Intl.DateTimeFormat("en", { timeZone: patch.timezone }).format(); } catch { throw new Error("请输入有效的 IANA 时区"); }
+  }
+  if (patch.language !== undefined) {
+    try { if (!patch.language) throw new Error(); Intl.getCanonicalLocales(patch.language); } catch { throw new Error("请输入有效的语言标记"); }
+  }
+}
+const regionLabels = {
+  titlebar: "窗口标题栏", header: "顶部工作台", services: "平台侧栏", profiles: "账号档案",
+  inspector: "代理与指纹", tabs: "标签栏", address: "地址工具栏", session: "演示状态栏", footer: "底部状态栏",
+};
+const defaultRegions = Object.fromEntries(Object.keys(regionLabels).map(k => [k, true]));
+const panelLimits = { profiles: [190, 420, 240], inspector: [240, 440, 288] };
+class Layout {
+  constructor(saved) {
+    this.regions = { ...defaultRegions };
+    this.widths = { profiles: 240, inspector: 288 };
+    this.density = "comfortable";
+    this.focus = false;
+    if (saved?.version !== 1) return;
+    for (const key of Object.keys(this.regions)) if (typeof saved.regions?.[key] === "boolean") this.regions[key] = saved.regions[key];
+    for (const key of Object.keys(this.widths)) if (Number.isFinite(saved.widths?.[key])) this.resize(key, saved.widths[key]);
+    if (saved.density === "compact") this.density = "compact";
+  }
+  visible(key) {
+    if (!Object.hasOwn(this.regions, key)) throw new Error("未知布局区域");
+    return !this.focus && this.regions[key];
+  }
+  setRegion(key, visible) {
+    if (!Object.hasOwn(this.regions, key) || typeof visible !== "boolean") throw new Error("布局设置无效");
+    this.focus = false; this.regions[key] = visible;
+  }
+  resize(key, width) {
+    if (!Object.hasOwn(panelLimits, key) || !Number.isFinite(width)) throw new Error("面板宽度无效");
+    const [min, max] = panelLimits[key];
+    this.widths[key] = Math.round(Math.min(max, Math.max(min, width)));
+  }
+  columns(viewport) {
+    const rail = this.visible("services") ? 56 : 0;
+    const p = this.visible("profiles") && viewport >= 760;
+    const i = this.visible("inspector") && viewport >= 1120;
+    let profiles = p ? this.widths.profiles : 0, inspector = i ? this.widths.inspector : 0;
+    const budget = Math.max(0, viewport - rail - 320 - (p ? 6 : 0) - (i ? 6 : 0));
+    if (i) inspector = Math.max(240, Math.min(inspector, budget - profiles));
+    if (p) profiles = Math.max(190, Math.min(profiles, budget - inspector));
+    return { rail, profiles, inspector };
+  }
+  snapshot() { return { version: 1, regions: { ...this.regions }, widths: { ...this.widths }, density: this.density }; }
+  reset() { this.regions = { ...defaultRegions }; this.widths = { profiles: 240, inspector: 288 }; this.density = "comfortable"; this.focus = false; }
+}
 function initialProfiles() {
   return [
     { id: "wa-us", name: "北美 · 客户服务", platform: "whatsapp", proxy: "us", template: "windows", state: "connected", unread: 3, timezone: "America/Los_Angeles", language: "en-US", webrtc: "auto", canvas: "auto", notes: "北美零售业务 · 日常客户沟通" },
@@ -121,24 +370,37 @@ function initialProfiles() {
   ].map(p => ({ ...p, tabs: [{ id: `${p.id}-home`, title: platforms[p.platform].name, url: platforms[p.platform].url }], activeTab: `${p.id}-home`, draft: "" }));
 }
 class Workspace {
-  constructor() { this.profiles = initialProfiles(); this.activeId = this.profiles[0].id; this.sequence = 0; }
+  constructor() { this.platforms = structuredClone(platforms); this.profiles = initialProfiles(); this.activeId = this.profiles[0].id; this.sequence = 0; }
   get active() { return this.profiles.find(p => p.id === this.activeId); }
   select(id) {
     if (!this.profiles.some(p => p.id === id)) throw new Error("档案不存在");
     this.activeId = id; return this.active;
   }
   setState(state) {
-    if (!platforms[this.active.platform].states.includes(state)) throw new Error("该平台不支持此演示状态");
+    if (!this.platforms[this.active.platform].states.includes(state)) throw new Error("该平台不支持此演示状态");
     this.active.state = state;
   }
-  addProfile(name, platform) {
-    if (!platforms[platform] || !name.trim()) throw new Error("请填写档案名称与平台");
+  addService(name, address) {
+    if (typeof name !== "string" || !name.trim() || name.trim().length > 30) throw new Error("平台名称须为 1–30 个字符");
+    let url;
+    try { url = new URL(address); } catch { throw new Error("请输入完整的 HTTPS 网址"); }
+    if (url.protocol !== "https:" || !url.hostname.includes(".") || url.username || url.password) throw new Error("请使用无账号凭据的 HTTPS 网站地址");
+    const existing = Object.entries(this.platforms).find(([, p]) => new URL(p.url).origin === url.origin);
+    if (existing) throw new Error(`此网站已在「${existing[1].name}」中，请直接添加账号`);
+    const id = `service-${++this.sequence}`;
+    this.platforms[id] = { name: name.trim(), mark: name.trim().slice(0, 1).toUpperCase(), color: "#806d9e", url: url.href, start: "login", states: ["login", "verifying", "connected", "offline", "unknown"], custom: true };
+    return id;
+  }
+  addProfile(name, platform, config = {}) {
+    if (!Object.hasOwn(this.platforms, platform)) throw new Error("请选择平台");
+    validateConfig({ ...config, name });
     const id = `demo-${++this.sequence}`;
-    const p = { ...initialProfiles()[0], id, name: name.trim(), platform, state: platforms[platform].start, proxy: "direct", timezone: "Asia/Shanghai", language: "zh-CN", unread: 0, notes: "", draft: "", tabs: [{ id: `${id}-home`, title: platforms[platform].name, url: platforms[platform].url }], activeTab: `${id}-home` };
+    const service = this.platforms[platform];
+    const p = { ...initialProfiles()[0], proxy: "direct", timezone: "Asia/Shanghai", language: "zh-CN", notes: "", ...config, id, name: name.trim(), platform, state: service.start, unread: 0, draft: "", tabs: [{ id: `${id}-home`, title: service.name, url: service.url }], activeTab: `${id}-home` };
     this.profiles.push(p); this.activeId = id; return p;
   }
   addTab() {
-    const p = this.active, service = platforms[p.platform];
+    const p = this.active, service = this.platforms[p.platform];
     const tab = { id: `tab-${++this.sequence}`, title: `${service.name} · 新标签`, url: service.url };
     p.tabs.push(tab); p.activeTab = tab.id; return tab;
   }
@@ -156,44 +418,51 @@ class Workspace {
   }
   updateConfig(patch) {
     const p = this.active;
-    if (Object.keys(patch).some(k => !["name", "notes", "proxy", "template", "timezone", "language", "webrtc", "canvas"].includes(k))) throw new Error("不支持的配置字段");
-    if (patch.name !== undefined && !patch.name.trim()) throw new Error("档案名称不能为空");
-    if (patch.proxy !== undefined && !proxyChoices[patch.proxy]) throw new Error("代理不存在");
-    if (patch.template !== undefined && !templates[patch.template]) throw new Error("指纹模板不存在");
-    if (patch.webrtc !== undefined && !["auto", "tcp_only", "block"].includes(patch.webrtc)) throw new Error("WebRTC 设置无效");
-    if (patch.canvas !== undefined && !["auto", "real"].includes(patch.canvas)) throw new Error("Canvas 设置无效");
-    if (patch.timezone !== undefined) {
-      try { new Intl.DateTimeFormat("en", { timeZone: patch.timezone }).format(); } catch { throw new Error("请输入有效的 IANA 时区"); }
-    }
-    if (patch.language !== undefined) {
-      try { if (!patch.language) throw new Error(); Intl.getCanonicalLocales(patch.language); } catch { throw new Error("请输入有效的语言标记"); }
-    }
+    validateConfig(patch);
     Object.assign(p, patch);
   }
 }
 
 const store = new Workspace();
+const catalog = store.platforms;
+const storageKey = 'shardx-single-window-layout-v1';
+let savedLayout, storageAvailable = true;
+try { savedLayout = JSON.parse(localStorage.getItem(storageKey) || 'null'); } catch { storageAvailable = false; }
+const layout = new Layout(savedLayout);
+const drawers = { profiles: false, inspector: false };
 const $ = s => document.querySelector(s);
 const escape = v => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let filter = 'all', toastTimer;
-const mark = key => `<span class="service-mark ${key}" style="--service:${platforms[key].color}" aria-hidden="true">${platforms[key].mark}</span>`;
+const mark = key => `<span class="service-mark ${key}" style="--service:${catalog[key].color}" aria-hidden="true">${escape(catalog[key].mark)}</span>`;
 const row = (key, value, mono = false) => `<div class="kv"><dt>${key}</dt><dd${mono ? ' class="mono"' : ''}>${escape(value)}</dd></div>`;
 function notify(text) {
   $('#notice').textContent = text; $('#notice').hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('#notice').hidden = true; }, 3000);
 }
+function renderServices() {
+  $('#serviceList').innerHTML = Object.entries(catalog).map(([key, service]) => `<button class="service-button${filter === key ? ' active' : ''}" data-filter="${key}" title="${escape(service.name)}" aria-label="${escape(service.name)} 平台" aria-pressed="${filter === key}">${mark(key)}<span class="rail-count">${store.profiles.filter(p => p.platform === key).length}</span></button>`).join('');
+  const all = $('[data-filter="all"]'); all.classList.toggle('active', filter === 'all'); all.setAttribute('aria-pressed', String(filter === 'all'));
+}
+function profileMarkup(p, quick = false) {
+  return `<div class="profile-entry${p.id === store.activeId ? ' selected' : ''}"><button class="profile${p.id === store.activeId ? ' active' : ''}" data-profile="${p.id}" aria-pressed="${p.id === store.activeId}">${mark(p.platform)}<span class="profile-copy"><strong>${escape(p.name)}</strong><small>${stateLabels[p.state]} · ${proxyChoices[p.proxy].name}</small></span>${p.unread ? `<span class="profile-count" aria-label="${p.unread} 条演示未读">${p.unread}</span>` : ''}</button>${quick ? '' : `<button class="profile-edit" data-edit-profile="${p.id}" aria-label="编辑 ${escape(p.name)} 档案" title="编辑档案、代理和指纹">⚙</button>`}</div>`;
+}
 function renderProfiles() {
   const query = $('#search').value.toLocaleLowerCase();
-  const profiles = store.profiles.filter(p => (filter === 'all' || p.platform === filter) && `${p.name} ${platforms[p.platform].name}`.toLocaleLowerCase().includes(query));
-  $('#profiles').innerHTML = profiles.map(p => `<button class="profile${p.id === store.activeId ? ' active' : ''}" data-profile="${p.id}" aria-pressed="${p.id === store.activeId}">${mark(p.platform)}<span class="profile-copy"><strong>${escape(p.name)}</strong><small>${stateLabels[p.state]} · ${proxyChoices[p.proxy].name}</small></span>${p.unread ? `<span class="profile-count" aria-label="${p.unread} 条演示未读">${p.unread}</span>` : ''}</button>`).join('') || '<p class="empty">没有匹配的账号</p>';
+  const view = $('#accountView').value;
+  const profiles = store.profiles.filter(p => (filter === 'all' || p.platform === filter) && `${p.name} ${catalog[p.platform].name}`.toLocaleLowerCase().includes(query) && (view === 'all' || (view === 'unread' ? p.unread > 0 : p.state !== 'connected')));
+  if ($('#accountSort').value === 'name') profiles.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  $('#profiles').innerHTML = profiles.map(p => profileMarkup(p)).join('') || '<div class="empty"><p>没有匹配的账号</p><button class="button" data-action="add">＋ 添加账号</button></div>';
   $('#profileCount').textContent = profiles.length;
-  $('#profileHeading').textContent = filter === 'all' ? '全部账号' : platforms[filter].name;
-  document.querySelectorAll('[data-filter]').forEach(b => { b.classList.toggle('active', b.dataset.filter === filter); b.setAttribute('aria-pressed', String(b.dataset.filter === filter)); });
+  $('#profileHeading').textContent = filter === 'all' ? '全部账号' : catalog[filter].name;
+}
+function renderSwitchList() {
+  const query = $('#switchSearch').value.toLocaleLowerCase();
+  $('#switchList').innerHTML = store.profiles.filter(p => `${p.name} ${catalog[p.platform].name}`.toLocaleLowerCase().includes(query)).map(p => profileMarkup(p, true)).join('') || '<p class="empty">没有匹配的账号</p>';
 }
 function renderInspector() {
   const p = store.active, template = templates[p.template], proxy = proxyChoices[p.proxy];
   $('#inspectorContent').innerHTML = `
-    <div class="identity-card"><span class="avatar">${escape(p.name.slice(0, 1))}</span><div><strong>${escape(p.name)}</strong><p>${platforms[p.platform].name} · 独立档案</p></div></div>
+    <div class="identity-card"><span class="avatar">${escape(p.name.slice(0, 1))}</span><div><strong>${escape(p.name)}</strong><p>${escape(catalog[p.platform].name)} · 独立档案</p></div></div>
     <span class="pill">◇ 配置预览 · 尚未检测真实环境</span>
     <section class="inspect-section" style="margin-top:16px"><h3>平台与会话<button class="text-button" data-action="reset-login">演示重新登录</button></h3><dl>${row('登录状态', `${stateLabels[p.state]} · 演示`)}${row('档案 ID', p.id, true)}${row('会话边界', '当前 profile 的用户数据目录')}</dl><small class="note">运行状态与登录状态分开显示。切换账号保留页面，不等于退出登录。</small></section>
     <section class="inspect-section"><h3>代理连接<button class="text-button" data-action="edit">编辑</button></h3><dl>${row('绑定代理', proxy.name)}${row('协议', proxy.protocol)}${row('地址', proxy.address, true)}${row('出口检测', '未执行真实检测')}${row('WebRTC', {auto:'自动', tcp_only:'仅 TCP', block:'阻止'}[p.webrtc])}</dl></section>
@@ -207,13 +476,13 @@ function renderTabs() {
   $('#address').textContent = p.tabs.find(t => t.id === p.activeTab).url;
 }
 function loginContent(p) {
-  const service = platforms[p.platform];
+  const service = catalog[p.platform];
   const plans = {
     whatsapp: { title:'把客户沟通，留在这个窗口。', intro:'关联已有 WhatsApp 账号，继续处理消息。', steps:['在手机 WhatsApp 中打开「已关联设备」。','选择关联设备，并扫描官方网页显示的二维码。','完成关联后，回到当前档案继续工作。'] },
     telegram: { title:'你的社群，在同一个工作区。', intro:'使用 Telegram 官方 WebK 页面授权当前设备。', steps:['在已登录的 Telegram 客户端打开设备设置。','按官方页面提示扫描二维码并确认授权。','如果要求额外验证，继续在官方页面完成。'] },
     facebook: { title:'品牌运营，从一个账号开始。', intro:'在本档案的 Facebook 官方网页中完成登录。', steps:['打开 Facebook 官方登录页面。','按照页面提供的方式登录账号。','若出现双重验证或身份确认，保留原页面继续操作。'] },
   };
-  let {title, intro, steps} = plans[p.platform];
+  let {title, intro, steps} = plans[p.platform] || { title: '在独立档案中继续你的工作。', intro: `为 ${service.name} 配置独立的浏览器环境。`, steps: ['确认当前档案的代理和设备配置。','在网站原始页面中完成登录及额外验证。','切换账号保留各自的页面、会话与草稿。'] };
   let buttons = `<button class="button primary" data-action="state" data-state="verifying">演示：下一步验证 →</button><button class="button" data-action="state" data-state="connected">演示：已完成登录</button>`;
   if (p.state === 'expired') {
     title = '二维码已过期，重新获取即可。'; intro = '演示中的过期提示不代表账号失效，也不会清理此档案。';
@@ -237,26 +506,29 @@ function loginContent(p) {
   }
   if (p.platform === 'telegram' && p.state === 'qr') buttons += '<button class="button" data-action="state" data-state="login">演示：使用手机号</button>';
   const qr = ['qr', 'expired'].includes(p.state);
-  return `<div class="login-layout"><div><div class="eyebrow">${service.name.toUpperCase()} / ${stateLabels[p.state]}</div><h1>${title}</h1><p>${intro}</p><ol class="steps">${steps.map(s => `<li>${s}</li>`).join('')}</ol><div class="login-actions">${buttons}</div></div>${qr ? `<div class="qr-illustration"><span class="scan-glyph" aria-hidden="true">⌗</span><strong>${p.state === 'expired' ? '授权过期示意' : '扫码授权示意'}</strong><small>非二维码 · 不可扫码</small></div>` : '<div class="auth-illustration" aria-hidden="true">◇<small>官方页面完成验证</small></div>'}</div><div class="flow-foot">此处为流程示意。正式产品显示完整官方网页，并保留其弹窗、权限与登录步骤；不会用此卡片代替真实登录页面。</div>`;
+  return `<div class="login-layout"><div><div class="eyebrow">${escape(service.name.toUpperCase())} / ${stateLabels[p.state]}</div><h1>${escape(title)}</h1><p>${escape(intro)}</p><ol class="steps">${steps.map(s => `<li>${s}</li>`).join('')}</ol><div class="login-actions">${buttons}</div></div>${qr ? `<div class="qr-illustration"><span class="scan-glyph" aria-hidden="true">⌗</span><strong>${p.state === 'expired' ? '授权过期示意' : '扫码授权示意'}</strong><small>非二维码 · 不可扫码</small></div>` : '<div class="auth-illustration" aria-hidden="true">◇<small>官方页面完成验证</small></div>'}</div><div class="flow-foot">此处为流程示意。正式产品显示完整官方网页，并保留其弹窗、权限与登录步骤；不会用此卡片代替真实登录页面。</div>`;
 }
 function connectedContent(p) {
+  if (catalog[p.platform].custom) return `<div class="fb-dashboard"><div class="eyebrow">CUSTOM APP / 配置流程演示</div><h1>${escape(catalog[p.platform].name)}</h1><p>当前档案：${escape(p.name)}</p><div class="config-summary"><strong>网站入口</strong><p>${escape(catalog[p.platform].url)}</p></div><p>此处演示自定义应用的档案配置及切换。真实网站页面、登录和会话承载将在浏览器内核接入后显示。</p><button class="button" data-action="edit">查看代理与指纹</button></div>`;
   if (p.platform === 'facebook') return `<div class="fb-dashboard"><div class="eyebrow">FACEBOOK / WORKSPACE PREVIEW</div><h1>品牌运营，各有归属。</h1><p>当前为「${escape(p.name)}」档案。主页、消息和商务工具在同一身份下使用；切换档案时保留各自的登录环境。</p><div class="metrics"><div class="metric"><span>主页动态 · 示例</span><strong>12</strong><small>待处理内容</small></div><div class="metric"><span>消息 · 示例</span><strong>8</strong><small>近期会话</small></div><div class="metric"><span>通知 · 示例</span><strong>3</strong><small>需要关注</small></div></div><div class="login-actions"><button class="button primary" data-action="notify" data-message="正式产品将在当前档案打开 Meta Business Suite；此处仅展示工作流。">商务工具入口示意 ↗</button><button class="button" data-action="edit">查看账号环境</button></div></div>`;
   const tg = p.platform === 'telegram';
   return `<div class="chat-layout"><aside class="chat-list" aria-label="演示会话列表"><div class="chat-list-label">${tg ? '社群与消息' : '近期会话'}<span>示例</span></div><div class="chat-item selected"><span class="avatar">${tg ? 'G' : 'AL'}</span><div><strong>${tg ? 'Growth Community' : 'Alex Lee'}</strong><p>${tg ? '欢迎加入我们的社群' : '请问今天可以发货吗？'}</p></div></div><div class="chat-item"><span class="avatar">MK</span><div><strong>Marketing Team</strong><p>明天的内容已准备好</p></div></div><div class="chat-item"><span class="avatar">JL</span><div><strong>Jamie Liu</strong><p>好的，谢谢！</p></div></div></aside><section class="conversation" aria-label="会话预览"><div class="conversation-head"><span class="status-dot"></span>${tg ? 'Growth Community' : 'Alex Lee'}<small>示例会话</small></div><div class="messages"><p class="day">今天 · 演示内容</p><div class="bubble">${tg ? '欢迎来到社群，新一周的活动已更新。' : '你好，请问这笔订单今天可以发货吗？'}<time>09:41</time></div><div class="bubble out">${tg ? '收到，我稍后会在这里同步进展。' : '可以的，我们会在发货后同步物流信息。'}<time>09:42 ✓✓</time></div><div class="bubble">${tg ? '好的，谢谢你的支持。' : '太好了，谢谢！'}<time>09:43</time></div></div><div class="composer"><input id="draft" aria-label="演示消息草稿" value="${escape(p.draft)}" placeholder="输入草稿，切换档案后仍保留…"><button class="button soft" data-action="notify" data-message="草稿已保留在本档案的演示内存中，未发送任何消息。">仅保留草稿</button></div></section></div>`;
 }
 function renderViewport() {
-  const p = store.active, service = platforms[p.platform];
-  $('#viewport').innerHTML = `<div class="service-page"><header class="platform-header"><div class="platform-brand">${mark(p.platform)}${service.name}<span style="font-weight:400;color:#6f8173">/ ${escape(p.name)}</span></div><span class="preview-tag">界面示意</span></header>${p.state === 'connected' ? connectedContent(p) : loginContent(p)}</div>`;
+  const p = store.active, service = catalog[p.platform];
+  $('#viewport').innerHTML = `<div class="service-page"><header class="platform-header"><div class="platform-brand">${mark(p.platform)}${escape(service.name)}<span style="font-weight:400;color:#6f8173">/ ${escape(p.name)}</span></div><span class="preview-tag">界面示意</span></header>${p.state === 'connected' ? connectedContent(p) : loginContent(p)}</div>`;
   $('#viewport').scrollTop = 0;
 }
 function render() {
   const p = store.active;
-  renderProfiles(); renderTabs(); renderInspector(); renderViewport();
+  renderServices(); renderProfiles(); renderTabs(); renderInspector(); renderViewport();
   $('#sessionStatus').textContent = `${stateLabels[p.state]} · 演示`;
-  $('#sessionPlatform').textContent = platforms[p.platform].name;
+  $('#sessionPlatform').textContent = catalog[p.platform].name;
   $('#statusDot').className = `status-dot ${p.state === 'connected' ? '' : p.state === 'offline' ? 'offline' : 'pending'}`;
-  $('#scenario').innerHTML = platforms[p.platform].states.map(s => `<option value="${s}"${s === p.state ? ' selected' : ''}>${stateLabels[s]}</option>`).join('');
+  $('#scenario').innerHTML = catalog[p.platform].states.map(s => `<option value="${s}"${s === p.state ? ' selected' : ''}>${stateLabels[s]}</option>`).join('');
   $('#contextLabel').textContent = `${p.name} · ${proxyChoices[p.proxy].name}`;
+  $('#domainLabel').textContent = catalog[p.platform].custom ? '自定义网站' : '官方域名';
+  applyLayout();
 }
 function openEditor() {
   const p = store.active;
@@ -265,10 +537,44 @@ function openEditor() {
   for (const key of ['name','proxy','template','timezone','language','webrtc','canvas','notes']) $('#edit' + key[0].toUpperCase() + key.slice(1)).value = p[key];
   $('#editError').textContent = ''; $('#editDialog').showModal();
 }
-function openAdd() { $('#addName').value = ''; $('#addError').textContent = ''; $('#addPlatform').value = filter === 'all' ? 'whatsapp' : filter; $('#addDialog').showModal(); }
-$('#profiles').addEventListener('click', e => { const button = e.target.closest('[data-profile]'); if (button) { store.select(button.dataset.profile); document.body.classList.remove('profiles-open'); render(); } });
-document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => { filter = button.dataset.filter; $('#search').value = ''; if (filter !== 'all') { const p = store.profiles.find(p => p.platform === filter); if (p) store.select(p.id); } render(); }));
+function fillConfigChoices(prefix) {
+  $('#' + prefix + 'Proxy').innerHTML = Object.entries(proxyChoices).map(([id, v]) => `<option value="${id}">${v.name}</option>`).join('');
+  $('#' + prefix + 'Template').innerHTML = Object.entries(templates).map(([id, v]) => `<option value="${id}">${v.name}</option>`).join('');
+}
+function updateAddSummary() {
+  const proxy = proxyChoices[$('#addProxy').value], template = templates[$('#addTemplate').value];
+  $('#addConfigSummary').innerHTML = `<strong>${escape(template.name)}</strong><p>${escape(template.ua)} · ${escape(template.gpu)} · ${escape(template.screen)}</p><small>${escape(proxy.protocol)} · ${escape(proxy.address)} · 示例配置，未检测出口</small>`;
+}
+function openAdd(platform) {
+  $('#addPlatform').innerHTML = Object.entries(catalog).map(([key, service]) => `<option value="${key}">${escape(service.name)}</option>`).join('');
+  $('#addPlatform').value = Object.hasOwn(catalog, platform) ? platform : filter === 'all' ? 'whatsapp' : filter;
+  $('#addName').value = ''; $('#addError').textContent = '';
+  fillConfigChoices('add'); $('#addProxy').value = 'direct'; $('#addTemplate').value = 'windows';
+  $('#addTimezone').value = proxyChoices.direct.zone; $('#addLanguage').value = proxyChoices.direct.language;
+  $('#addWebrtc').value = 'auto'; $('#addCanvas').value = 'auto';
+  updateAddSummary(); $('#addDialog').showModal();
+}
+function selectProfile(id) {
+  store.select(id); drawers.profiles = false; drawers.inspector = false;
+  if ($('#switchDialog').open) $('#switchDialog').close();
+  render();
+}
+$('#profiles').addEventListener('click', e => {
+  const edit = e.target.closest('[data-edit-profile]'), button = e.target.closest('[data-profile]');
+  if (edit) { selectProfile(edit.dataset.editProfile); openEditor(); }
+  else if (button) selectProfile(button.dataset.profile);
+});
+$('#switchList').addEventListener('click', e => { const button = e.target.closest('[data-profile]'); if (button) selectProfile(button.dataset.profile); });
+$('#servicesPanel').addEventListener('click', e => {
+  const button = e.target.closest('[data-filter]'); if (!button) return;
+  filter = button.dataset.filter; $('#search').value = ''; $('#accountView').value = 'all';
+  if (filter !== 'all') { const p = store.profiles.find(p => p.platform === filter); if (p) store.select(p.id); }
+  layout.setRegion('profiles', true); drawers.profiles = window.innerWidth < 760; saveLayout(); render();
+});
 $('#search').addEventListener('input', renderProfiles);
+$('#accountView').addEventListener('change', renderProfiles);
+$('#accountSort').addEventListener('change', renderProfiles);
+$('#switchSearch').addEventListener('input', renderSwitchList);
 $('#tabs').addEventListener('click', e => { const close = e.target.closest('[data-close-tab]'), tab = e.target.closest('[data-tab]'); if (close) store.closeTab(close.dataset.closeTab); else if (tab) store.selectTab(tab.dataset.tab); else return; renderTabs(); renderViewport(); });
 $('#addTab').addEventListener('click', () => { store.addTab(); renderTabs(); });
 $('#scenario').addEventListener('change', e => { store.setState(e.target.value); render(); });
@@ -278,8 +584,9 @@ document.addEventListener('click', e => {
   const action = e.target.closest('[data-action]'); if (!action) return;
   switch (action.dataset.action) {
     case 'edit': openEditor(); break;
+    case 'add': openAdd(); break;
     case 'state': store.setState(action.dataset.state); render(); break;
-    case 'reset-login': store.setState(platforms[store.active.platform].start); render(); break;
+    case 'reset-login': store.setState(catalog[store.active.platform].start); render(); break;
     case 'notify': notify(action.dataset.message); break;
   }
 });
@@ -290,15 +597,155 @@ $('#editForm').addEventListener('submit', e => {
   try { store.updateConfig(patch); $('#editDialog').close(); render(); notify('演示配置已保存 · 尚未写入真实档案'); } catch (error) { $('#editError').textContent = error.message; }
 });
 $('#addForm').addEventListener('submit', e => {
-  e.preventDefault(); try { store.addProfile($('#addName').value, $('#addPlatform').value); filter = 'all'; $('#search').value = ''; $('#addDialog').close(); render(); } catch (error) { $('#addError').textContent = error.message; }
+  e.preventDefault();
+  const config = {};
+  for (const key of ['proxy', 'template', 'timezone', 'language', 'webrtc', 'canvas']) config[key] = $('#add' + key[0].toUpperCase() + key.slice(1)).value.trim();
+  try { store.addProfile($('#addName').value, $('#addPlatform').value, config); filter = 'all'; $('#search').value = ''; $('#accountView').value = 'all'; $('#addDialog').close(); drawers.profiles = false; render(); notify('演示档案已创建 · 已应用所选环境配置'); } catch (error) { $('#addError').textContent = error.message; }
 });
-$('#newProfile').addEventListener('click', openAdd); $('#addAccount').addEventListener('click', openAdd);
+$('#newProfile').addEventListener('click', () => openAdd()); $('#addAccount').addEventListener('click', () => openAdd());
+$('#switchAdd').addEventListener('click', () => { $('#switchDialog').close(); openAdd(); });
+$('#addProxy').addEventListener('change', () => { const proxy = proxyChoices[$('#addProxy').value]; $('#addTimezone').value = proxy.zone; $('#addLanguage').value = proxy.language; updateAddSummary(); });
+$('#addTemplate').addEventListener('change', updateAddSummary);
 $('#sources').addEventListener('click', () => $('#sourceDialog').showModal());
-$('#hideInspector').addEventListener('click', () => { document.body.classList.add('inspector-hidden'); document.body.classList.remove('inspector-open'); });
-$('#showInspector').addEventListener('click', () => { document.body.classList.remove('inspector-hidden'); document.body.classList.add('inspector-open'); });
-$('#profileMenu').addEventListener('click', () => document.body.classList.toggle('profiles-open'));
+$('#hideInspector').addEventListener('click', () => hideRegion('inspector'));
+$('#showInspector').addEventListener('click', () => showPanel('inspector'));
+$('#profileMenu').addEventListener('click', () => {
+  if (window.innerWidth < 760) { if (drawers.profiles) hideRegion('profiles'); else showPanel('profiles'); }
+  else if (layout.visible('profiles')) hideRegion('profiles'); else showPanel('profiles');
+});
 $('#refresh').addEventListener('click', () => { renderViewport(); notify('已刷新演示视图 · 登录状态仍由场景选择器控制'); });
 $('#home').addEventListener('click', () => { store.selectTab(store.active.tabs[0].id); renderTabs(); renderViewport(); });
+function saveLayout() {
+  try { localStorage.setItem(storageKey, JSON.stringify(layout.snapshot())); storageAvailable = true; }
+  catch { storageAvailable = false; }
+}
+function applyLayout() {
+  const columns = layout.columns(window.innerWidth), root = document.documentElement;
+  const mapping = { titlebar: '.titlebar', header: '.header', services: '#servicesPanel', profiles: '#profilesPanel', inspector: '#inspectorPanel', tabs: '.tabs-bar', address: '.address-row', session: '.session-bar', footer: '.workspace-footer' };
+  for (const [key, selector] of Object.entries(mapping)) {
+    const drawer = key === 'profiles' ? window.innerWidth < 760 : key === 'inspector' ? window.innerWidth < 1120 : false;
+    $(selector).id ||= `region-${key}`;
+    $(selector).hidden = !layout.visible(key) || (drawer && !drawers[key]);
+    const checkbox = $(`[data-region="${key}"]`);
+    if (checkbox) checkbox.checked = layout.regions[key];
+  }
+  root.style.setProperty('--titlebar-size', layout.visible('titlebar') ? '28px' : '0px');
+  root.style.setProperty('--header-size', layout.visible('header') ? '60px' : '0px');
+  root.style.setProperty('--rail-size', `${columns.rail}px`);
+  root.style.setProperty('--profiles-size', `${columns.profiles}px`);
+  root.style.setProperty('--inspector-size', `${columns.inspector}px`);
+  root.style.setProperty('--profiles-divider', columns.profiles ? '6px' : '0px');
+  root.style.setProperty('--inspector-divider', columns.inspector ? '6px' : '0px');
+  root.style.setProperty('--drawer-top', `${(layout.visible('titlebar') ? 28 : 0) + (layout.visible('header') ? 60 : 0)}px`);
+  document.body.classList.toggle('focus-mode', layout.focus);
+  document.body.classList.toggle('footer-hidden', !layout.visible('footer'));
+  document.body.classList.toggle('compact-accounts', layout.density === 'compact');
+  document.body.classList.toggle('profiles-drawer', drawers.profiles && window.innerWidth < 760 && layout.visible('profiles'));
+  document.body.classList.toggle('inspector-drawer', drawers.inspector && window.innerWidth < 1120 && layout.visible('inspector'));
+  for (const panel of ['profiles', 'inspector']) {
+    $('#' + panel + 'Resize').hidden = !columns[panel];
+    $('#' + panel + 'Resize').setAttribute('aria-valuenow', String(columns[panel] || layout.widths[panel]));
+    $('#' + panel + 'Width').value = layout.widths[panel];
+    $('#' + panel + 'WidthValue').textContent = `${layout.widths[panel]} px`;
+  }
+  $('#accountDensity').value = layout.density;
+  $('#focusMode').textContent = layout.focus ? '↙ 退出专注' : '⤢ 专注';
+  $('#focusMode').setAttribute('aria-pressed', String(layout.focus));
+  $('#layoutFocus').textContent = layout.focus ? '↙ 退出专注模式' : '⤢ 进入专注模式';
+  $('#profileMenu').setAttribute('aria-expanded', String(!$('#profilesPanel').hidden));
+  $('#showInspector').setAttribute('aria-expanded', String(!$('#inspectorPanel').hidden));
+  $('#layoutStorageStatus').textContent = storageAvailable ? '仅记住区域显示、面板宽度和列表密度；不保存账号数据。' : '本机存储不可用；布局仅在本次页面中保留。';
+}
+function hideRegion(key) {
+  layout.setRegion(key, false);
+  if (Object.hasOwn(drawers, key)) drawers[key] = false;
+  saveLayout(); applyLayout(); $('#layoutSettings').focus();
+}
+function showPanel(key) {
+  layout.setRegion(key, true); drawers[key] = true;
+  const other = key === 'profiles' ? 'inspector' : 'profiles'; drawers[other] = false;
+  saveLayout(); applyLayout();
+}
+function toggleFocus() {
+  layout.focus = !layout.focus;
+  drawers.profiles = false; drawers.inspector = false;
+  applyLayout();
+}
+function openServiceLibrary() {
+  $('#serviceSearch').value = ''; $('#customServiceForm').reset(); $('#customServiceError').textContent = '';
+  renderServiceLibrary(); $('#serviceDialog').showModal();
+}
+function renderServiceLibrary() {
+  const query = $('#serviceSearch').value.toLocaleLowerCase();
+  $('#serviceCatalog').innerHTML = Object.entries(catalog).filter(([, p]) => `${p.name} ${p.url}`.toLocaleLowerCase().includes(query)).map(([key, p]) => `<article class="service-card">${mark(key)}<div><h3>${escape(p.name)}</h3><p>${escape(new URL(p.url).hostname)}</p><small>${store.profiles.filter(profile => profile.platform === key).length} 个档案 · ${p.custom ? '自定义网站' : '已添加平台'}</small></div><button class="button" data-add-service-account="${key}" aria-label="添加 ${escape(p.name)} 账号">＋ 账号</button></article>`).join('') || '<p class="empty">没有匹配的平台，可在下方添加自定义网站。</p>';
+}
+function initializeLayout() {
+  $('#regionOptions').innerHTML = Object.entries(regionLabels).map(([key, label]) => `<label class="region-option"><span>${label}</span><input type="checkbox" data-region="${key}" aria-label="显示${label}" aria-controls="${({services:'servicesPanel', profiles:'profilesPanel', inspector:'inspectorPanel'})[key] || `region-${key}`}"></label>`).join('');
+  $('#regionOptions').addEventListener('change', e => {
+    const key = e.target.dataset.region; if (!key) return;
+    layout.setRegion(key, e.target.checked);
+    if (Object.hasOwn(drawers, key)) drawers[key] = e.target.checked;
+    saveLayout(); applyLayout();
+  });
+  document.addEventListener('click', e => {
+    const button = e.target.closest('[data-hide-region]'); if (button) hideRegion(button.dataset.hideRegion);
+  });
+  $('#layoutSettings').addEventListener('click', () => { applyLayout(); $('#layoutDialog').showModal(); });
+  $('#focusMode').addEventListener('click', toggleFocus);
+  $('#layoutFocus').addEventListener('click', () => { $('#layoutDialog').close(); toggleFocus(); });
+  $('#layoutReset').addEventListener('click', () => { layout.reset(); drawers.profiles = false; drawers.inspector = false; saveLayout(); applyLayout(); notify('已恢复默认布局'); });
+  $('#accountDensity').addEventListener('change', e => { layout.density = e.target.value; saveLayout(); applyLayout(); });
+  $('#quickAccounts').addEventListener('click', () => { $('#switchSearch').value = ''; renderSwitchList(); $('#switchDialog').showModal(); });
+  $('#addService').addEventListener('click', openServiceLibrary);
+  $('#serviceSearch').addEventListener('input', renderServiceLibrary);
+  $('#serviceCatalog').addEventListener('click', e => {
+    const button = e.target.closest('[data-add-service-account]'); if (!button) return;
+    $('#serviceDialog').close(); openAdd(button.dataset.addServiceAccount);
+  });
+  $('#customServiceForm').addEventListener('submit', e => {
+    e.preventDefault();
+    try {
+      const key = store.addService($('#customServiceName').value, $('#customServiceUrl').value);
+      renderServices(); $('#serviceDialog').close(); openAdd(key);
+    } catch (error) { $('#customServiceError').textContent = error.message; }
+  });
+  for (const panel of ['profiles', 'inspector']) {
+    const handle = $('#' + panel + 'Resize'), [min, max, initial] = panelLimits[panel];
+    let drag;
+    const resize = width => { layout.resize(panel, width); saveLayout(); applyLayout(); };
+    $('#' + panel + 'Width').addEventListener('input', e => resize(Number(e.target.value)));
+    handle.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault(); handle.focus(); handle.setPointerCapture(e.pointerId);
+      drag = { x: e.clientX, width: layout.columns(window.innerWidth)[panel] };
+      document.body.classList.add('is-resizing');
+    });
+    handle.addEventListener('pointermove', e => {
+      if (drag) { const delta = (e.clientX - drag.x) * (panel === 'profiles' ? 1 : -1); layout.resize(panel, drag.width + delta); applyLayout(); }
+    });
+    const stop = () => { if (!drag) return; drag = undefined; document.body.classList.remove('is-resizing'); saveLayout(); };
+    handle.addEventListener('pointerup', stop); handle.addEventListener('pointercancel', stop); handle.addEventListener('lostpointercapture', stop);
+    handle.addEventListener('dblclick', () => resize(initial));
+    handle.addEventListener('keydown', e => {
+      const direction = panel === 'profiles' ? 1 : -1, amount = e.shiftKey ? 40 : 16;
+      const values = { ArrowLeft: layout.columns(window.innerWidth)[panel] - amount * direction, ArrowRight: layout.columns(window.innerWidth)[panel] + amount * direction, Home: min, End: max };
+      if (Object.hasOwn(values, e.key)) { e.preventDefault(); resize(values[e.key]); }
+    });
+  }
+  document.addEventListener('keydown', e => {
+    if (document.querySelector('dialog[open]')) return;
+    if (e.key === 'Escape') {
+      if (layout.focus) { e.preventDefault(); toggleFocus(); }
+      else { drawers.profiles = false; drawers.inspector = false; applyLayout(); }
+    }
+  });
+  window.addEventListener('resize', () => { drawers.profiles = false; drawers.inspector = false; applyLayout(); });
+  new ResizeObserver(entries => {
+    const { width, height } = entries[0].contentRect;
+    $('#viewSize').textContent = `${Math.round(width)} × ${Math.round(height)}`;
+  }).observe($('#viewport'));
+}
+initializeLayout();
 render();
 
 })();

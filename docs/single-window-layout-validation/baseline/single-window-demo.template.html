@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#edf4ee">
+  <title>ShardX · 社交账号工作台</title>
+  <link rel="stylesheet" href="./single-window-demo.css">
+</head>
+<body>
+  <a class="skip-link" href="#viewport">跳至平台内容</a>
+  <div class="app">
+    <div class="titlebar"><div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div><span>ShardX · 单窗口社交工作台</span><small>设计预览 / 2026.11</small></div>
+    <header class="header">
+      <div class="brand"><span class="brand-mark">S</span>ShardX <small>WORKSPACE</small></div>
+      <span class="breadcrumb">增长团队 / <strong>社交账号工作台</strong></span>
+      <div class="header-actions"><span class="demo-label">演示数据 · 不连接真实账号</span><button class="button" id="sources">调研与依据 ↗</button><button class="button primary" id="newProfile">＋ 添加账号</button></div>
+    </header>
+    <div class="shell">
+      <nav class="services" aria-label="平台筛选">
+        <button class="service-button active" data-filter="all" title="全部账号" aria-label="全部账号" aria-pressed="true">▦</button>
+        <button class="service-button" data-filter="whatsapp" title="WhatsApp" aria-label="WhatsApp 平台" aria-pressed="false"><span class="service-mark whatsapp">W</span></button>
+        <button class="service-button" data-filter="facebook" title="Facebook" aria-label="Facebook 平台" aria-pressed="false"><span class="service-mark facebook" style="--service:#356cc1">f</span></button>
+        <button class="service-button" data-filter="telegram" title="Telegram" aria-label="Telegram 平台" aria-pressed="false"><span class="service-mark telegram" style="--service:#2986ae">↗</span></button>
+        <button class="service-button rail-bottom" id="profileMenu" title="查看账号列表" aria-label="查看账号列表">☷</button>
+      </nav>
+      <aside class="profiles" aria-label="账号档案">
+        <div class="profiles-head"><h2 id="profileHeading">全部账号</h2><span class="count" id="profileCount">4</span></div>
+        <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="搜索账号" placeholder="搜索账号或平台"></label>
+        <div class="group-label">MY ACCOUNTS / 账号档案</div>
+        <div class="profile-list" id="profiles"></div>
+        <div class="profile-foot"><button class="button" id="addAccount">＋ 新建独立档案</button><p>每个账号关联一个浏览器档案。<br>代理与指纹配置随档案切换。</p></div>
+      </aside>
+      <main class="main" aria-label="活动账号工作区">
+        <div class="tabs-bar"><div class="tabs" id="tabs" role="tablist" aria-label="当前档案标签"></div><button class="icon-btn add-tab" id="addTab" aria-label="新建档案标签">＋</button></div>
+        <div class="address-row"><div class="nav-tools"><button class="icon-btn" id="home" aria-label="返回平台首页">⌂</button><button class="icon-btn" id="refresh" aria-label="刷新演示视图">↻</button></div><div class="address"><span aria-hidden="true">◇</span><span class="address-value" id="address"></span><em>官方域名</em></div><button class="icon-btn inspector-toggle" id="showInspector" aria-label="查看代理和指纹配置">☷</button></div>
+        <div class="session-bar"><span class="status-dot" id="statusDot"></span><span class="session-title" id="sessionStatus"></span><span id="sessionPlatform"></span><label for="scenario" style="margin-left:auto;font-size:9px">场景演示</label><select id="scenario" aria-label="切换登录演示状态"></select></div>
+        <section class="viewport-shell"><div class="viewport" id="viewport" tabindex="-1"></div></section>
+        <footer class="workspace-footer"><span id="contextLabel"></span><span>单窗口 · 按档案保留标签与草稿</span></footer>
+      </main>
+      <aside class="inspector" aria-label="当前档案配置">
+        <div class="inspector-head"><strong>档案与会话</strong><button class="icon-btn" id="hideInspector" aria-label="收起配置面板">›</button></div>
+        <div class="inspector-content" id="inspectorContent"></div>
+      </aside>
+    </div>
+  </div>
+  <dialog id="editDialog" aria-labelledby="editHeading">
+    <form id="editForm">
+      <div class="dialog-header"><strong id="editHeading">编辑演示档案</strong><button class="icon-btn" type="button" data-close="editDialog" aria-label="关闭编辑">×</button></div>
+      <div class="dialog-body">
+        <label class="field">档案名称<input id="editName" required maxlength="50"></label>
+        <div class="field-row"><label class="field">代理绑定<select id="editProxy"></select></label><label class="field">设备指纹模板<select id="editTemplate"></select></label></div>
+        <div class="field-row"><label class="field">时区（IANA）<input id="editTimezone" required></label><label class="field">语言<input id="editLanguage" required></label></div>
+        <div class="field-row"><label class="field">WebRTC<select id="editWebrtc"><option value="auto">自动</option><option value="tcp_only">仅 TCP</option><option value="block">阻止</option></select></label><label class="field">Canvas<select id="editCanvas"><option value="auto">自动噪声</option><option value="real">真实</option></select></label></div>
+        <label class="field">备注<textarea id="editNotes" maxlength="500"></textarea></label>
+        <p class="dialog-note">设备模板将同步更新 UA、WebGL 和屏幕概要。演示只修改内存，刷新后重置；真实档案保存沿用现有接口及版本校验。</p>
+        <p id="editError" class="form-error" role="alert"></p>
+      </div>
+      <div class="dialog-footer"><button class="button" type="button" data-close="editDialog">取消</button><button class="button primary" type="submit">保存演示配置</button></div>
+    </form>
+  </dialog>
+  <dialog id="addDialog" aria-labelledby="addHeading">
+    <form id="addForm">
+      <div class="dialog-header"><strong id="addHeading">添加社交账号档案</strong><button class="icon-btn" type="button" data-close="addDialog" aria-label="关闭添加账号">×</button></div>
+      <div class="dialog-body"><label class="field">平台<select id="addPlatform"><option value="whatsapp">WhatsApp</option><option value="facebook">Facebook</option><option value="telegram">Telegram</option></select></label><label class="field">档案名称<input id="addName" placeholder="例如：北美 · 客户服务 02" required maxlength="50"></label><p class="dialog-note">新档案将进入相应平台的登录引导。平台登录在正式产品的官方页面内完成；此原型不采集账号、密码或验证码。</p><p id="addError" class="form-error" role="alert"></p></div>
+      <div class="dialog-footer"><button class="button" type="button" data-close="addDialog">取消</button><button class="button primary" type="submit">创建演示档案</button></div>
+    </form>
+  </dialog>
+  <dialog id="sourceDialog" aria-labelledby="sourceHeading">
+    <div class="dialog-header"><strong id="sourceHeading">设计参考与官方资料</strong><button class="icon-btn" data-close="sourceDialog" aria-label="关闭调研资料">×</button></div>
+    <div class="dialog-body">
+      <p class="dialog-note">核对日期：2026-11-26。以下链接用于查阅资料；演示中的登录状态由场景选择器驱动，未进行真实登录检测。</p>
+      <ul class="resources-list">
+        <li><a href="https://ferdium.org/" target="_blank" rel="noopener noreferrer">Ferdium · 服务与工作区</a><p>参考服务侧栏、同一平台多个账号、工作区组织方式。</p></li>
+        <li><a href="https://rambox.app/features/" target="_blank" rel="noopener noreferrer">Rambox · Workspaces / Multi-login</a><p>参考按工作区组织服务、区分会话与配置。</p></li>
+        <li><a href="https://faq.whatsapp.com/1317564962315842" target="_blank" rel="noopener noreferrer">WhatsApp · How to link a device</a><p>采用关联设备引导；实际二维码由官方网页生成。</p></li>
+        <li><a href="https://www.facebook.com/help/148233965247823" target="_blank" rel="noopener noreferrer">Facebook · Two-factor authentication</a><p>保留官方登录及额外验证界面。</p></li>
+        <li><a href="https://telegram.org/apps" target="_blank" rel="noopener noreferrer">Telegram · 官方 WebA / WebK</a> · <a href="https://core.telegram.org/api/qr-login" target="_blank" rel="noopener noreferrer">二维码授权流程</a><p>考虑扫码、授权过期、额外验证和断线状态。</p></li>
+      </ul>
+    </div>
+    <div class="dialog-footer"><button class="button primary" data-close="sourceDialog">返回工作台</button></div>
+  </dialog>
+  <div class="toast" id="notice" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="./single-window-demo.mjs"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+[
+  {
+    "phase": "BASELINE",
+    "command": [
+      "/Users/macbock/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node",
+      "--test",
+      "docs/tests/single-window-model.test.mjs"
+    ],
+    "input": "existing 8 model tests before layout changes",
+    "stdout": "✔ switching profiles preserves each profile’s tabs, configuration, state and draft (0.917625ms)\n✔ new profiles enter platform specific login state and do not inherit existing sessions (0.986834ms)\n✔ session states are platform-specific; bad updates cannot change the previous state (0.1585ms)\n✔ closing active or inactive tabs selects a valid sibling and never removes the last tab (0.330875ms)\n✔ cross-profile and missing tab identifiers are rejected without state changes (0.146792ms)\n✔ invalid configuration is rejected atomically before any field is assigned (39.226333ms)\n✔ same-platform accounts own distinct arrays, identifiers and configuration (0.210291ms)\n✔ a new workspace resets demo-only state (0.075834ms)\nℹ tests 8\nℹ suites 0\nℹ pass 8\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 107.698708\n",
+    "stderr": "",
+    "exit_status": 0
+  }
+]
