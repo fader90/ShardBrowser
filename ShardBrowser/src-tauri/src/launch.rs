@@ -331,7 +331,7 @@ mod embedded_extension_tests {
         assert!(settings.contains("\"profileId\":\"profile-a\""));
         assert!(settings.contains("runtime-token-12345678901234567890"));
         assert_eq!(manifest["name"], "niuniu 浏览器提醒");
-        assert_eq!(manifest["version"], "1.2.0");
+        assert_eq!(manifest["version"], "1.2.1");
         for permission in ["notifications", "tabs"] {
             assert!(manifest["permissions"].as_array().unwrap().iter()
                 .any(|value| value == permission));

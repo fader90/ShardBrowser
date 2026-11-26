@@ -1,4 +1,5 @@
-import { Alert } from "@proxyshard/shardx-ui-kit";
+import { createPortal } from "react-dom";
+import { Alert, getOverlayContainer } from "@proxyshard/shardx-ui-kit";
 import { useToastStore } from "../../shared/model/toast";
 
 /// Global toast stack — UI-kit Alerts fed by the zustand toast store.
@@ -6,7 +7,7 @@ export function ToastHost() {
   const items = useToastStore((s) => s.items);
   const dismiss = useToastStore((s) => s.dismiss);
   if (items.length === 0) return null;
-  return (
+  return createPortal(
     <div className="pointer-events-none fixed bottom-6 right-6 z-300 flex flex-col-reverse gap-3">
       {items.map((t) => (
         <div
@@ -22,6 +23,7 @@ export function ToastHost() {
           </Alert>
         </div>
       ))}
-    </div>
+    </div>,
+    getOverlayContainer(),
   );
 }

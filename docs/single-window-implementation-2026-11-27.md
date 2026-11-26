@@ -17,7 +17,7 @@
 | 新旧版隔离 | identifier `com.niuniu.launcher.singlewindow`；config/data/runtime 使用 `niuniu-single-window`；默认 API 40326；开发 1422/HMR1423 | Rust 目录重叠、符号链接和原配置保留测试；显式 API 端口保留 |
 | 兼容回迁 | 已应用 `8f9fef5` 和 `302e1b7`，分别落成 `d326ef3`、`e7c125a` | 桌面 Rust、Node/Python/Rust SDK 回归 |
 | 部署分型 | `scripts/lib/extension-variant.mjs` 静态解析配置，不执行设置文件；同步前验证三条路由及站点权限 | 正式 10 包检查通过；192 包误投 10 检查被拒绝 |
-| 独立打包 | `scripts/package-single-window-preview.mjs`；显式插件输入、分型、平台；输出新目录并记录哈希，完成后恢复源码内打包资源 | macOS/Windows `--check` 均通过；本轮未生成安装包 |
+| 独立打包 | `scripts/package-single-window-preview.mjs`；显式插件输入、分型、平台；输出新目录并记录哈希，完成后恢复源码内打包资源 | macOS/Windows `--check` 均通过；macOS arm64 lan-10 已生成并实测独立预览 DMG，原生视口验收仍待完成 |
 
 工作台配置摘要表示“已保存”，进程运行与平台登录分开；没有平台登录证据时显示未知。原生网页视口明确标为待接入。现有独立窗口启动/停止仍调用原实现。
 
@@ -39,6 +39,8 @@
 当前仓库是 Tauri launcher 和 SDK，`launch.rs` 启动独立 Chromium 进程，`runtime.rs` 下载已编译内核。源码调查没有找到 patched Chromium 的 NSView/HWND child-view 创建、跨进程承载 ABI 或相应内核工程。`cdp.rs`/LiveView 是 CDP 画面传输及输入转发，并非原生视口。
 
 本日续作已交付可运行的[原生承载探针及实测记录](native-host-probe-2026-11-27.md)：固定 `158.0.8127.36 / build 4`，在完整内核副本和全新 A/B 档案上实际观测到两个独立浏览器顶层窗口，另有一个诊断宿主。四次原生窗口激活、合成页面连续性和同源存储隔离通过；没有执行未落实 ABI 的视图挂载。源内核与插件哈希保持不变，三个测试进程正常退出。Windows x64 原生诊断程序已交叉编译，桌面运行尚待验证。当前仍不具备进入真实工作台视口接入的条件。
+
+随后完成[macOS 功能修复与实机回归](macos-functional-validation-2026-11-27.md)：修复原生配置弹窗中的浮层、配置加载竞争、通知诊断空节点、空指纹绑定 ZIP 导出、未激活授权到期显示和失败测试进程清理。Rust 174 项、前端 76 项、原型模型 15 项通过；真实内核通知 E2E 另有 1 项通过。最终 macOS 包完成真实编辑、ZIP 导出/合并导入、未选档案保留、退出重开与本地 API Cookie/代理绑定回归；原生网页承载和真实业务账号继续单独待验收。
 
 1. 取得与现有指纹内核一致的原生承载接口或可构建的内核源码；完成 macOS arm64 与 Windows x64 的两档案视图切换实验。
 2. 验证同一顶层窗口、输入法/焦点、缩放、弹窗归属、下载/权限、扩展弹出页及崩溃恢复；保持每档案独立 user-data、代理和指纹。

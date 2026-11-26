@@ -48,6 +48,7 @@ export function WorkspacePage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const editor = useRef<HTMLDialogElement>(null);
   const editorTrigger = useRef<HTMLElement | null>(null);
+  const confirmingClose = useRef(false);
   const active = store.profiles.find((p) => p.id === activeId) ?? null;
   const proxy = store.proxies.find((p) => p.id === active?.proxy_id);
   const template = store.fingerprints.find((p) => p.id === config?.gpu_preset_id);
@@ -96,11 +97,11 @@ export function WorkspacePage() {
   }, [activeId, active?.proxy_id, store.profiles, detailVersion]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setFocus(false);
+      if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && !drawerOpen) setFocus(false);
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, []);
+  }, [drawerOpen]);
   useEffect(() => {
     if (!drawerOpen || !editor.current) return;
     const dialog = editor.current;
@@ -119,16 +120,19 @@ export function WorkspacePage() {
     if (saving || drawerOpen) return;
     setActiveId(id);
   };
-  const openEditor = async (create = false) => {
+  const openEditor = (create = false) => {
     editorTrigger.current = document.activeElement as HTMLElement | null;
     if (create) store.newProfile();
-    else if (active) await store.expand(active.id);
+    else if (active && store.expanded !== active.id) void store.expand(active.id);
     if (useProfile.getState().expanded) setDrawerOpen(true);
   };
   const closeEditor = async () => {
-    if (saving) return;
-    if (await confirmModal({ message: t("workspace.discardDraft") }) !== true) return;
-    store.cancelEdit(); setDrawerOpen(false);
+    if (saving || confirmingClose.current) return;
+    confirmingClose.current = true;
+    try {
+      if (await confirmModal({ message: t("workspace.discardDraft") }) !== true) return;
+      store.cancelEdit(); setDrawerOpen(false);
+    } finally { confirmingClose.current = false; }
   };
   const saveEditor = async () => {
     if (saving) return;
@@ -248,10 +252,15 @@ export function WorkspacePage() {
         <button aria-pressed={focus} onClick={() => setFocus((value) => !value)}>{focus ? t("workspace.exitFocus") : t("workspace.focus")}</button>
       </div>
       {drawerOpen && <dialog ref={editor} className="ws-editor" aria-labelledby="workspace-editor-title"
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && event.nativeEvent.isComposing) {
+            event.preventDefault(); event.stopPropagation();
+          }
+        }}
         onCancel={(event) => { event.preventDefault(); void closeEditor(); }}>
         <header className="ws-pane-heading"><div><h2 id="workspace-editor-title">{t("workspace.edit")}</h2><p>{t("workspace.savedOnly")}</p></div><button disabled={saving} onClick={() => void closeEditor()}>{t("workspace.close")}</button></header>
         <fieldset disabled={saving}>
-          {store.draft && <InlineEditor draft={store.draft} setDraft={store.setDraft} proxies={store.proxies} fingerprints={store.fingerprints} onSave={() => void saveEditor()} onCancel={() => void closeEditor()} />}
+          {store.draft ? <InlineEditor draft={store.draft} setDraft={store.setDraft} proxies={store.proxies} fingerprints={store.fingerprints} onSave={() => void saveEditor()} onCancel={() => void closeEditor()} /> : <p role="status">{t("workspace.loading")}</p>}
         </fieldset>
         {saving && <p role="status">{t("workspace.saving")}</p>}
       </dialog>}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { cn } from '@/lib/cn'
 import { CloseIcon } from '@/lib/icons'
+import { getOverlayContainer } from '@/lib/overlay'
 
 export type ModalProps = {
   open: boolean
@@ -41,10 +42,14 @@ export default function Modal({
   }, [open])
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const onKey = (e: KeyboardEvent) => {
+      if (!open || e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
+      e.preventDefault()
+      onClose()
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, open])
 
   useEffect(() => {
     document.body.style.overflow = open ? 'hidden' : ''
@@ -55,7 +60,7 @@ export default function Modal({
 
   if (!mounted || !render) return null
 
-  const target = document.getElementById('portal-root') ?? document.body
+  const target = getOverlayContainer()
 
   return createPortal(
     <div

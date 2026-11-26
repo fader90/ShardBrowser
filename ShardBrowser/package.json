@@ -19,7 +19,8 @@
     "tauri": "tauri",
     "check:i18n": "node scripts/check-i18n.mjs",
     "test:profile-transfer": "node --test scripts/tests/profile-selection.test.mjs scripts/tests/workspace-transfer.test.mjs",
-    "test:workspace": "node --test scripts/tests/profile-compat.test.mjs scripts/tests/profile-editor-race.test.mjs scripts/tests/workspace-state.test.mjs scripts/tests/workspace-dom.test.mjs scripts/tests/extension-variant.test.mjs",
+    "test:workspace": "node --test scripts/tests/profile-compat.test.mjs scripts/tests/profile-editor-race.test.mjs scripts/tests/workspace-state.test.mjs scripts/tests/workspace-dom.test.mjs scripts/tests/license-status.test.mjs scripts/tests/extension-variant.test.mjs",
+    "test:macos": "node --test scripts/tests/workspace-webkit.test.mjs",
     "probe:native-host": "node scripts/probe-native-host.mjs",
     "test:native-host": "node --test scripts/tests/native-host-probe.test.mjs",
     "test:notifications": "node --test scripts/tests/unread-count.test.cjs scripts/tests/notification-bridge.test.cjs scripts/tests/browser-unread-native.test.mjs"

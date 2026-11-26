@@ -114,6 +114,57 @@ fn merge(zip: &Path, target: &Fixture, overwrite: bool) -> Result<ImportReport> 
 }
 
 #[test]
+fn empty_optional_bindings_roundtrip_without_changing_source_or_inline_fingerprint() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    let mut stored = source.stored("profile-A");
+    stored.meta.proxy_id = Some(String::new());
+    stored.meta.gpu_preset_id = Some(String::new());
+    source.write(true, "profiles/profile-A.json", &serde_json::to_vec(&stored).unwrap());
+    let original = fs::read(source.data.join("profiles/profile-A.json")).unwrap();
+    let zip = source.export(&["profile-A"]);
+    let validation = validate_archive(&zip).unwrap();
+    let preview = preview_from_validation(&validation);
+    assert_eq!(preview.profiles, 1);
+    let exported = contents(&zip, &validation).unwrap();
+    assert!(exported.proxies.is_empty());
+    assert!(exported.fingerprints.is_empty());
+    let target = Fixture::new();
+    merge(&zip, &target, false).unwrap();
+    let imported = target.stored("profile-A");
+    assert_eq!(imported.meta.proxy_id, None);
+    assert_eq!(imported.meta.gpu_preset_id, None);
+    assert_eq!(imported.config, stored.config);
+    assert_eq!(fs::read(source.data.join("profiles/profile-A.json")).unwrap(), original);
+    assert_eq!(
+        fs::read(target.data.join("user-data/profile-A/Default/History")).unwrap(),
+        b"synthetic-history-profile-A"
+    );
+}
+
+#[test]
+fn unsafe_optional_bindings_still_reject_export() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    for id in ["../escape", " ", "bad/name"] {
+        for fingerprint in [false, true] {
+            let mut stored = source.stored("profile-A");
+            stored.meta.proxy_id = None;
+            stored.meta.gpu_preset_id = None;
+            if fingerprint {
+                stored.meta.gpu_preset_id = Some(id.into());
+            } else {
+                stored.meta.proxy_id = Some(id.into());
+            }
+            source.write(true, "profiles/profile-A.json", &serde_json::to_vec(&stored).unwrap());
+            let path = source.root.join("invalid.zip");
+            assert!(export_at(&path, &source.config, &source.data, &["profile-A".into()]).is_err());
+            assert!(!path.exists());
+        }
+    }
+}
+
+#[test]
 fn stale_extension_bindings_do_not_block_selected_zip_or_change_source_profiles() {
     let source = Fixture::new();
     source.dependencies();

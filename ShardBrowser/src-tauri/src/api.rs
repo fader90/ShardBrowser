@@ -1329,6 +1329,14 @@ mod tests {
         let result = tokio::time::timeout(std::time::Duration::from_secs(90),
             tokio::process::Command::new(node).arg(driver).arg(&root).arg(pid.to_string()).output()).await;
         tracker.kill(&id).await.unwrap();
+        // kill only queues shutdown. Keep this runtime alive until the
+        // monitor has reaped the browser, including failed-driver paths.
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            while tracker.is_running(&id) {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }).await.expect("test browser must exit before the test runtime");
+        println!("Browser cleanup completed: pid={pid}, running={}", tracker.is_running(&id));
         server_control.abort();
         server.abort();
         let output = result.unwrap().unwrap();

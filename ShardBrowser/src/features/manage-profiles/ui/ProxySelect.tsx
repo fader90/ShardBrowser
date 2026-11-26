@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Button, Input, cn } from "@proxyshard/shardx-ui-kit";
+import { Button, Input, cn, getOverlayContainer } from "@proxyshard/shardx-ui-kit";
 import { AddIcon, ChevronDownIcon } from "../../../shared/icons";
 import { toast } from "../../../shared/model/toast";
 import { NetworkCheckControl, proxyBulkParse, proxySave, type ProxyEntry } from "../../../entities/proxy";
@@ -64,7 +64,12 @@ export function ProxySelect({
   const close = () => { setOpen(false); setCreating(false); setQ(""); };
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      e.preventDefault();
+      close();
+      trigger.current?.focus();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
@@ -177,7 +182,7 @@ export function ProxySelect({
           <div className="fixed inset-0 z-[999]" onClick={close} />
           {body}
         </>,
-        document.body,
+        getOverlayContainer(),
       )}
     </>
   );

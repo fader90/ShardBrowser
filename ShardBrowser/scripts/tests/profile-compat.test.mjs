@@ -81,6 +81,17 @@ test("new profiles still derive complete defaults from the selected template", (
   assert.deepEqual(saved._meta.extensions, []);
 });
 
+test("profiles without library bindings save absent dependencies and retain inline fingerprint data", () => {
+  for (const original of [undefined, { ...stored(), _meta: { id: "legacy", proxy_id: "", gpu_preset_id: "" } }]) {
+    const form = fromStored(original);
+    const saved = toStored(form, null);
+    assert.equal(saved._meta.proxy_id, null);
+    assert.equal(saved._meta.gpu_preset_id, null);
+    assert.equal(saved.navigator.user_agent, form.user_agent);
+    if (original) assert.equal(saved.navigator.custom_claim, "keep");
+  }
+});
+
 test("unrelated edits retain existing noise seeds, tuning and custom vector properties", () => {
   const original = stored();
   original.noise.webgl = { enabled: true, seed: 763, intensity: 0.003, custom: "preserve" };

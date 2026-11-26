@@ -24,7 +24,10 @@ function render(result) {
   byId("pid").textContent = native.pid || "—";
   byId("counts").textContent = `${native.requestedCount ?? "—"} / ${native.appliedCount ?? "—"}`;
   byId("windows").textContent = disconnected ? "尚未连接"
-    : `${native.windowCount ?? 0} 个窗口（最小化 ${native.minimizedWindows ?? 0}）；旧覆盖层清理成功 ${native.overlayApplied ?? 0}，失败 ${native.overlayFailed ?? 0}；闪烁请求 ${native.flashRequests ?? 0}`;
+    : native.platform === "macos" ? "macOS Dock 图标通道；送达状态以浏览器原生回执为准"
+      : native.platform === "windows" || native.windowCount > 0
+        ? `${native.windowCount ?? 0} 个窗口（最小化 ${native.minimizedWindows ?? 0}）；旧覆盖层清理成功 ${native.overlayApplied ?? 0}，失败 ${native.overlayFailed ?? 0}；闪烁请求 ${native.flashRequests ?? 0}`
+        : "当前平台尚无窗口回执";
   byId("notification-permission").textContent = disconnected ? "尚未检查" : result.notificationPermission || "不可用";
   const tabs = result.tabStates || [];
   byId("tab-states").textContent = `${tabs.length} 个 WhatsApp 标签；冻结 ${tabs.filter(tab => tab.frozen).length}，已丢弃 ${tabs.filter(tab => tab.discarded).length}`;

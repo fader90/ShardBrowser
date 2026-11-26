@@ -85,6 +85,8 @@ test("full environment dialog reuses the existing editor and account binding", a
   const trigger = button("Full environment settings");
   trigger.focus();
   await click(trigger);
+  assert.ok(host.querySelector("dialog[open]"), "editor opens while the stored configuration is loading");
+  assert.equal(select("Quick account switch").disabled, true, "a pending edit cannot race an account switch");
   await act(async () => { pending.get("Alpha").resolve({ ...raw("Alpha"), _meta: { id: "Alpha", extensions: ["existing-tool"], proxy_id: "original-proxy" } }); });
   const dialog = host.querySelector("dialog[open]");
   assert.ok(dialog, "editor opens in the same document");

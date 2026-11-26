@@ -61,6 +61,11 @@ impl Contents {
             "临时配置不能迁移 / Temporary profiles cannot be transferred"
         );
         stored.meta.id = id.clone();
+        // Older editors wrote "" when no library entry was selected. Treat
+        // only that sentinel as absent, preserving inline fingerprint data
+        // and strict path validation for every nonempty dependency ID.
+        stored.meta.proxy_id = stored.meta.proxy_id.filter(|id| !id.is_empty());
+        stored.meta.gpu_preset_id = stored.meta.gpu_preset_id.filter(|id| !id.is_empty());
         if let Some(id) = &stored.meta.proxy_id {
             safe_id(id)?;
             self.proxies.insert(id.clone());

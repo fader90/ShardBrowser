@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { cn } from '@/lib/cn'
 import { CheckIcon, ChevronDownIcon, SearchIcon } from '@/lib/icons'
+import { getOverlayContainer } from '@/lib/overlay'
 
 export type SelectOption = {
   label: string
@@ -113,7 +114,13 @@ export default function Select({
       if (triggerRef.current?.contains(t) || dropdownRef.current?.contains(t)) return
       close()
     }
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return
+      e.preventDefault()
+      e.stopPropagation()
+      close()
+      triggerRef.current?.focus()
+    }
 
     window.addEventListener('scroll', reposition, true)
     window.addEventListener('resize', reposition)
@@ -189,7 +196,7 @@ export default function Select({
               )}
             </ul>
           </div>,
-          document.body,
+          getOverlayContainer(),
         )
       : null
 

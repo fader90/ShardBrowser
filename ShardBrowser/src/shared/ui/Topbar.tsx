@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Breadcrumb, Input } from "@proxyshard/shardx-ui-kit";
 import { SearchIcon } from "../icons";
 import { useT } from "../i18n";
-import { licenseDomainLabel, licensePing, licenseStatus, licenseStateText, type LicenseStatus } from "../../entities/license";
+import { licenseDomainLabel, licenseExpiryText, licensePing, licenseStatus, licenseStateText, type LicenseStatus } from "../../entities/license";
 
 /// Page header — UI-kit Breadcrumb + search Input.
 export function Topbar({ crumbs, search, onSearch }: { crumbs: string[]; search: string; onSearch: (v: string) => void }) {
@@ -23,7 +23,7 @@ export function Topbar({ crumbs, search, onSearch }: { crumbs: string[]; search:
     window.addEventListener("license-changed", check);
     return () => { gone = true; window.clearInterval(timer); window.removeEventListener("license-changed", check); };
   }, []);
-  const expiry = license?.expires_at === null ? t("license.permanent") : license?.expires_at ? new Date(license.expires_at * 1000).toLocaleDateString() : "—";
+  const expiry = licenseExpiryText(license, value => new Date(value * 1000).toLocaleDateString());
   const licenseUnavailable = license?.state === "revoked";
   const licenseDomain = licenseDomainLabel(license?.server_url || "");
   return (

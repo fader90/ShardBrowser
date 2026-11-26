@@ -118,7 +118,7 @@ impl Session {
             && acknowledged_count == Some(u64::from(requested_count))
             && acknowledged_generation == Some(self.generation)
             && overlay_delivery_complete(&fields, cfg!(target_os = "windows"));
-        serde_json::json!({ "pid": pid, "requestedCount": requested_count,
+        serde_json::json!({ "platform": std::env::consts::OS, "pid": pid, "requestedCount": requested_count,
             "generation": self.generation, "nativeReady": valid, "applied": applied,
             "appliedCount": if valid { acknowledged_count } else { None },
             "windowCount": fields.get("windows").copied().unwrap_or(0),

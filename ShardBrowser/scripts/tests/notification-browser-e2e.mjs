@@ -75,6 +75,9 @@ async function evaluateWorker(expression, target = worker) {
 }
 try {
   await until(() => evaluate('document.getElementById("counts")?.textContent.includes("/")'), 'Diagnostics page did not render');
+  assert.equal(await evaluate('document.getElementById("error").textContent'), '');
+  assert.match(await evaluate('document.getElementById("windows").textContent'), /macOS Dock/);
+  assert.match(await evaluate('document.getElementById("tab-states").textContent'), /0 个 WhatsApp 标签/);
   assert.match(await evaluate('document.getElementById("whatsapp").textContent'), /尚未检测到/);
   await evaluate('document.getElementById("delay").checked = false; document.getElementById("count").value = 3; document.getElementById("apply").click()');
   await until(() => evaluate('document.getElementById("counts").textContent === "3 / 3"'), 'Simulation count did not reach native browser');
@@ -108,8 +111,8 @@ try {
   await fs.writeFile(path.join(root, 'diagnostics-disconnected.png'), Buffer.from(disconnected.data, 'base64'));
   const bridgeDirectory = path.join(root, 'ShardXWhatsAppNotificationBridge');
   const manifestPath = path.join(bridgeDirectory, 'manifest.json');
-  const nextVersion = '1.1.3';
   const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+  const nextVersion = manifest.version.replace(/\d+$/, patch => String(Number(patch) + 1));
   manifest.version = nextVersion;
   await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   await fs.writeFile(path.join(bridgeDirectory, 'bundle-version.txt'), `${nextVersion}\n`);

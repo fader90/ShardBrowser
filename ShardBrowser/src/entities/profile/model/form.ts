@@ -128,9 +128,9 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null): any {
     ...(base._meta || {}),
     id: f.id,
     rev: f.rev,
-    proxy_id: f.proxy_id,
+    proxy_id: f.proxy_id || null,
     last_launched_at: base._meta?.last_launched_at ?? null,
-    gpu_preset_id: f.gpu_preset_id,
+    gpu_preset_id: f.gpu_preset_id || null,
     // Absent, not empty: that is what "derive it" means on disk.
     ...(f.color ? { color: f.color } : {}),
     extensions: f.extensions,

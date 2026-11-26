@@ -6,7 +6,7 @@ const test = require('node:test');
 const directory = process.env.NIUNIU_NOTIFICATION_BRIDGE_DIR || path.resolve(__dirname, '../../src-tauri/browser-extension/shardx-notification-bridge');
 const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'));
 test('manifest grants required system toast and background tab visibility capabilities', () => {
-  assert.equal(manifest.version, '1.2.0');
+  assert.equal(manifest.version, '1.2.1');
   assert.ok(manifest.permissions.includes('notifications'));
   assert.ok(manifest.permissions.includes('tabs'));
   assert.ok(manifest.host_permissions.includes('https://web.whatsapp.com/*'));
@@ -16,7 +16,7 @@ function harness(initial = {}) {
   let message, alarm, removed, updated, clicked;
   let stored = structuredClone(initial);
   let now = 100000;
-  let bundleVersion = '1.2.0';
+  let bundleVersion = manifest.version;
   let reloads = 0;
   const createdAlarms = [];
   const sent = [];
@@ -28,7 +28,7 @@ function harness(initial = {}) {
   let browserTabs = [];
   let notificationClicked;
   const chrome = {
-    runtime: { id: 'extension-id', getURL: value => `chrome-extension://extension-id/${value}`, getManifest: () => ({ version: '1.2.0' }), reload: () => reloads++, onMessage: { addListener: fn => message = fn } },
+    runtime: { id: 'extension-id', getURL: value => `chrome-extension://extension-id/${value}`, getManifest: () => ({ version: manifest.version }), reload: () => reloads++, onMessage: { addListener: fn => message = fn } },
     storage: { session: { get: async () => structuredClone(stored), set: async value => Object.assign(stored, structuredClone(value)) } },
     alarms: { create: async (...args) => createdAlarms.push(args), clear: async () => {}, onAlarm: { addListener: fn => alarm = fn } },
     tabs: { create: async value => sent.push(value), query: async () => structuredClone(browserTabs), update: async (id, value) => sent.push({ tabUpdate: id, value }), onRemoved: { addListener: fn => removed = fn }, onUpdated: { addListener: fn => updated = fn } },
@@ -68,7 +68,7 @@ test('updated unpacked bundle reloads itself without chrome://extensions interac
   const updateAlarm = h.createdAlarms.find(([name]) => name === 'shardx-extension-update-check');
   assert.equal(updateAlarm?.[1]?.periodInMinutes, 1);
   assert.equal(h.reloads(), 0);
-  h.bundleVersion('1.2.1');
+  h.bundleVersion(manifest.version.replace(/\d+$/, patch => String(Number(patch) + 1)));
   h.updateCheck();
   await tick();
   assert.equal(h.reloads(), 1);
@@ -178,10 +178,12 @@ test('a fresh successful status clears a previous transport failure without clai
   assert.equal(result.delivery.ok, false);
 });
 test('diagnostics UI separates disconnected, failed simulation and native module states', async () => {
-  const nodes = new Map();
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM(fs.readFileSync(path.join(directory, 'diagnostics.html'), 'utf8'));
   function node(id) {
-    if (!nodes.has(id)) nodes.set(id, { textContent: '', addEventListener() {} });
-    return nodes.get(id);
+    const element = dom.window.document.getElementById(id);
+    assert.ok(element, `diagnostics.html must contain the rendered field: ${id}`);
+    return element;
   }
   const context = vm.createContext({ document: { getElementById: node },
     chrome: { runtime: { sendMessage: (_message, callback) => callback({ ok: false, error: 'test initializing' }) } },
@@ -202,6 +204,13 @@ test('diagnostics UI separates disconnected, failed simulation and native module
   assert.equal(node('service').textContent, '连接正常');
   assert.equal(node('native').textContent, 'native module load failed');
   assert.match(node('test-state').textContent, /模拟未送达/);
+  context.render({ ok: true, native: { platform: 'macos', nativeReady: true, applied: true } });
+  assert.match(node('windows').textContent, /macOS Dock/);
+  assert.equal(node('test-state').textContent, '真实模式：模拟未运行');
+  assert.equal(node('tab-states').textContent, '0 个 WhatsApp 标签；冻结 0，已丢弃 0');
+  context.render({ ok: true, native: { platform: 'windows', windowCount: 2, overlayApplied: 2 } });
+  assert.match(node('windows').textContent, /2 个窗口/);
+  dom.window.close();
 });
 
 test('new unread creates one Windows system popup and same count does not spam', async () => {

@@ -27,6 +27,13 @@ export function licenseDomainLabel(server: string): string {
   }
 }
 
+export function licenseExpiryText(status: LicenseStatus | null, format: (value: number) => string): string {
+  if (typeof status?.expires_at === "number") return format(status.expires_at);
+  return status?.state === "active" && status.can_launch && status.last_verified_at != null
+    ? t("license.permanent")
+    : "—";
+}
+
 export function licenseStateText(state: LicenseStatus["state"]): string {
   switch (state) {
     case "active": return t("license.state.active");

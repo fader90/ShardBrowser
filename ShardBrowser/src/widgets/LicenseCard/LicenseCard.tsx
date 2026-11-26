@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@proxyshard/shardx-ui-kit";
-import { licenseActivate, licenseDomainLabel, licensePing, licenseRefresh, licenseStatus, licenseStateText, type LicenseStatus } from "../../entities/license";
+import { licenseActivate, licenseDomainLabel, licenseExpiryText, licensePing, licenseRefresh, licenseStatus, licenseStateText, type LicenseStatus } from "../../entities/license";
 import { Field } from "../../shared/ui/Field";
 import { CopyField } from "../../shared/ui/CopyField";
 import { useT, useLang } from "../../shared/i18n";
@@ -67,7 +67,7 @@ export function LicenseCard() {
         <p className="m-0 font-semibold text-text-strong-950">{info ? licenseStateText(info.state) : t("license.loading")}</p>
         {!server.trim() && <p role="alert" className="mb-0 mt-2 text-error-base">{t("license.serverUnconfigured")}</p>}
         {info?.last_verified_at && <dl className="mb-0 grid grid-cols-[auto_1fr] gap-x-5 gap-y-1">
-          <dt>{t("license.expiry")}</dt><dd className="m-0">{info.expires_at === null ? t("license.permanent") : date(info.expires_at)}</dd>
+          <dt>{t("license.expiry")}</dt><dd className="m-0">{licenseExpiryText(info, date)}</dd>
           <dt>{t("license.lastVerified")}</dt><dd className="m-0">{date(info.last_verified_at)}</dd>
           <dt>{t("license.upstreamProxy")}</dt><dd className="m-0">{info.upstream_proxy_enabled ? t("license.upstreamEnabled", { count: info.upstream_proxy_count }) : t("license.upstreamDisabled")}</dd>
         </dl>}
