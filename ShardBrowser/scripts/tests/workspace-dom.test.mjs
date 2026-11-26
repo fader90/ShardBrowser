@@ -11,6 +11,7 @@ const { JSDOM } = createRequire(import.meta.url)("jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/" });
 for (const key of ["window", "document", "localStorage", "HTMLElement", "HTMLDialogElement", "Event", "KeyboardEvent", "MouseEvent"]) globalThis[key] = dom.window[key];
 Object.defineProperty(globalThis, "navigator", { value: dom.window.navigator, configurable: true });
+window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
 HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
@@ -18,7 +19,7 @@ const directory = await mkdtemp(fileURLToPath(new URL(".workspace-dom-", import.
 test.after(() => rm(directory, { recursive: true, force: true }));
 const sourceRoot = fileURLToPath(new URL("../../src/", import.meta.url));
 const result = await build({
-  stdin: { contents: `export { WorkspacePage } from './pages/workspace/index'; export { useProfile } from './entities/profile'; export { useNav } from './shared/model/navigation'; export { useLang } from './shared/i18n';`, resolveDir: sourceRoot, loader: "tsx" },
+  stdin: { contents: `export { WorkspacePage } from './pages/workspace/index'; export { useWorkspace } from './pages/workspace/state'; export { AppShell } from './widgets/AppShell/AppShell'; export { ThemeProvider } from '@proxyshard/shardx-ui-kit'; export { useProfile } from './entities/profile'; export { useNav } from './shared/model/navigation'; export { useLang } from './shared/i18n';`, resolveDir: sourceRoot, loader: "tsx" },
   bundle: true, write: false, format: "esm", platform: "node", packages: "external", loader: { ".css": "empty" }, jsx: "automatic",
   plugins: [{ name: "test-only-native-ipc", setup(builder) {
     builder.onResolve({ filter: /^@proxyshard\/shardx-ui-kit$/ }, () => ({ path: fileURLToPath(import.meta.resolve("@proxyshard/shardx-ui-kit")) }));
@@ -28,7 +29,11 @@ const result = await build({
 });
 const modulePath = join(directory, "workspace.mjs");
 await writeFile(modulePath, result.outputFiles[0].text);
-const { WorkspacePage, useProfile, useNav, useLang } = await import(pathToFileURL(modulePath).href);
+const { WorkspacePage, useWorkspace, AppShell, ThemeProvider, useProfile, useNav, useLang } = await import(pathToFileURL(modulePath).href);
+function Frame() {
+  const { layout, focused } = useWorkspace();
+  return React.createElement(ThemeProvider, null, React.createElement(AppShell, { navigationHidden: focused || !layout.navigation, focused }, React.createElement(WorkspacePage)));
+}
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const pending = new Map();
 const raw = (id) => ({ name: id, _meta: { id }, navigator: { user_agent: `${id}-agent` } });
@@ -50,7 +55,7 @@ const select = (label) => host.querySelector(`select[aria-label="${label}"]`);
 test("real workspace switches accounts, rejects stale details and restores hidden panels", async () => {
   useLang.getState().setLang("en");
   useProfile.setState({ profiles, proxies: [], fingerprints: [], status: "ready", init: async () => {}, startProcessPolling: () => () => {} });
-  await act(async () => root.render(React.createElement(WorkspacePage)));
+  await act(async () => root.render(React.createElement(Frame)));
   assert.equal(host.querySelector("h2").textContent, "Alpha");
   const switcher = select("Quick account switch");
   assert.ok(switcher);
@@ -64,10 +69,10 @@ test("real workspace switches accounts, rejects stale details and restores hidde
   await click(host.querySelector(".ws-pane-heading button"));
   assert.equal(accountPane(), null);
   await click(button("Focus"));
-  assert.equal(host.querySelector(".ws-navigation"), null);
+  assert.equal(host.querySelector(".app-navigation"), null);
   assert.ok(select("Quick account switch"));
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
-  assert.ok(host.querySelector(".ws-navigation"));
+  assert.ok(host.querySelector(".app-navigation"));
   assert.equal(accountPane(), null, "focus exit preserves previously hidden panel");
   await click(host.querySelector('nav button[title="Proxies"]'));
   assert.equal(useNav.getState().section, "proxies");
@@ -79,8 +84,9 @@ test("real workspace switches accounts, rejects stale details and restores hidde
 
 test("full environment dialog reuses the existing editor and account binding", async () => {
   const nextRoot = createRoot(host);
+  useWorkspace.setState({ activeId: null });
   useProfile.getState().cancelEdit();
-  await act(async () => nextRoot.render(React.createElement(WorkspacePage)));
+  await act(async () => nextRoot.render(React.createElement(Frame)));
   await act(async () => { pending.get("Alpha").resolve(raw("Alpha")); });
   const trigger = button("Full environment settings");
   trigger.focus();

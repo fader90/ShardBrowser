@@ -17,7 +17,7 @@ const directory = await mkdtemp(fileURLToPath(new URL(".license-status-", import
 test.after(() => rm(directory, { recursive: true, force: true }));
 const result = await build({
   stdin: {
-    contents: "export { Topbar } from './shared/ui/Topbar'; export { LicenseCard } from './widgets/LicenseCard/LicenseCard'; export { useLang } from './shared/i18n';",
+    contents: "export { LicenseStatus } from './widgets/LicenseStatus/LicenseStatus'; export { LicenseCard } from './widgets/LicenseCard/LicenseCard'; export { useLang } from './shared/i18n';",
     resolveDir: fileURLToPath(new URL("../../src/", import.meta.url)), loader: "tsx",
   },
   bundle: true, write: false, format: "esm", platform: "node", packages: "external", jsx: "automatic",
@@ -32,7 +32,7 @@ const result = await build({
 });
 const modulePath = join(directory, "license.mjs");
 await writeFile(modulePath, result.outputFiles[0].text);
-const { Topbar, LicenseCard, useLang } = await import(pathToFileURL(modulePath).href);
+const { LicenseStatus, LicenseCard, useLang } = await import(pathToFileURL(modulePath).href);
 useLang.getState().setLang("en");
 const host = document.getElementById("root");
 const base = {
@@ -56,7 +56,7 @@ test("permanent expiry requires a verified active license in both visible status
     };
     const root = createRoot(host);
     await act(async () => root.render(React.createElement(React.Fragment, null,
-      React.createElement(Topbar, { crumbs: [], search: "", onSearch() {} }),
+      React.createElement(LicenseStatus),
       React.createElement(LicenseCard),
     )));
     try {
@@ -72,11 +72,30 @@ test("finite expiry remains visible for expired licenses", async () => {
   globalThis.__licenseInvoke = async (command) => command === "license_status" ? { ...base, state: "expired", expires_at: expiresAt } : undefined;
   const root = createRoot(host);
   await act(async () => root.render(React.createElement(React.Fragment, null,
-    React.createElement(Topbar, { crumbs: [], search: "", onSearch() {} }),
+    React.createElement(LicenseStatus),
     React.createElement(LicenseCard),
   )));
   assert.ok(host.textContent.includes(new Date(expiresAt * 1000).toLocaleDateString()));
   assert.ok(host.textContent.includes(new Date(expiresAt * 1000).toLocaleString("en-US")));
+  assert.ok(!host.textContent.includes("Permanent"));
+  await act(async () => root.unmount());
+});
+
+test("a late license check cannot overwrite a newer license change in the shared shell", async () => {
+  const pending = [];
+  globalThis.__licenseInvoke = (command) => {
+    if (command === "license_status") return new Promise((resolve) => pending.push(resolve));
+    if (command === "license_ping") return Promise.resolve();
+    throw new Error(`Unexpected IPC: ${command}`);
+  };
+  const root = createRoot(host);
+  await act(async () => root.render(React.createElement(LicenseStatus)));
+  await act(async () => window.dispatchEvent(new Event("license-changed")));
+  assert.equal(pending.length, 2);
+  await act(async () => pending[1]({ ...base, state: "revoked" }));
+  const current = host.textContent;
+  await act(async () => pending[0]({ ...base, state: "active", can_launch: true }));
+  assert.equal(host.textContent, current);
   assert.ok(!host.textContent.includes("Permanent"));
   await act(async () => root.unmount());
 });

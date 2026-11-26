@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Button } from "@proxyshard/shardx-ui-kit";
-import { Topbar } from "../../shared/ui/Topbar";
 import { AddIcon, CloseIcon, DownloadIcon, PlayIcon, StopIcon } from "../../shared/icons";
 import {
   specFor,
@@ -290,12 +289,6 @@ export function ProjectEditor() {
 
   return (
     <section className="flex h-full min-h-0 flex-col">
-      <Topbar
-        crumbs={[t("projectEditor.crumbWorkspace"), t("projectEditor.crumbAutomation"), project.name]}
-        search=""
-        onSearch={() => {}}
-      />
-
       <div className="mb-3.5 flex items-end justify-between gap-4">
         <div className="min-w-0">
           <input

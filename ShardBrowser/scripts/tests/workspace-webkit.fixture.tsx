@@ -7,6 +7,9 @@ import { ConfirmHost } from "./widgets/ConfirmHost/ConfirmHost";
 import { ToastHost } from "./widgets/ToastHost/ToastHost";
 import { useProfile } from "./entities/profile";
 import { useLang } from "./shared/i18n";
+import { ThemeProvider } from "@proxyshard/shardx-ui-kit";
+import { AppShell } from "./widgets/AppShell/AppShell";
+import { useWorkspace } from "./pages/workspace/state";
 
 const checks: string[] = [];
 let phase = "mount";
@@ -54,7 +57,11 @@ const click = async (element: HTMLElement) => {
 const check = (name: string) => checks.push(name);
 useLang.getState().setLang("en");
 const root = createRoot(document.getElementById("root")!);
-root.render(<><WorkspacePage /><ConfirmHost /><ToastHost /></>);
+function Frame() {
+  const { layout, focused } = useWorkspace();
+  return <ThemeProvider><AppShell navigationHidden={focused || !layout.navigation} focused={focused}><WorkspacePage /></AppShell><ConfirmHost /><ToastHost /></ThemeProvider>;
+}
+root.render(<Frame />);
 
 (async () => {
   await until(() => !!button("Full environment settings"), "workspace did not load");

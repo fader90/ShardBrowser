@@ -11,14 +11,18 @@ import { fileURLToPath } from "node:url";
 const execute = promisify(execFile);
 const project = fileURLToPath(new URL("../../", import.meta.url));
 
-test("macOS WebKit: editor portals, discard, focus, save errors and narrow layout", {
+for (const fixture of [
+  { file: "workspace-webkit.fixture.tsx", name: "editor portals, discard, focus, save errors and narrow layout", suffix: "" },
+  { file: "shell-webkit.fixture.tsx", name: "unified frame, all routes, 100 navigation round-trips and theme", suffix: "-shell" },
+]) test(`macOS WebKit: ${fixture.name}`, {
   skip: process.platform !== "darwin" ? "requires macOS WebKit and a desktop session" : false,
   timeout: 60000,
 }, async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "niuniu-workspace-webkit-"));
-  const evidence = process.env.NIUNIU_WEBKIT_EVIDENCE;
+  const evidenceBase = process.env.NIUNIU_WEBKIT_EVIDENCE;
+  const evidence = evidenceBase && (fixture.suffix ? evidenceBase.replace(/\.json$/, "") + fixture.suffix + ".json" : evidenceBase);
   try {
-    const entry = await readFile(new URL("./workspace-webkit.fixture.tsx", import.meta.url), "utf8");
+    const entry = await readFile(new URL(`./${fixture.file}`, import.meta.url), "utf8");
     const bundle = await build({
       stdin: { contents: entry, resolveDir: path.join(project, "src"), loader: "tsx" },
       bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic",
@@ -30,7 +34,7 @@ test("macOS WebKit: editor portals, discard, focus, save errors and narrow layou
         setup(builder) {
           builder.onResolve({ filter: /^@tauri-apps\// }, (args) => ({ path: args.path, namespace: "fixture-ipc" }));
           builder.onLoad({ filter: /.*/, namespace: "fixture-ipc" }, () => ({
-            contents: "export const invoke = (...args) => globalThis.__workspaceInvoke(...args); export const listen = async () => () => {}; export const open = async () => null; export const save = async () => null; export const openPath = async () => {}; export const openUrl = async () => {};",
+            contents: "export const invoke = (...args) => globalThis.__workspaceInvoke(...args); export const listen = async () => () => {}; export const open = async () => null; export const save = async () => null; export const openPath = async () => {}; export const openUrl = async () => {}; export const isTauri = () => false; export const getVersion = async () => { throw new Error('test: no announcement'); }; export const UserAttentionType = {}; export const getCurrentWindow = () => ({});",
             loader: "js",
           }));
         },
@@ -52,7 +56,7 @@ test("macOS WebKit: editor portals, discard, focus, save errors and narrow layou
       result = { stdout: error.stdout || "", stderr: error.stderr || "", code: error.code };
     }
     const report = {
-      platform: process.platform, arch: process.arch, engine: "system WKWebView (launcher UI only)",
+      fixture: fixture.file, platform: process.platform, arch: process.arch, engine: "system WKWebView (launcher UI only)",
       ipc: "test-only deterministic fixtures; production IPC is verified separately",
       command: [host, path.join(directory, "index.html")], ...result,
     };

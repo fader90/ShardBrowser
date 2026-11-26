@@ -31,7 +31,6 @@ export function AutomationPage() {
   const reload = useAutomation((s) => s.reload);
 
   const [name, setName] = useState("");
-  const crumbs = [t("automation.crumbWorkspace"), t("automation.crumbAutomation")];
 
   useEffect(() => { init(); }, [init]);
   // A project created or removed through the HTTP API or MCP writes straight
@@ -41,7 +40,7 @@ export function AutomationPage() {
   if (status === "ready" && !available) {
     return (
       <section className="flex flex-col">
-        <Topbar crumbs={crumbs} search="" onSearch={() => {}} />
+        <Topbar title={t("automation.title")} />
         <div className="rounded-12 bg-bg-white-0 p-8 text-center shadow-[var(--shadow-xs)] ring-1 ring-inset ring-stroke-soft-200">
           <p className="m-0 text-paragraph-sm text-text-soft-400">
             {t("automation.notBuilt")}
@@ -62,16 +61,7 @@ export function AutomationPage() {
 
   return (
     <section className="flex flex-col">
-      <Topbar crumbs={crumbs} search="" onSearch={() => {}} />
-
-      <div className="mb-3.5 flex items-end justify-between gap-4">
-        <div>
-          <h1 className="m-0 text-title-h5 text-text-strong-950">{t("automation.title")}</h1>
-          <p className="m-0 mt-1 max-w-[70ch] text-paragraph-xs text-text-soft-400">
-            {t("automation.intro")}
-          </p>
-        </div>
-      </div>
+      <Topbar title={t("automation.title")} description={t("automation.intro")} />
 
       <div className="mb-3.5 flex items-center gap-2">
         <input

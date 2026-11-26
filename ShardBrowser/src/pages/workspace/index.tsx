@@ -6,37 +6,22 @@ import { proxyLastTest, type ProxyTestSnapshot } from "../../entities/proxy";
 import { useStoreChanged } from "../../shared/hooks/useStoreChanged";
 import { useNav } from "../../shared/model/navigation";
 import { useT } from "../../shared/i18n";
-import type { Section } from "../../shared/types";
+import { Topbar } from "../../shared/ui/Topbar";
+import { AddIcon, GlobeIcon } from "../../shared/icons";
 import { fmtUptime } from "../../shared/lib/utils";
 import { confirmModal } from "../../shared/lib/confirm";
-import { createRequestGate, defaultWorkspaceLayout, parseWorkspaceLayout, WORKSPACE_LAYOUT_KEY, type WorkspaceLayout } from "./model";
+import { createRequestGate, defaultWorkspaceLayout } from "./model";
+import { useWorkspace } from "./state";
 import "./workspace.css";
 
 type WorkspaceInfo = { config_root: string; data_root: string; runtime_root: string; api_port: number; view_transport: string };
-const destinations: { id: Section; key: string; icon: string }[] = [
-  { id: "browsers", key: "sidebar.navBrowsers", icon: "▦" },
-  { id: "proxies", key: "sidebar.navProxies", icon: "⇄" },
-  { id: "fingerprints", key: "sidebar.navFingerprints", icon: "◎" },
-  { id: "extensions", key: "sidebar.navExtensions", icon: "⊞" },
-  { id: "bookmarks", key: "sidebar.navBookmarks", icon: "☆" },
-  { id: "trash", key: "sidebar.navTrash", icon: "♲" },
-  { id: "patchlog", key: "sidebar.navPatchLog", icon: "↗" },
-  { id: "settings", key: "sidebar.navSettings", icon: "⚙" },
-];
-
-function loadLayout() {
-  try { return parseWorkspaceLayout(JSON.parse(localStorage.getItem(WORKSPACE_LAYOUT_KEY) || "null")); }
-  catch { return { ...defaultWorkspaceLayout }; }
-}
 
 export function WorkspacePage() {
   const t = useT();
   const setSection = useNav((s) => s.setSection);
   const store = useProfile();
   const visible = useVisibleProfiles();
-  const [layout, setLayout] = useState(loadLayout);
-  const [focus, setFocus] = useState(false);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const { layout, focused: focus, activeId, setActiveId, setFocused: setFocus, updateLayout, resetLayout } = useWorkspace();
   const [config, setConfig] = useState<ProfileForm | null>(null);
   const [configError, setConfigError] = useState("");
   const [proxyTest, setProxyTest] = useState<ProxyTestSnapshot | null>(null);
@@ -70,9 +55,6 @@ export function WorkspacePage() {
   useEffect(() => {
     if (!store.profiles.some((p) => p.id === activeId)) setActiveId(store.profiles[0]?.id ?? null);
   }, [store.profiles, activeId]);
-  useEffect(() => {
-    try { localStorage.setItem(WORKSPACE_LAYOUT_KEY, JSON.stringify(layout)); } catch { /* preferences remain usable in memory */ }
-  }, [layout]);
   useEffect(() => {
     let cancelled = false;
     invoke<WorkspaceInfo>("workspace_info").then((value) => { if (!cancelled) setInfo(value); }).catch(() => {});
@@ -115,7 +97,6 @@ export function WorkspacePage() {
     if (drawerOpen && !store.expanded) setDrawerOpen(false);
   }, [drawerOpen, store.expanded]);
 
-  const updateLayout = (patch: Partial<WorkspaceLayout>) => setLayout((value) => parseWorkspaceLayout({ ...value, ...patch }));
   const switchAccount = (id: string) => {
     if (saving || drawerOpen) return;
     setActiveId(id);
@@ -176,16 +157,10 @@ export function WorkspacePage() {
   return (
     <section className={`ws-root${focus ? " ws-focused" : ""}`} aria-label={t("workspace.title")}
       style={{ "--ws-accounts": `${layout.accountWidth}px`, "--ws-inspector": `${layout.inspectorWidth}px` } as CSSProperties}>
-      <a href="#workspace-content" className="ws-skip">{t("workspace.skip")}</a>
-      {panels.header && <header className="ws-header">
-        <div><span className="ws-eyebrow">{t("workspace.brand")}</span><h1>{t("workspace.title")}</h1></div>
-        <span className="ws-badge">{t("workspace.preview")}</span>
-        <button onClick={() => void openEditor(true)}>＋ {t("workspace.add")}</button>
-      </header>}
+      {panels.header && <Topbar className="ws-header" title={t("workspace.title")} actions={
+        <button className="ws-header-add" onClick={() => void openEditor(true)}><AddIcon className="size-4" />{t("workspace.add")}</button>
+      } />}
       <div className="ws-body">
-        {panels.navigation && <nav className="ws-navigation" aria-label={t("workspace.management")}>
-          {destinations.map((item) => <button key={item.id} title={t(item.key)} onClick={() => setSection(item.id)}><span aria-hidden="true">{item.icon}</span><small>{t(item.key)}</small></button>)}
-        </nav>}
         {panels.accounts && <aside className="ws-accounts" aria-label={t("workspace.accounts")}>
           <div className="ws-pane-heading"><strong>{t("workspace.accounts")} <span>{store.profiles.length}</span></strong><button aria-label={t("workspace.hideAccounts")} onClick={() => updateLayout({ accounts: false })}>‹</button></div>
           <label className="ws-search"><span>{t("workspace.search")}</span><input value={store.search} onChange={(event) => store.setSearch(event.target.value)} placeholder={t("workspace.searchHint")} /></label>
@@ -206,13 +181,13 @@ export function WorkspacePage() {
           <button className="ws-add" onClick={() => void openEditor(true)}>＋ {t("workspace.add")}</button>
         </aside>}
         {panels.accounts && resizeHandle("accountWidth")}
-        <div className="ws-content" id="workspace-content" tabIndex={-1}>
+        <div className="ws-content" id="workspace-content" tabIndex={-1} data-scroll-region>
           <div className="ws-content-heading"><div><span className="ws-eyebrow">{t("workspace.current")}</span><h2>{active?.name || t("workspace.welcome")}</h2></div>
             {active && <button onClick={() => void openEditor()}>{t("workspace.edit")}</button>}
           </div>
           {store.error && <div role="alert" className="ws-error">{store.error}<button onClick={() => void store.init()}>{t("workspace.retry")}</button></div>}
           {configError && <div role="alert" className="ws-error">{configError}<button onClick={() => setDetailVersion(++detailReload.current)}>{t("workspace.retry")}</button></div>}
-          <div className="ws-engine-note"><span aria-hidden="true">◎</span><div><strong>{t("workspace.nativePending")}</strong><p>{t("workspace.nativeDescription")}</p></div></div>
+          <div className="ws-engine-note"><GlobeIcon className="size-6" aria-hidden="true" /><div><strong>{t("workspace.nativePending")}</strong><p>{t("workspace.nativeDescription")}</p></div></div>
           {active ? <>
             <div className="ws-actions">
               <button className="ws-primary" disabled={store.startBusy.has(active.id)} onClick={() => void store.startStop(active)}>{store.startBusy.has(active.id) ? t("workspace.starting") : store.running[active.id] ? t("workspace.stop") : t("workspace.launch")}</button>
@@ -239,17 +214,19 @@ export function WorkspacePage() {
           {info && <details className="ws-paths"><summary>{t("workspace.isolation")}</summary><dl>{Object.entries({ CONFIG: info.config_root, DATA: info.data_root, RUNTIME: info.runtime_root, API: `127.0.0.1:${info.api_port}` }).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl></details>}
         </aside>}
       </div>
-      {panels.footer && <footer className="ws-footer"><span>{t("workspace.runningCount", { n: runningCount })}</span><span>{t("workspace.savedOnly")}</span></footer>}
-      <div className="ws-dock" aria-label={t("workspace.layout")}>
-        <label><span className="ws-visually-hidden">{t("workspace.switch")}</span><select aria-label={t("workspace.switch")} value={activeId || ""} onChange={(event) => switchAccount(event.target.value)} disabled={drawerOpen}>
-          {!activeId && <option value="">{t("workspace.switch")}</option>}
-          {store.profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
-        </select></label>
-        <details><summary>{t("workspace.layout")}</summary><div className="ws-layout-menu">
-          {regions.map(({ key, label }) => <label key={key}><input type="checkbox" checked={layout[key]} onChange={(event) => updateLayout({ [key]: event.target.checked })} />{label}</label>)}
-          <button onClick={() => { setFocus(false); setLayout({ ...defaultWorkspaceLayout }); }}>{t("workspace.restore")}</button>
-        </div></details>
-        <button aria-pressed={focus} onClick={() => setFocus((value) => !value)}>{focus ? t("workspace.exitFocus") : t("workspace.focus")}</button>
+      <div className="ws-bottom-bar">
+        {panels.footer && <footer className="ws-footer"><span>{t("workspace.runningCount", { n: runningCount })}</span></footer>}
+        <div className="ws-dock" aria-label={t("workspace.layout")}>
+          <label><span className="ws-visually-hidden">{t("workspace.switch")}</span><select aria-label={t("workspace.switch")} value={activeId || ""} onChange={(event) => switchAccount(event.target.value)} disabled={drawerOpen}>
+            {!activeId && <option value="">{t("workspace.switch")}</option>}
+            {store.profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+          </select></label>
+          <details><summary>{t("workspace.layout")}</summary><div className="ws-layout-menu">
+            {regions.map(({ key, label }) => <label key={key}><input type="checkbox" checked={layout[key]} onChange={(event) => updateLayout({ [key]: event.target.checked })} />{label}</label>)}
+            <button onClick={resetLayout}>{t("workspace.restore")}</button>
+          </div></details>
+          <button aria-pressed={focus} onClick={() => setFocus(!focus)}>{focus ? t("workspace.exitFocus") : t("workspace.focus")}</button>
+        </div>
       </div>
       {drawerOpen && <dialog ref={editor} className="ws-editor" aria-labelledby="workspace-editor-title"
         onKeyDown={(event) => {

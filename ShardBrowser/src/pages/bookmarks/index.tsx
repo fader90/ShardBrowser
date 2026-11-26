@@ -99,16 +99,12 @@ export function BookmarksPage() {
 
   return (
     <section className="flex flex-col">
-      <Topbar crumbs={[t("bookmarks.crumbLibrary"), t("bookmarks.crumbBookmarks")]} search={search} onSearch={setSearch} />
-
-      <div className="mb-3.5 flex items-end justify-between gap-4">
-        <div className="flex min-w-0 flex-1 flex-col gap-3.5">
-          <div>
-            <h1 className="m-0 text-title-h5 text-text-strong-950">{t("bookmarks.heading")}</h1>
-            <p className="m-0 mt-1 max-w-[70ch] text-paragraph-xs text-text-soft-400">
-              {t("bookmarks.subtitle")}
-            </p>
-          </div>
+      <Topbar title={t("bookmarks.heading")} description={t("bookmarks.subtitle")} search={search} onSearch={setSearch}
+        actions={<Button variant="primary" mode="filled" size="small"
+          leftIcon={<AddIcon className="size-4" />}
+          onClick={() => setEditing(emptyBookmark(folder === "all" || folder === "__any__" ? "" : folder))}>
+          {t("bookmarks.newButton")}
+        </Button>}>
           <div className="flex flex-wrap gap-1.5">
             {tabs.map((tab) => (
               <button
@@ -126,15 +122,7 @@ export function BookmarksPage() {
               </button>
             ))}
           </div>
-        </div>
-        <Button
-          variant="primary" mode="filled" size="small"
-          leftIcon={<AddIcon className="size-4" />}
-          onClick={() => setEditing(emptyBookmark(folder === "all" || folder === "__any__" ? "" : folder))}
-        >
-          {t("bookmarks.newButton")}
-        </Button>
-      </div>
+      </Topbar>
 
       <div className="overflow-hidden rounded-12 bg-bg-white-0 shadow-[var(--shadow-xs)] ring-1 ring-inset ring-stroke-soft-200">
         {shown.map((b) => (

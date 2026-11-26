@@ -109,16 +109,8 @@ export function ExtensionsPage() {
 
   return (
     <section className="flex flex-col">
-      <Topbar crumbs={[t("extensions.crumbLibrary"), t("extensions.crumbExtensions")]} search={search} onSearch={setSearch} />
-
-      <div className="mb-3.5 flex items-end justify-between gap-4">
-        <div>
-          <h1 className="m-0 text-title-h5 text-text-strong-950">{t("extensions.title")}</h1>
-          <p className="m-0 mt-1 max-w-[70ch] text-paragraph-xs text-text-soft-400">
-            {t("extensions.pageHelp")}
-          </p>
-        </div>
-        <div className="flex flex-none items-center gap-2">
+      <Topbar title={t("extensions.title")} description={t("extensions.pageHelp")} search={search} onSearch={setSearch}
+        actions={<>
           <Button
             variant="neutral" mode="stroke" size="small" disabled={busy}
             leftIcon={<FolderIcon className="size-4" />}
@@ -140,8 +132,7 @@ export function ExtensionsPage() {
           >
             {t("extensions.addFiles")}
           </Button>
-        </div>
-      </div>
+        </>} />
 
       {shown.length === 0 ? (
         <div className="flex flex-col items-center gap-2.5 rounded-lg bg-bg-white-0 px-6 py-14 text-center ring-1 ring-inset ring-stroke-soft-200">

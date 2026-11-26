@@ -44,10 +44,7 @@ export function SettingsPage() {
   };
   return (
     <section className="flex flex-col">
-      <Topbar crumbs={[t("settings.crumbSystem"), t("settings.crumbSettings")]} search="" onSearch={() => {}} />
-      <div className="mb-3.5 flex items-end justify-between gap-4">
-        <h1 className="m-0 text-title-h5 text-text-strong-950">{t("settings.title")}</h1>
-      </div>
+      <Topbar title={t("settings.title")} />
 
       {loadError && (
         <div className="mb-3.5 rounded-lg bg-bg-white-0 p-[18px] text-paragraph-sm text-text-strong-950 shadow-[var(--shadow-xs)] ring-1 ring-inset ring-error-base">

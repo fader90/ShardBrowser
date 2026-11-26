@@ -21,9 +21,9 @@ export function LicenseNotice() {
   }, []);
   if (!error && (!info || info.can_launch)) return null;
   return (
-    <aside className="mb-4 flex items-center justify-between gap-4 rounded-lg bg-bg-white-0 p-4 text-paragraph-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200" aria-label={t("license.title")}>
+    <aside className="app-license-notice" aria-label={t("license.title")}>
       <span>{error ? t("license.checkError") : licenseStateText(info!.state)} {t("license.restricted")}</span>
-      <button type="button" className="shrink-0 cursor-pointer rounded-6 border border-stroke-soft-200 bg-transparent px-3 py-2 text-label-xs text-primary-base" onClick={() => setSection("settings")}>{t("license.manage")}</button>
+      <button type="button" onClick={() => setSection("settings")}>{t("license.manage")}</button>
     </aside>
   );
 }

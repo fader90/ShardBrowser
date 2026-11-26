@@ -1,90 +1,53 @@
-import type { ReactNode } from "react";
-import { cn } from "@proxyshard/shardx-ui-kit";
 import {
-  NavBrowsersIcon,
-  RouteIcon,
-  NavFingerprintsIcon,
-  NavSettingsIcon,
-  NavExtensionsIcon,
-  NavBookmarksIcon,
-  NavTrashIcon,
-  NavPatchLogIcon,
-  ShardLogo,
+  NavBrowsersIcon, RouteIcon, NavFingerprintsIcon, NavSettingsIcon,
+  NavExtensionsIcon, NavBookmarksIcon, NavTrashIcon, NavPatchLogIcon,
+  NavAutomationIcon, ShardLogo,
 } from "../../shared/icons";
-import type { Section } from "../../shared/types";
 import { useNav } from "../../shared/model/navigation";
+import { navigationGroups } from "../../shared/model/navigation-items";
 import { useT } from "../../shared/i18n";
 import { ThemeSwitch } from "../../features/ThemeSwitch";
+import packageInfo from "../../../package.json";
+
+const icons = {
+  workspace: NavAutomationIcon,
+  browsers: NavBrowsersIcon,
+  proxies: RouteIcon,
+  fingerprints: NavFingerprintsIcon,
+  extensions: NavExtensionsIcon,
+  bookmarks: NavBookmarksIcon,
+  patchlog: NavPatchLogIcon,
+  trash: NavTrashIcon,
+  settings: NavSettingsIcon,
+};
 
 export function Sidebar() {
   const t = useT();
   const section = useNav((s) => s.section);
   const setSection = useNav((s) => s.setSection);
-
-  const sections: { label: string; items: { id: Section; label: string; svg: ReactNode }[] }[] = [
-    {
-      label: t("sidebar.groupWorkspace"),
-      items: [
-        { id: "workspace", label: t("workspace.title"), svg: <NavBrowsersIcon className="size-[18px]" /> },
-        { id: "browsers", label: t("sidebar.navBrowsers"), svg: <NavBrowsersIcon className="size-[18px]" /> },
-        { id: "proxies", label: t("sidebar.navProxies"), svg: <RouteIcon className="size-[18px]" /> },
-      ],
-    },
-    {
-      label: t("sidebar.groupLibrary"),
-      items: [
-        { id: "fingerprints", label: t("sidebar.navFingerprints"), svg: <NavFingerprintsIcon className="size-[18px]" /> },
-        { id: "extensions", label: t("sidebar.navExtensions"), svg: <NavExtensionsIcon className="size-[18px]" /> },
-        { id: "bookmarks", label: t("sidebar.navBookmarks"), svg: <NavBookmarksIcon className="size-[18px]" /> },
-      ],
-    },
-    {
-      label: t("sidebar.groupSystem"),
-      items: [
-        { id: "patchlog", label: t("sidebar.navPatchLog"), svg: <NavPatchLogIcon className="size-[18px]" /> },
-        { id: "trash", label: t("sidebar.navTrash"), svg: <NavTrashIcon className="size-[18px]" /> },
-        { id: "settings", label: t("sidebar.navSettings"), svg: <NavSettingsIcon className="size-[18px]" /> },
-      ],
-    },
-  ];
-
   return (
-    <aside className="flex flex-col border-r border-stroke-soft-200 bg-bg-white-0 py-2.5 pl-5 pr-2.5">
-      <div className="flex items-center gap-2.5 pb-3.5 pt-1.5 text-label-sm font-bold tracking-tight text-text-strong-950">
-        <span className="text-primary-base"><ShardLogo /></span>
-        <span>niuniu</span>
-      </div>
-      <nav>
-        {sections.map((sec) => (
-          <div key={sec.label} className="mt-3.5 flex flex-col gap-1.5 first:mt-1">
-            <div className="px-2 pb-1.5 text-subheading-2xs text-text-soft-400">{sec.label}</div>
-            {sec.items.map((it) => (
-              <button
-                key={it.id}
-                className={cn(
-                  "relative flex cursor-pointer items-center gap-2.5 rounded-lg border-0 px-2.5 py-[7px] text-left text-label-xs transition-colors",
-                  section === it.id
-                    ? "bg-primary-alpha-10 text-primary-base"
-                    : "bg-transparent text-text-sub-600 hover:bg-bg-weak-50 hover:text-text-strong-950",
-                )}
-                onClick={() => setSection(it.id)}
-              >
-                <span
-                  className={cn(
-                    "grid w-5 place-items-center",
-                    section === it.id ? "text-primary-base" : "text-icon-soft-400",
-                  )}
-                >
-                  {it.svg}
-                </span>
-                <span>{it.label}</span>
-              </button>
-            ))}
+    <aside className="app-sidebar">
+      <button className="app-brand" onClick={() => setSection("workspace")} aria-label={t("shell.home")}>
+        <ShardLogo /><span>niuniu</span>
+      </button>
+      <nav className="app-navigation" aria-label={t("workspace.management")}>
+        {navigationGroups.map((group) => (
+          <div key={group.labelKey} className="app-nav-group" role="group" aria-label={t(group.labelKey)}>
+            {group.items.map((item) => {
+              const Icon = icons[item.id];
+              return (
+                <button key={item.id} className={`app-nav-item${section === item.id ? " is-active" : ""}`}
+                  aria-current={section === item.id ? "page" : undefined} title={t(item.labelKey)} onClick={() => setSection(item.id)}>
+                  <span aria-hidden="true"><Icon className="size-5" /></span><span>{t(item.labelKey)}</span>
+                </button>
+              );
+            })}
           </div>
         ))}
       </nav>
-      <div className="mt-auto border-t border-stroke-soft-200 pt-2">
-        <ThemeSwitch />
+      <div className="app-sidebar-footer">
+        <ThemeSwitch compact />
+        <span className="app-version" aria-label={`niuniu version ${packageInfo.version}`}>v{packageInfo.version}</span>
       </div>
     </aside>
   );

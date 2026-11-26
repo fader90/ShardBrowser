@@ -24,16 +24,7 @@ export function TrashPage() {
 
   return (
     <section className="flex flex-col">
-      <Topbar crumbs={[t("trash.crumbSystem"), t("trash.crumbTrash")]} search="" onSearch={() => {}} />
-
-      <div className="mb-3.5 flex items-end justify-between gap-4">
-        <div>
-          <h1 className="m-0 text-title-h5 text-text-strong-950">{t("trash.title")}</h1>
-          <p className="m-0 mt-1 max-w-[70ch] text-paragraph-xs text-text-soft-400">
-            {t("trash.intro")}
-          </p>
-        </div>
-        {items.length > 0 && (
+      <Topbar title={t("trash.title")} description={t("trash.intro")} actions={items.length > 0 && (
           <Button
             variant="error" mode="stroke" size="small"
             leftIcon={<DeleteIcon className="size-4" />}
@@ -41,8 +32,7 @@ export function TrashPage() {
           >
             {t("trash.emptyTrash")}
           </Button>
-        )}
-      </div>
+        )} />
 
       <div className="overflow-hidden rounded-12 bg-bg-white-0 shadow-[var(--shadow-xs)] ring-1 ring-inset ring-stroke-soft-200">
         {items.length > 0 && (

@@ -270,16 +270,7 @@ export function PatchLogPage() {
 
   return (
     <section className="flex flex-col">
-      <Topbar
-        crumbs={[t("patchlog.crumbSystem"), t("patchlog.crumbPatchLog")]}
-        search=""
-        onSearch={() => {}}
-      />
-
-      <div className="mb-1.5 flex items-start justify-between gap-4">
-        <h1 className="m-0 text-title-h5 text-text-strong-950">{t("patchlog.title")}</h1>
-        <ReleasePicker value={release} onChange={setRelease} />
-      </div>
+      <Topbar title={t("patchlog.title")} actions={<ReleasePicker value={release} onChange={setRelease} />} />
 
       <p className="m-0 mb-3.5 max-w-[70ch] text-paragraph-xs text-text-soft-400">
         {t("patchlog.introPart1")}

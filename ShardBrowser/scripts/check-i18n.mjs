@@ -84,6 +84,8 @@ for (const file of files) {
     if (TEXT_PROPS.has(m[1]) && human(m[2])) problems.push([rel, at(m.index), `${m[1]}="${m[2]}"`]);
   }
   for (const m of src.matchAll(/"((?:palette|helperKinds)\.[A-Za-z0-9_.]+)"/g)) called.add(m[1]);
+  // Typed navigation metadata is translated by the shared rail and location bar.
+  for (const m of src.matchAll(/\blabelKey:\s*"((?:sidebar|workspace)\.[A-Za-z0-9_.]+)"/g)) called.add(m[1]);
 }
 
 const en = JSON.parse(readFileSync(join(LOCALES, "en.json"), "utf8"));

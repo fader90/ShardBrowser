@@ -29,18 +29,9 @@ export function BrowsersPage() {
 
   return (
     <section className="flex flex-col">
-      <Topbar crumbs={[t("browsers.crumbWorkspace"), t("browsers.crumbBrowsers")]} search={search} onSearch={setSearch} />
-
+      <Topbar title={t("browsers.title")} search={search} onSearch={setSearch} actions={<ProfileToolbar />} />
       <BrowsersMetrics />
-
-      <div className="mb-3.5 flex items-end justify-between gap-4">
-        <div className="flex min-w-0 flex-1 flex-col gap-3.5">
-          <h1 className="m-0 text-title-h5 text-text-strong-950">{t("browsers.title")}</h1>
-          <FolderTabs />
-        </div>
-        <ProfileToolbar />
-      </div>
-
+      <div className="mb-3.5"><FolderTabs /></div>
       <ProfileTable />
 
       <ProfileTemplatePicker />

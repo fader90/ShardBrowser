@@ -1,5 +1,5 @@
 import { TitleBar } from "../widgets/TitleBar/TitleBar";
-import { Sidebar } from "../widgets/Sidebar/Sidebar";
+import { AppShell } from "../widgets/AppShell/AppShell";
 import { FirstRunGate } from "../widgets/FirstRunGate/FirstRunGate";
 import { ToastHost } from "../widgets/ToastHost/ToastHost";
 import { ConfirmHost } from "../widgets/ConfirmHost/ConfirmHost";
@@ -15,12 +15,13 @@ import { PatchLogPage } from "../pages/patchlog";
 import { WorkspacePage } from "../pages/workspace";
 import { useNav } from "../shared/model/navigation";
 import { useLauncherWarning } from "../shared/hooks/useLauncherWarning";
-import { LicenseNotice } from "../widgets/LicenseNotice/LicenseNotice";
 import { WhatsNewGate } from "../widgets/WhatsNewGate";
-import packageInfo from "../../package.json";
+import { useWorkspace } from "../pages/workspace/state";
 
 export function App() {
   const section = useNav((s) => s.section);
+  const layout = useWorkspace((s) => s.layout);
+  const focused = useWorkspace((s) => s.focused) && section === "workspace";
 
   useLauncherWarning();
 
@@ -30,29 +31,17 @@ export function App() {
       <HelperWatcher />
       <WhatsNewGate />
       <FirstRunGate>
-        {section === "workspace" ? <div style={{ paddingTop: "var(--titlebar-h)" }}><WorkspacePage /></div> : <div
-          className="grid overflow-hidden bg-bg-weak-50 [grid-template-columns:240px_1fr] [@media(min-width:1700px)]:[grid-template-columns:280px_1fr]"
-          style={{ height: "100vh", paddingTop: "var(--titlebar-h)" }}
-        >
-          <Sidebar />
-          <main className="overflow-y-auto px-7 py-6">
-            <LicenseNotice />
-            {section === "browsers" && <BrowsersPage />}
-            {section === "proxies" && <ProxiesPage />}
-            {section === "fingerprints" && <FingerprintsPage />}
-            {section === "extensions" && <ExtensionsPage />}
-            {section === "bookmarks" && <BookmarksPage />}
-            {section === "trash" && <TrashPage />}
-            {section === "patchlog" && <PatchLogPage />}
-            {section === "settings" && <SettingsPage />}
-          </main>
-          <div
-            aria-label={`niuniu version ${packageInfo.version}`}
-            className="pointer-events-none fixed bottom-2 right-3 z-10 select-none text-[11px] text-text-soft-400"
-          >
-            v{packageInfo.version}
-          </div>
-        </div>}
+        <AppShell navigationHidden={section === "workspace" && (focused || !layout.navigation)} focused={focused}>
+          {section === "workspace" && <WorkspacePage />}
+          {section === "browsers" && <BrowsersPage />}
+          {section === "proxies" && <ProxiesPage />}
+          {section === "fingerprints" && <FingerprintsPage />}
+          {section === "extensions" && <ExtensionsPage />}
+          {section === "bookmarks" && <BookmarksPage />}
+          {section === "trash" && <TrashPage />}
+          {section === "patchlog" && <PatchLogPage />}
+          {section === "settings" && <SettingsPage />}
+        </AppShell>
         <ToastHost />
         <ConfirmHost />
       </FirstRunGate>
