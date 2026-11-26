@@ -13,7 +13,7 @@ import type { ProfileMeta, ProfileForm } from "../model/types";
 import {
   profileList, profileGet, profileSave, profileDelete, profileClone,
   profileSetPin, profileSetFolder, profileSetTags, profileBindProxy, profileImport,
-  profileCreateFromTemplate, processList, processKill, launch, syncLaunch,
+  profileCreateFromTemplate, processList, processKill, launch, singleWindowLaunch, syncLaunch,
   folderDelete, cookiesExportToFile, cookiesImport,
 } from "../model/api";
 import { defaultForm, fromStored, toStored } from "../model/form";
@@ -180,6 +180,7 @@ export type ProfileStore = {
   saveDraft: () => Promise<void>;
 
   startStop: (p: ProfileMeta) => Promise<void>;
+  startSingleWindow: (p: ProfileMeta) => Promise<void>;
   remove: (id: string) => Promise<void>;
   cloneProfile: (id: string) => Promise<void>;
   togglePin: (p: ProfileMeta) => Promise<void>;
@@ -436,6 +437,28 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     try {
       await launch(p.id);
       // Don't optimistically flip `running`; the 2s poll picks up the new child.
+    } catch (e) {
+      toast.err(String(e));
+    } finally {
+      const n = new Set(get().startBusy);
+      n.delete(p.id);
+      set({ startBusy: n });
+    }
+  },
+
+  // The single-window action is intentionally separate from the historical
+  // independent-window launch. The backend capability gate must be satisfied
+  // before any browser process is created.
+  startSingleWindow: async (p) => {
+    if (get().running[p.id]) {
+      try { await processKill(p.id); }
+      catch (e) { toast.err(String(e)); }
+      return;
+    }
+    if (get().startBusy.has(p.id)) return;
+    set({ startBusy: new Set([...get().startBusy, p.id]) });
+    try {
+      await singleWindowLaunch(p.id);
     } catch (e) {
       toast.err(String(e));
     } finally {

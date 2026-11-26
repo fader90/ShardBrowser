@@ -15,6 +15,7 @@ export const profileCreateFromTemplate = (templateId: string) => invoke<ProfileM
 export const processList = () => invoke<{ profile_id: string; pid: number; uptime_ms: number; upstream_proxy: boolean }[]>("process_list");
 export const processKill = (profileId: string) => invoke<boolean>("process_kill", { profileId });
 export const launch = (profileId: string) => invoke<number>("launch", { profileId });
+export const singleWindowLaunch = (profileId: string) => invoke<number>("launch_single_window", { profileId });
 
 /** A group of profiles that mirror each other's input. Returns the group name. */
 export const syncLaunch = (profileIds: string[], group?: string) =>

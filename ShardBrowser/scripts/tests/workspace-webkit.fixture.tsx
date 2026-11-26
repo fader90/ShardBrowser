@@ -25,7 +25,7 @@ globalThis.__workspaceInvoke = async (command, args) => {
   if (command === "profile_list") return profiles;
   if (command === "proxy_list" || command === "fingerprint_list" || command === "extension_list" || command === "gpu_compat_report") return [];
   if (command === "process_list") return [];
-  if (command === "workspace_info") return { config_root: "/fixture/config", data_root: "/fixture/data", runtime_root: "/fixture/runtime", api_port: 40326, view_transport: "independent_windows" };
+  if (command === "workspace_info") return { config_root: "/fixture/config", data_root: "/fixture/data", runtime_root: "/fixture/runtime", api_port: 40326, view_transport: "engine_native_abi_pending", single_window: { available: false, transport: "engine_native_abi_pending", engine_version: "158.0.8127.36", engine_build: "4", reason: "fixed engine native view ABI pending" } };
   if (command === "host_screen") return [1280, 800];
   if (command === "profile_save" && failSave) throw new Error("fixture: disk write rejected");
   throw new Error(`Unexpected fixture IPC: ${command}`);

@@ -40,7 +40,7 @@ const raw = (id) => ({ name: id, _meta: { id }, navigator: { user_agent: `${id}-
 const profiles = ["Alpha", "Beta"].map((id) => ({ id, name: id, tags: [], folder: "", proxy_id: null, pinned: false, extensions: [] }));
 globalThis.__workspaceInvoke = async (command, args) => {
   if (command === "profile_get") { const request = deferred(); pending.set(args.id, request); return request.promise; }
-  if (command === "workspace_info") return { config_root: "/preview/config", data_root: "/preview/data", runtime_root: "/preview/runtime", api_port: 40326, view_transport: "independent_windows" };
+  if (command === "workspace_info") return { config_root: "/preview/config", data_root: "/preview/data", runtime_root: "/preview/runtime", api_port: 40326, view_transport: "engine_native_abi_pending", single_window: { available: false, transport: "engine_native_abi_pending", engine_version: "158.0.8127.36", engine_build: "4", reason: "fixed engine native view ABI pending" } };
   if (command === "host_screen") return [1280, 800];
   if (command === "gpu_compat_report") return [];
   if (command === "extension_list") return [];
@@ -57,6 +57,8 @@ test("real workspace switches accounts, rejects stale details and restores hidde
   useProfile.setState({ profiles, proxies: [], fingerprints: [], status: "ready", init: async () => {}, startProcessPolling: () => () => {} });
   await act(async () => root.render(React.createElement(Frame)));
   assert.equal(host.querySelector("h2").textContent, "Alpha");
+  assert.equal(host.querySelector(".ws-primary").disabled, true);
+  assert.ok(button("Fallback: independent window"));
   const switcher = select("Quick account switch");
   assert.ok(switcher);
   await act(async () => { switcher.value = "Beta"; switcher.dispatchEvent(new Event("change", { bubbles: true })); });

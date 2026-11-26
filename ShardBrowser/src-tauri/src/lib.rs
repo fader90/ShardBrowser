@@ -20,6 +20,7 @@ mod licensing;
 mod mcp_setup;
 mod migrate;
 mod modguard;
+mod native_host;
 mod process;
 mod profile;
 mod profile_icon;
@@ -1099,12 +1100,14 @@ fn data_root_get() -> Result<DataRootInfo, String> {
 /// Read-only preview metadata; contains no extension tokens or service probes.
 #[tauri::command]
 fn workspace_info() -> Result<Value, String> {
+    let native_host = native_host::status();
     Ok(serde_json::json!({
         "config_root": store::config_root().map_err(|e| e.to_string())?,
         "data_root": store::data_root().map_err(|e| e.to_string())?,
         "runtime_root": runtime::runtime_dir().map_err(|e| e.to_string())?,
         "api_port": settings::load().map_err(|e| e.to_string())?.api_port,
-        "view_transport": "independent_windows"
+        "view_transport": native_host.transport,
+        "single_window": native_host
     }))
 }
 
@@ -1552,6 +1555,16 @@ async fn launch(profile_id: String) -> Result<u32, String> {
         .await
         .map(|o| o.pid)
         .map_err(|e| e.to_string())
+}
+
+/// Single-window launches must go through the verified native hosting adapter.
+/// When the fixed engine has no such ABI, this command fails before spawning a
+/// browser process; the workspace keeps the independent-window action explicit.
+#[tauri::command]
+async fn launch_single_window(profile_id: String) -> Result<u32, String> {
+    native_host::launch_profile(&profile_id)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 // ---- Window synchronisation ----
@@ -2266,6 +2279,7 @@ pub fn run() {
             sync_stop,
             sync_set_excluded,
             sync_close_panel,
+            launch_single_window,
             helper_profiles,
             helper_fields,
             helper_fill,

@@ -14,7 +14,14 @@ import { createRequestGate, defaultWorkspaceLayout } from "./model";
 import { useWorkspace } from "./state";
 import "./workspace.css";
 
-type WorkspaceInfo = { config_root: string; data_root: string; runtime_root: string; api_port: number; view_transport: string };
+type WorkspaceInfo = {
+  config_root: string;
+  data_root: string;
+  runtime_root: string;
+  api_port: number;
+  view_transport: string;
+  single_window?: { available: boolean; transport: string; engine_version: string; engine_build: string; reason: string };
+};
 
 export function WorkspacePage() {
   const t = useT();
@@ -154,6 +161,8 @@ export function WorkspacePage() {
     [t("workspace.cpuMemory"), config ? `${config.hardware_concurrency} / ${config.device_memory} GB` : "—"],
     [t("workspace.screen"), config ? `${config.screen_w || "auto"} × ${config.screen_h || "auto"} · ${config.refresh_rate} Hz` : "—"],
   ];
+  const singleWindowReady = info?.single_window?.available === true;
+  const running = active ? store.running[active.id] : undefined;
   return (
     <section className={`ws-root${focus ? " ws-focused" : ""}`} aria-label={t("workspace.title")}
       style={{ "--ws-accounts": `${layout.accountWidth}px`, "--ws-inspector": `${layout.inspectorWidth}px` } as CSSProperties}>
@@ -187,10 +196,11 @@ export function WorkspacePage() {
           </div>
           {store.error && <div role="alert" className="ws-error">{store.error}<button onClick={() => void store.init()}>{t("workspace.retry")}</button></div>}
           {configError && <div role="alert" className="ws-error">{configError}<button onClick={() => setDetailVersion(++detailReload.current)}>{t("workspace.retry")}</button></div>}
-          <div className="ws-engine-note"><GlobeIcon className="size-6" aria-hidden="true" /><div><strong>{t("workspace.nativePending")}</strong><p>{t("workspace.nativeDescription")}</p></div></div>
+          <div className={`ws-engine-note${singleWindowReady ? " ws-engine-ready" : ""}`}><GlobeIcon className="size-6" aria-hidden="true" /><div><strong>{singleWindowReady ? t("workspace.nativeReady") : t("workspace.nativePending")}</strong><p>{singleWindowReady ? t("workspace.nativeReadyDescription") : info?.single_window?.reason || t("workspace.nativeDescription")}</p></div></div>
           {active ? <>
             <div className="ws-actions">
-              <button className="ws-primary" disabled={store.startBusy.has(active.id)} onClick={() => void store.startStop(active)}>{store.startBusy.has(active.id) ? t("workspace.starting") : store.running[active.id] ? t("workspace.stop") : t("workspace.launch")}</button>
+              <button className="ws-primary" disabled={store.startBusy.has(active.id) || (!running && !singleWindowReady)} onClick={() => void store.startSingleWindow(active)}>{store.startBusy.has(active.id) ? t("workspace.starting") : running ? t("workspace.stop") : singleWindowReady ? t("workspace.singleWindowLaunch") : t("workspace.singleWindowPending")}</button>
+              {!running && <button onClick={() => void store.startStop(active)}>{t("workspace.independentLaunch")}</button>}
               <button onClick={() => void store.togglePin(active)}>{active.pinned ? t("workspace.unpin") : t("workspace.pin")}</button>
               <button onClick={() => { store.setFolderModal({ profileId: active.id }); setSection("browsers"); }}>{t("workspace.move")}</button>
             </div>

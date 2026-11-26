@@ -17,7 +17,7 @@ globalThis.__workspaceInvoke = async (command, args) => {
   if (command === "profile_get") return structuredClone(records.find((record) => record._meta.id === args.id));
   if (command === "profile_list") return profiles;
   if (["proxy_list", "fingerprint_list", "extension_list", "gpu_compat_report", "process_list", "trash_list", "bookmark_list", "helper_profiles"].includes(command)) return [];
-  if (command === "workspace_info") return { config_root: "/fixture/config", data_root: "/fixture/data", runtime_root: "/fixture/runtime", api_port: 40326, view_transport: "independent_windows" };
+  if (command === "workspace_info") return { config_root: "/fixture/config", data_root: "/fixture/data", runtime_root: "/fixture/runtime", api_port: 40326, view_transport: "engine_native_abi_pending", single_window: { available: false, transport: "engine_native_abi_pending", engine_version: "158.0.8127.36", engine_build: "4", reason: "fixed engine native view ABI pending" } };
   if (command === "host_screen") return [1280, 800];
   if (command === "license_status") return { state: "unactivated", can_launch: false, device_id: "fixture-device", server_url: "", expires_at: null, last_verified_at: null, upstream_proxy_enabled: false, upstream_proxy_count: 0 };
   if (command === "settings_get") return { browser_path: null, theme: "dark", geo_checker: "ipwho.is", screen_resolution_mode: "fingerprint", helper_enabled: false, helper_triggers: [], extra_args: "", api_enabled: true, api_port: 40326 };
