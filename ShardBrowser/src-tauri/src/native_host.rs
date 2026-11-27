@@ -9,18 +9,38 @@ use serde::Serialize;
 pub struct Status {
     pub available: bool,
     pub transport: &'static str,
-    pub engine_version: &'static str,
-    pub engine_build: &'static str,
-    pub reason: &'static str,
+    pub engine_version: String,
+    pub engine_build: String,
+    pub reason: String,
 }
 
 pub fn status() -> Status {
+    match crate::engine_lock::load_configured() {
+        Ok(Some(locked)) => return Status {
+            available: false,
+            transport: "engine_native_abi_pending",
+            reason: format!(
+                "实验内核 {} / build {} 文件锁校验通过，但原生视图 SDK/ABI 尚未接入；文件保真不等于承载成功。",
+                locked.chromium_version, locked.engine_build
+            ),
+            engine_version: locked.chromium_version,
+            engine_build: locked.engine_build,
+        },
+        Err(error) => return Status {
+            available: false,
+            transport: "engine_lock_invalid",
+            engine_version: String::new(),
+            engine_build: String::new(),
+            reason: format!("{error:#}"),
+        },
+        Ok(None) => {}
+    }
     Status {
         available: false,
         transport: "engine_native_abi_pending",
-        engine_version: crate::runtime::CHROMIUM_VERSION,
-        engine_build: "4",
-        reason: "固定内核 158.0.8127.36 / build 4 尚未提供可验证的跨进程原生视图创建与挂载 ABI。",
+        engine_version: crate::runtime::CHROMIUM_VERSION.into(),
+        engine_build: "4".into(),
+        reason: "固定内核 158.0.8127.36 / build 4 尚未提供可验证的跨进程原生视图创建与挂载 ABI。".into(),
     }
 }
 

@@ -54,6 +54,9 @@ pub struct HostGlCaps {
     pub webgpu: Option<Vec<String>>,
     /// Engine build the probe ran against; a mismatch re-probes.
     pub engine_version: String,
+    /// Experimental builds can share a Chromium version but change ANGLE.
+    #[serde(default)]
+    pub engine_lock_sha256: Option<String>,
 }
 
 /// What a fingerprint would ask of this machine that the machine cannot give.
@@ -80,6 +83,10 @@ fn cache_path() -> Result<std::path::PathBuf> {
         .join("host-gl-caps.json"))
 }
 
+fn cache_matches_engine(caps: &HostGlCaps, version: &str, lock_sha256: Option<&str>) -> bool {
+    caps.engine_version == version && caps.engine_lock_sha256.as_deref() == lock_sha256
+}
+
 pub fn cached() -> Option<HostGlCaps> {
     let text = std::fs::read_to_string(cache_path().ok()?).ok()?;
     let caps: HostGlCaps = serde_json::from_str(&text).ok()?;
@@ -98,7 +105,14 @@ pub fn cached() -> Option<HostGlCaps> {
     }
     // A bump can move ANGLE under us; a stale list would start rejecting
     // profiles that became fine, or accepting ones that stopped being.
-    if caps.engine_version != runtime::engine_version().unwrap_or_default() {
+    let locked = crate::engine_lock::load_configured().ok()?;
+    let engine_version = locked.as_ref().map(|engine| engine.chromium_version.clone())
+        .unwrap_or_else(|| runtime::engine_version().unwrap_or_default());
+    if !cache_matches_engine(
+        &caps,
+        &engine_version,
+        locked.as_ref().map(|engine| engine.lock_sha256.as_str()),
+    ) {
         return None;
     }
     Some(caps)
@@ -272,6 +286,7 @@ pub async fn probe(force: bool) -> Result<HostGlCaps> {
         webgl2: list("webgl2"),
         webgpu: Some(list("webgpu")),
         engine_version: runtime::engine_version().unwrap_or_default(),
+        engine_lock_sha256: crate::engine_lock::load_configured()?.map(|engine| engine.lock_sha256),
     };
     if caps.webgl1.is_empty() {
         anyhow::bail!("the engine reported no WebGL at all");
@@ -356,7 +371,21 @@ mod tests {
                 "shader-f16".into(),
             ]),
             engine_version: String::new(),
+            engine_lock_sha256: None,
         }
+    }
+
+    #[test]
+    fn experimental_gpu_cache_is_bound_to_the_exact_lock_not_just_chromium_version() {
+        let mut caps = caps();
+        caps.engine_version = "158.0.8127.36".into();
+        assert!(cache_matches_engine(&caps, "158.0.8127.36", None));
+        assert!(!cache_matches_engine(&caps, "158.0.8127.36", Some("lock-a")));
+        caps.engine_lock_sha256 = Some("lock-a".into());
+        assert!(cache_matches_engine(&caps, "158.0.8127.36", Some("lock-a")));
+        assert!(!cache_matches_engine(&caps, "158.0.8127.36", Some("lock-b")));
+        assert!(!cache_matches_engine(&caps, "158.0.8127.36", None));
+        assert!(!cache_matches_engine(&caps, "158.0.8127.37", Some("lock-a")));
     }
 
     /// Only the direction that matters is reported: a profile claiming FEWER

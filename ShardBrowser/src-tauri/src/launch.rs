@@ -363,6 +363,9 @@ mod embedded_extension_tests {
 
 /// Resolve the niuniu executable from settings, runtime cache, or dev guess.
 pub fn resolve_binary() -> Result<PathBuf> {
+    if let Some(locked) = crate::engine_lock::load_configured()? {
+        return Ok(locked.binary_path);
+    }
     if let Some(p) = settings::load()?.browser_path {
         let pb = PathBuf::from(p);
         if pb.exists() {
@@ -419,7 +422,9 @@ pub async fn launch_profile_synced(
     let phase_started = std::time::Instant::now();
     let bin = resolve_binary()?;
     #[cfg(target_os = "macos")]
-    crate::brand_browser::prepare_browser_notifications(&bin)?;
+    if !crate::engine_lock::configured() {
+        crate::brand_browser::prepare_browser_notifications(&bin)?;
+    }
     let stored = profile::load_raw(profile_id)?;
     let udd = profile::user_data_dir(profile_id)?;
 

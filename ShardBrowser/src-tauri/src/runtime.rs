@@ -243,6 +243,9 @@ fn installed_engine_build(local: &Manifest) -> Option<String> {
 /// The engine build on disk. The GPU-caps probe keys its cache on it: a
 /// Chromium bump can move ANGLE, and a stale extension list misjudges profiles.
 pub fn engine_version() -> Option<String> {
+    if crate::engine_lock::configured() {
+        return crate::engine_lock::load_configured().ok().flatten().map(|engine| engine.chromium_version);
+    }
     effective_installed_version(&load_manifest())
 }
 
@@ -286,6 +289,8 @@ pub struct RuntimeStatus {
     /// What the manifest asks for, when it asks for anything.
     pub min_launcher_version: Option<String>,
     pub launcher_version: String,
+    /// A full-tree-verified experiment input; never implies native hosting.
+    pub engine_lock: Option<crate::engine_lock::VerifiedEngine>,
 }
 
 type DesktopVersions = std::collections::BTreeMap<String, String>;
@@ -744,6 +749,9 @@ fn migration_signature(target: &str, manifest: &RemoteManifest) -> String {
 /// for users already on the current engine version. Also covers users
 /// whose engine auto-updated via the etag path without an explicit install.
 pub async fn ensure_profiles_migrated() {
+    if crate::engine_lock::configured() {
+        return;
+    }
     let m = fetch_manifest().await;
     let Some(target) = m.chromium_version.clone() else {
         return;
@@ -826,6 +834,29 @@ fn engine_outdated(local: &Manifest, remote: &RemoteManifest, browser_key: &str)
 
 #[tauri::command]
 pub async fn runtime_status() -> Result<RuntimeStatus, String> {
+    if crate::engine_lock::configured() {
+        let locked = tauri::async_runtime::spawn_blocking(crate::engine_lock::load_configured)
+            .await.map_err(|error| error.to_string())?
+            .map_err(|error| format!("{error:#}"))?
+            .ok_or("experimental engine lock disappeared during verification")?;
+        let fingerprints_installed = crate::store::fingerprints_dir()
+            .ok().and_then(|path| fs::read_dir(path).ok())
+            .is_some_and(|entries| entries.flatten()
+                .any(|entry| entry.path().extension().and_then(|value| value.to_str()) == Some("json")));
+        return Ok(RuntimeStatus {
+            installed: true,
+            binary_path: Some(locked.binary_path.clone()),
+            installed_browser_etag: None,
+            remote_browser_etag: None,
+            update_available: false,
+            spec: host_spec(),
+            fingerprints_installed,
+            needs_newer_launcher: false,
+            min_launcher_version: None,
+            launcher_version: launcher_version().to_string(),
+            engine_lock: Some(locked),
+        });
+    }
     let spec = host_spec();
     let installed = binary_path().map(|p| p.exists()).unwrap_or(false)
         && crate::brand_browser::branding_is_current().unwrap_or(false);
@@ -876,11 +907,13 @@ pub async fn runtime_status() -> Result<RuntimeStatus, String> {
         needs_newer_launcher,
         min_launcher_version: manifest.min_launcher_version,
         launcher_version: launcher_version().to_string(),
+        engine_lock: None,
     })
 }
 
 #[tauri::command]
 pub async fn runtime_install(window: Window, force: bool) -> Result<RuntimeStatus, String> {
+    crate::engine_lock::ensure_updates_allowed().map_err(|error| error.to_string())?;
     let _operation = crate::process::Tracker::shared()
         .reserve_exclusive()
         .map_err(|e| e.to_string())?;

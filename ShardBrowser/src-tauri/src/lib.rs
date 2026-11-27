@@ -12,6 +12,7 @@ mod browser_notifications;
 mod cdp;
 mod cookies;
 mod db;
+mod engine_lock;
 mod extensions;
 mod fingerprints;
 mod gpu_caps;

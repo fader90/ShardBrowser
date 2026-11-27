@@ -28,6 +28,11 @@ tower = { version = "0.5", features = ["util"] }
 tauri-build = { version = "2", features = [] }
 cc = "1"
 
+# Engine locks hash complete framework bundles, including in debug/test builds.
+# Keep the existing portable SHA-256 implementation optimized on arm64 too.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [dependencies]
 # Requests the launcher sends itself, with a chosen TLS/HTTP2 fingerprint.
 # Optional: only the automation runner uses them.
