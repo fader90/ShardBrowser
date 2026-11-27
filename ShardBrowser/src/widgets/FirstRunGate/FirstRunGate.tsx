@@ -72,6 +72,13 @@ export function FirstRunGate({ children }: { children: ReactNode }) {
         setInstalled(true);
         return;
       }
+      // A verified, explicitly pinned preview uses existing profile configs.
+      // Never send it into the installer merely because its library is empty:
+      // the locked runtime intentionally rejects installation and migration.
+      if (status.installed && status.engine_lock) {
+        setInstalled(true);
+        return;
+      }
       // Reveal only when the engine + fingerprints are installed AND up to
       // date. An available engine update (chromium version bump) falls through
       // to the install path below, which re-downloads the changed archives.

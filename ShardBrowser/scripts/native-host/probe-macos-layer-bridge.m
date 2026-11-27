@@ -18,6 +18,7 @@
 - (uint32_t)contextId;
 - (void)setContextId:(uint32_t)contextId;
 - (void)setLayer:(CALayer *)layer;
+- (CALayer *)layer;
 @end
 
 static NSDictionary *readObject(NSString *path) {
@@ -169,11 +170,25 @@ static BOOL remoteKeyTracking(id object, SEL selector) {
     return ((BOOL (*)(id, SEL))implementation)(object, selector);
 }
 
+static id remoteInputContext(id object, SEL selector) {
+    // The visible host owns the OS input method. Activating a second
+    // NSTextInputContext in a deferred Chromium window can steal key focus
+    // during composition; source-side insertion still uses NSTextInputClient.
+    if (object == inputView && windowlessMode && !restored) return nil;
+    Class superclass = class_getSuperclass(object_getClass(object));
+    IMP implementation = class_getMethodImplementation(superclass, selector);
+    return ((id (*)(id, SEL))implementation)(object, selector);
+}
+
 static void bindInputView(NSView *current) {
     if (!current || current == inputView) return;
     if (inputView && originalInputClass) object_setClass(inputView, originalInputClass);
     inputView = current;
     originalInputClass = object_getClass(current);
+    // The renderer was replaced (for example after the first navigation).
+    // The new view must receive its own focus notification even if the host
+    // window has remained key throughout the navigation.
+    remoteFocused = NO;
     SEL selector = NSSelectorFromString(@"isKeyTrackingWindowKey");
     Method method = class_getInstanceMethod(originalInputClass, selector);
     if (!method) return;
@@ -183,6 +198,8 @@ static void bindInputView(NSView *current) {
         bridge = objc_allocateClassPair(originalInputClass, name.UTF8String, 0);
         if (!bridge) return;
         class_addMethod(bridge, selector, (IMP)remoteKeyTracking, method_getTypeEncoding(method));
+        Method context = class_getInstanceMethod(originalInputClass, @selector(inputContext));
+        if (context) class_addMethod(bridge, @selector(inputContext), (IMP)remoteInputContext, method_getTypeEncoding(context));
         objc_registerClassPair(bridge);
     }
     object_setClass(current, bridge);
@@ -236,6 +253,9 @@ static NSDictionary *sourceState(void) {
         @"sourceClass": sourceWindow ? NSStringFromClass(sourceWindow.class) : @"",
         @"inputClass": inputView ? NSStringFromClass(inputView.class) : @"",
         @"inputViewAttached": @(inputView && inputView.window == sourceWindow),
+        @"contentViewCurrent": @(sourceView == sourceWindow.contentView),
+        @"exportedLayerCurrent": @([exportedContext layer] == sourceView.layer),
+        @"contentLayerCount": @(sourceView.layer.sublayers.count),
         @"viewport": rectArray(viewport), @"contentSize": rectArray(sourceView.bounds),
         @"windowFrame": sourceWindow ? rectArray(sourceWindow.frame) : @[],
         @"nativeWindows": nativeWindowDescriptions(),
@@ -321,6 +341,10 @@ static void processInput(void) {
                 succeeded = restored;
             } else if (bound && inputView && !restored) {
                 [sourceWindow makeFirstResponder:inputView];
+                if ([action isEqual:@"click"] || ([action isEqual:@"pointer"]
+                    && [request[@"type"] unsignedIntegerValue] == NSEventTypeLeftMouseDown)) {
+                    [inputView becomeFirstResponder];
+                }
                 id<NSTextInputClient> client = (id<NSTextInputClient>)inputView;
                 NSString *text = request[@"text"];
                 if ([action isEqual:@"focus"]) {
@@ -461,6 +485,20 @@ static void sampleSource(void) {
     // A bridged view has a derived class name; it remains the live view until
     // navigation replaces it with a new RenderWidgetHostViewCocoa instance.
     if (current) bindInputView(current);
+    // A navigation can replace AppKit's backing layer even while the content
+    // view survives. Keep the exported context bound to the live layer, not
+    // the initial about:blank surface.
+    if (exportedContext && !restored && sourceView.layer
+        && [exportedContext layer] != sourceView.layer) {
+        CALayer *layer = sourceView.layer;
+        if (layer.superlayer) {
+            originalParent = layer.superlayer;
+            originalIndex = [originalParent.sublayers indexOfObjectIdenticalTo:layer];
+            if (originalIndex == NSNotFound) originalIndex = 0;
+        }
+        [layer removeFromSuperlayer];
+        [exportedContext setLayer:layer];
+    }
     if (windowlessMode && sourceWindow && inputView && !restored) {
         NSDictionary *host = readObject(hostStatePath);
         if ([host[@"sourcePid"] intValue] == getpid() && [host[@"session"] isEqual:session]
@@ -635,7 +673,17 @@ __attribute__((constructor)) static void startObserver(void) {
     [self send:@{@"action": @"key", @"text": event.characters ?: @"", @"keyCode": @(event.keyCode),
         @"modifiers": @(event.modifierFlags), @"up": @YES}];
 }
-- (BOOL)performKeyEquivalent:(NSEvent *)event { [self keyDown:event]; return YES; }
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (self.hidden || self.window.firstResponder != self) return NO;
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString ?: @"";
+    // Leave application-level shortcuts (Quit, Hide, Minimize, etc.) and
+    // editing in the workbench address field to their actual responders.
+    if (!(event.modifierFlags & NSEventModifierFlagCommand)
+        || ![@[@"l", @"t", @"w", @"r", @"[", @"]", @"a", @"c", @"x", @"v", @"z", @"y",
+            @"+", @"=", @"-", @"0"] containsObject:key]) return NO;
+    [self keyDown:event];
+    return YES;
+}
 - (void)copy:(id)sender { (void)sender; [self doCommandBySelector:@selector(copy:)]; }
 - (void)cut:(id)sender { (void)sender; [self doCommandBySelector:@selector(cut:)]; }
 - (void)paste:(id)sender { (void)sender; [self doCommandBySelector:@selector(paste:)]; }
@@ -723,7 +771,9 @@ static __attribute__((unused)) int inspectImage(NSString *path) {
 static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSString *control, NSString *output, BOOL standalone) {
         __block CALayer *remote;
         __block NSUInteger sequence = 0;
+#if defined(LAYER_BRIDGE_TEST_INPUT) || !defined(LAYER_BRIDGE_EMBEDDED)
         __block NSUInteger inputSequence = 0;
+#endif
         __block NSDictionary *applied;
         __block NSString *rejection = @"";
         NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
@@ -769,8 +819,8 @@ static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSStrin
                     applied = request;
                     view.binding = request;
                     rejection = @"";
-                    [window makeKeyAndOrderFront:nil];
-                    [NSApp activateIgnoringOtherApps:YES];
+                    if (!window.keyWindow) [window makeKeyAndOrderFront:nil];
+                    if (!NSApp.active) [NSApp activateIgnoringOtherApps:YES];
                 } else rejection = @"stale-or-foreign-session";
                 sequence = [request[@"sequence"] unsignedIntegerValue];
             }
@@ -804,18 +854,31 @@ static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSStrin
                 @"targetId": applied[@"targetId"] ?: @"",
                 @"contextId": remote ? @([remote contextId]) : @0, @"rejection": rejection,
                 @"key": @(window.keyWindow), @"timestamp": @(NSDate.date.timeIntervalSince1970 * 1000),
+                @"applicationActive": @(NSApp.active),
+                @"frontmostPid": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
+                @"keyWindowClass": NSApp.keyWindow ? NSStringFromClass(NSApp.keyWindow.class) : @"",
+                @"firstResponderClass": window.firstResponder ? NSStringFromClass(window.firstResponder.class) : @"",
                 @"contentWidth": @(NSWidth(view.bounds)), @"contentHeight": @(NSHeight(view.bounds)),
+                @"viewHidden": @(view.hidden), @"viewFrame": rectArray(view.frame),
+                @"parentClass": view.superview ? NSStringFromClass(view.superview.class) : @"",
+                @"parentLayerBacked": @(view.superview.wantsLayer),
+                @"layerInParent": @(view.layer.superlayer != nil),
                 @"nativeWindows": nativeWindowDescriptions(),
                 @"shortcut": view.shortcut ?: @"", @"shortcutSequence": @(view.shortcutSequence),
                 @"nativeLayerAttached": remote.superlayer ? @YES : @NO, @"nativeHostingAccepted": @NO
             });
+#if defined(LAYER_BRIDGE_TEST_INPUT) || !defined(LAYER_BRIDGE_EMBEDDED)
             NSDictionary *testInput = readObject([output stringByAppendingString:@".input.json"]);
             if (integerInRange(testInput[@"sequence"], 1, 9007199254740991.0)
                 && [testInput[@"sequence"] unsignedIntegerValue] > inputSequence) {
                 inputSequence = [testInput[@"sequence"] unsignedIntegerValue];
                 view.lastRequest = nil;
                 NSString *action = testInput[@"action"], *text = testInput[@"text"];
-                if ([action isEqual:@"insert"] && [text isKindOfClass:NSString.class])
+                if ([action isEqual:@"focusHost"]) {
+                    [window makeKeyAndOrderFront:nil];
+                    [NSApp activateIgnoringOtherApps:YES];
+                    [window makeFirstResponder:view];
+                } else if ([action isEqual:@"insert"] && [text isKindOfClass:NSString.class])
                     [view insertText:text replacementRange:NSMakeRange(NSNotFound, 0)];
                 else if ([action isEqual:@"marked"] && [text isKindOfClass:NSString.class])
                     [view setMarkedText:text selectedRange:NSMakeRange(text.length, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
@@ -839,6 +902,7 @@ static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSStrin
                     @"sourcePid": applied[@"pid"] ?: @0, @"session": applied[@"session"] ?: @""
                 });
             }
+#endif
             if ([NSFileManager.defaultManager fileExistsAtPath:[output stringByAppendingString:@".stop"]]) {
                 [remote setContextId:0];
                 [remote removeFromSuperlayer];
@@ -860,6 +924,9 @@ static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSStrin
 void *shardx_native_host_create(void *parentPointer, const char *controlPath, const char *outputPath) {
     NSView *parent = (__bridge NSView *)parentPointer;
     if (!NSThread.isMainThread || !parent.window || !controlPath || !outputPath) return NULL;
+    // WKWebView is layer backed. Its sibling must participate in the same
+    // layer tree; otherwise AppKit can leave CALayerHost behind WebKit's surface.
+    parent.wantsLayer = YES;
     ShardXHostMount *mount = [ShardXHostMount new];
     mount.view = [[ShardXNativeInputView alloc] initWithFrame:NSZeroRect];
     mount.view.wantsLayer = YES;

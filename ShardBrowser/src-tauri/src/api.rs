@@ -623,6 +623,37 @@ async fn start_profile(Path(id): Path<String>, body: Option<Json<StartReq>>) -> 
     })))
 }
 
+/// Additive native workspace API. The existing headed/headless start endpoint
+/// retains its original protocol and behavior.
+async fn start_native_profile(Path(id): Path<String>) -> ApiResult {
+    let pid = crate::native_host::launch_profile(&id).await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    crate::show_native_profile(&id);
+    Ok(Json(json!({ "profile_id": id, "pid": pid, "single_window": true,
+        "cdp": crate::process::Tracker::shared().cdp(&id) })))
+}
+
+async fn native_workspace_state() -> ApiResult {
+    crate::native_host::workspace_state().await.map(Json)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativeActionReq {
+    binding: crate::native_host::ViewBinding,
+    action: String,
+    target_id: Option<String>,
+    url: Option<String>,
+}
+
+async fn native_workspace_action(Json(body): Json<NativeActionReq>) -> ApiResult {
+    crate::native_host::workspace_action(&body.binding, &body.action, body.target_id.as_deref(), body.url.as_deref())
+        .await.map_err(|e| err(StatusCode::CONFLICT, e.to_string()))?;
+    if body.action == "activateProfile" { crate::show_native_profile(&body.binding.profile_id); }
+    Ok(Json(json!({"ok": true})))
+}
+
 async fn stop_profile(Path(id): Path<String>) -> ApiResult {
     let stopped = crate::process::Tracker::shared()
         .kill(&id)
@@ -1213,7 +1244,9 @@ fn router() -> Router {
             get(get_profile).patch(edit_profile).delete(delete_profile),
         )
         .route("/profiles/:id/start", post(start_profile))
+        .route("/profiles/:id/start-single-window", post(start_native_profile))
         .route("/profiles/:id/stop", post(stop_profile))
+        .route("/workspace/native", get(native_workspace_state).post(native_workspace_action))
         .route(
             "/profiles/:id/cookies",
             get(export_cookies).post(import_cookies),
@@ -1371,6 +1404,40 @@ mod tests {
                 "{method} {path} answered without a token"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn native_workspace_routes_require_authentication() {
+        for (method, path) in [
+            ("POST", "/profiles/example/start-single-window"),
+            ("GET", "/workspace/native"),
+            ("POST", "/workspace/native"),
+            ("POST", "/profiles/example/start"),
+        ] {
+            let req = Request::builder().method(method).uri(path)
+                .header("content-type", "application/json")
+                .body(Body::from("{}")).unwrap();
+            assert_eq!(router().oneshot(req).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn native_action_requires_explicit_session_binding_and_known_fields() {
+        let valid = json!({"binding":{"profileId":"a","viewId":"view-a","session":"session-a"},
+            "action":"activateProfile"});
+        assert!(serde_json::from_value::<NativeActionReq>(valid.clone()).is_ok());
+        for field in ["profileId", "viewId", "session"] {
+            let mut request = valid.clone();
+            request["binding"].as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<NativeActionReq>(request).is_err(), "{field}");
+        }
+        let mut request = valid.clone();
+        request["binding"]["uncheckedTarget"] = json!("b");
+        assert!(serde_json::from_value::<NativeActionReq>(request).is_err());
+        let mut request = valid;
+        request["uncheckedAction"] = json!("launch");
+        assert!(serde_json::from_value::<NativeActionReq>(request).is_err());
     }
 
     #[tokio::test]

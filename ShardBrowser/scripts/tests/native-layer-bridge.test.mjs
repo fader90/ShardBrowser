@@ -40,6 +40,10 @@ test("windowless mode is explicit and incompatible with retiring existing source
   assert.equal(parseLayerArgs(["--engine-lock", "/lock", "--output", "/new", "--windowless"]).windowless, true);
   assert.throws(() => parseLayerArgs(["--engine-lock", "/lock", "--output", "/new", "--windowless", "--retire-source-windows"]));
 });
+test("probe can reproduce production navigation after initial blank creation", () => {
+  assert.equal(parseLayerArgs(["--engine-lock", "/lock", "--output", "/new",
+    "--windowless", "--embedded", "--initial-blank"]).initialBlank, true);
+});
 test("native layer bindings require the actual process, profile, session and generation", () => {
   const s = snapshot("A", 10), r = request(s);
   assert.equal(validateLayerBinding(r, s), true);

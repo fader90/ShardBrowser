@@ -19,7 +19,7 @@ const directory = await mkdtemp(fileURLToPath(new URL(".workspace-dom-", import.
 test.after(() => rm(directory, { recursive: true, force: true }));
 const sourceRoot = fileURLToPath(new URL("../../src/", import.meta.url));
 const result = await build({
-  stdin: { contents: `export { WorkspacePage } from './pages/workspace/index'; export { NativeBrowserPane } from './pages/workspace/NativeBrowserPane'; export { useWorkspace } from './pages/workspace/state'; export { AppShell } from './widgets/AppShell/AppShell'; export { ThemeProvider } from '@proxyshard/shardx-ui-kit'; export { useProfile } from './entities/profile'; export { useNav } from './shared/model/navigation'; export { useLang } from './shared/i18n';`, resolveDir: sourceRoot, loader: "tsx" },
+  stdin: { contents: `export { FirstRunGate } from './widgets/FirstRunGate/FirstRunGate'; export { WorkspacePage } from './pages/workspace/index'; export { NativeBrowserPane } from './pages/workspace/NativeBrowserPane'; export { useWorkspace } from './pages/workspace/state'; export { AppShell } from './widgets/AppShell/AppShell'; export { ThemeProvider } from '@proxyshard/shardx-ui-kit'; export { useProfile } from './entities/profile'; export { useNav } from './shared/model/navigation'; export { useLang } from './shared/i18n';`, resolveDir: sourceRoot, loader: "tsx" },
   bundle: true, write: false, format: "esm", platform: "node", packages: "external", loader: { ".css": "empty" }, jsx: "automatic",
   plugins: [{ name: "test-only-native-ipc", setup(builder) {
     builder.onResolve({ filter: /^@proxyshard\/shardx-ui-kit$/ }, () => ({ path: fileURLToPath(import.meta.resolve("@proxyshard/shardx-ui-kit")) }));
@@ -29,7 +29,7 @@ const result = await build({
 });
 const modulePath = join(directory, "workspace.mjs");
 await writeFile(modulePath, result.outputFiles[0].text);
-const { WorkspacePage, NativeBrowserPane, useWorkspace, AppShell, ThemeProvider, useProfile, useNav, useLang } = await import(pathToFileURL(modulePath).href);
+const { WorkspacePage, NativeBrowserPane, useWorkspace, AppShell, ThemeProvider, useProfile, useNav, useLang, FirstRunGate } = await import(pathToFileURL(modulePath).href);
 function Frame() {
   const { layout, focused } = useWorkspace();
   return React.createElement(ThemeProvider, null, React.createElement(AppShell, { navigationHidden: focused || !layout.navigation, focused }, React.createElement(WorkspacePage)));
@@ -51,6 +51,35 @@ const root = createRoot(host);
 const click = async (element) => { assert.ok(element, "click target exists"); await act(async () => element.click()); };
 const button = (text) => [...host.querySelectorAll("button")].find((el) => el.textContent === text);
 const select = (label) => host.querySelector(`select[aria-label="${label}"]`);
+
+test("pinned installed engine opens the workbench without installing a missing fingerprint library", async () => {
+  const gateHost = document.createElement("div");
+  document.body.append(gateHost);
+  const gateRoot = createRoot(gateHost);
+  const previous = globalThis.__workspaceInvoke;
+  const calls = [];
+  window.__TAURI_INTERNALS__ = {};
+  globalThis.__workspaceInvoke = async command => {
+    calls.push(command);
+    if (command === "license_status") return { can_launch: true };
+    if (command === "runtime_status") return {
+      installed: true, fingerprints_installed: false, update_available: false,
+      spec: { browser: { key: "macos-arm64", label: "test" } },
+      engine_lock: { binary_path: "/bundle/engine", locked_files: 351 },
+    };
+    throw new Error(`Unexpected installer invocation: ${command}`);
+  };
+  try {
+    await act(async () => gateRoot.render(React.createElement(FirstRunGate, null, "workbench-ready")));
+    assert.equal(gateHost.textContent, "workbench-ready");
+    assert.deepEqual(calls, ["license_status", "runtime_status"]);
+  } finally {
+    await act(async () => gateRoot.unmount());
+    gateHost.remove();
+    globalThis.__workspaceInvoke = previous;
+    delete window.__TAURI_INTERNALS__;
+  }
+});
 
 test("real workspace switches accounts, rejects stale details and restores hidden panels", async () => {
   useLang.getState().setLang("en");

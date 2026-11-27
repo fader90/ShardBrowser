@@ -14,7 +14,7 @@ pub(crate) struct SpawnConfig {
 }
 
 #[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ViewBinding {
     pub profile_id: String,
     pub view_id: String,
@@ -61,8 +61,18 @@ pub(crate) fn configure_preview(app: &tauri::AppHandle) -> Result<()> {
         let bytes = std::fs::read(path)?;
         anyhow::ensure!(bytes.len() <= 16384, "native preview metadata is too large");
         let preview: Preview = serde_json::from_slice(&bytes)?;
-        anyhow::ensure!(preview.enable_native_host && preview.engine_lock.is_absolute(), "invalid native preview metadata");
-        std::env::set_var(crate::engine_lock::ENVIRONMENT_KEY, preview.engine_lock);
+        anyhow::ensure!(preview.enable_native_host, "invalid native preview metadata");
+        let lock = if preview.engine_lock.is_absolute() {
+            preview.engine_lock
+        } else {
+            anyhow::ensure!(preview.engine_lock.components().all(|part|
+                matches!(part, std::path::Component::Normal(_))), "invalid bundled engine path");
+            let resources = app.path().resource_dir()?.canonicalize()?;
+            let lock = resources.join(preview.engine_lock).canonicalize()?;
+            anyhow::ensure!(lock.starts_with(&resources), "bundled engine path escapes resources");
+            lock
+        };
+        std::env::set_var(crate::engine_lock::ENVIRONMENT_KEY, lock);
         std::env::set_var("NIUNIU_NATIVE_HOST_PREVIEW", "1");
     }
     #[cfg(not(target_os = "macos"))]

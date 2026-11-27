@@ -21,6 +21,7 @@ export function parseLayerArgs(args) {
     if (flag === "--retire-source-windows") result.retire = true;
     else if (flag === "--windowless") result.windowless = true;
     else if (flag === "--embedded") result.embedded = true;
+    else if (flag === "--initial-blank") result.initialBlank = true;
     else if (flag === "--no-capture") result.capture = false;
     else if (["--engine-lock", "--output", "--cycles"].includes(flag)) {
       const value = args[++i];
@@ -110,7 +111,7 @@ export function assessLayerBridge(report) {
   };
 }
 
-class Cdp {
+export class Cdp {
   constructor(socket) {
     this.socket = socket;
     this.pending = new Map();
@@ -237,10 +238,22 @@ export async function runLayerProbe(options) {
   const native = path.join(output, "bin/LayerBridge");
   const library = path.join(output, "bin/LayerBridge.dylib");
   const hostState = path.join(output, "host.json"), control = path.join(output, "control.json");
-  const capture = async (name, id) => {
+  const capture = async (name, id, minWidth = 0) => {
     const file = path.join(output, `${name}.png`);
-    run("screencapture", ["-x", "-o", "-l", String(id), file]);
-    return { ...JSON.parse(run(native, ["image", file])), file };
+    // WindowServer can transiently reject a capture during a layer commit.
+    // Retain every failed command, and only accept decoded pixels from an
+    // actual successful retry of this same window.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        run("screencapture", ["-x", "-o", "-l", String(id), file]);
+        const image = JSON.parse(run(native, ["image", file]));
+        if (image.width < minWidth) throw new Error(`Window is still animating: ${image.width} < ${minWidth}`);
+        return { ...image, file, captureAttempt: attempt };
+      } catch (error) {
+        if (attempt === 3) throw error;
+        await pause(150);
+      }
+    }
   };
   try {
     const flags = ["-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations",
@@ -300,7 +313,7 @@ setInterval(()=>document.querySelector("#tick").textContent=String(Date.now()),2
         "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
         "--no-proxy-server", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
         "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
-        `http://127.0.0.1:${port}/?profile=${profile}&token=${fixtureToken}`,
+        options.initialBlank ? "about:blank" : `http://127.0.0.1:${port}/?profile=${profile}&token=${fixtureToken}`,
       ], env, `browser-${profile}`);
       const record = { profile, pid: child.pid, session, generation: 1, snapshot, userData };
       report.sources.push(record);
@@ -313,11 +326,12 @@ setInterval(()=>document.querySelector("#tick").textContent=String(Date.now()),2
       const targets = await wait(async () => {
         const [cdpPort] = (await readFile(path.join(userData, "DevToolsActivePort"), "utf8")).split(/\r?\n/);
         const targets = await (await fetch(`http://127.0.0.1:${Number(cdpPort)}/json/list`)).json();
-        return targets.find(target => target.type === "page" && target.url.includes(fixtureToken));
+        return targets.find(target => target.type === "page" && (options.initialBlank || target.url.includes(fixtureToken)));
       }, `${profile} fixture target`);
       record.targetId = targets.id;
       record.cdp = await Cdp.connect(targets.webSocketDebuggerUrl);
       sockets.push(record.cdp.socket);
+      if (options.initialBlank) await record.cdp.call("Page.navigate", { url: `http://127.0.0.1:${port}/?profile=${profile}&token=${fixtureToken}` });
       await wait(() => record.cdp.evaluate("Boolean(window.instance && document.querySelector('textarea'))"), `${profile} fixture ready`);
     }
     await start(native, ["host", control, hostState], environment, "host");
@@ -332,6 +346,12 @@ setInterval(()=>document.querySelector("#tick").textContent=String(Date.now()),2
     };
     let inputSequence = 0;
     const hostInput = async (record, action, values = {}) => {
+      const focusSequence = ++inputSequence;
+      await atomic(`${hostState}.input.json`, { sequence: focusSequence, action: "focusHost" });
+      await wait(async () => {
+        const host = await json(hostState);
+        return host.key && host.applicationActive && host.frontmostPid === host.pid;
+      }, "test host actual keyboard focus");
       const sequence = ++inputSequence;
       await atomic(`${hostState}.input.json`, { sequence, action, ...values });
       const dispatch = await wait(async () => {
@@ -412,7 +432,7 @@ scrollY,storage:localStorage.getItem("layer-profile"),cookie:document.cookie,ini
         return current.appliedSequence === request.sequence && current;
       }, `native layer rebind ${request.sequence}`);
       await pause(index === 0 ? 800 : 50);
-      const image = options.capture ? await capture(`cycle-${String(index + 1).padStart(3, "0")}-${record.profile}`, state.windowId) : undefined;
+      const image = options.capture ? await capture(`cycle-${String(index + 1).padStart(3, "0")}-${record.profile}`, state.windowId, state.contentWidth) : undefined;
       const currentPage = await record.cdp.evaluate(stateExpression);
       const sourceSnapshots = await Promise.all(report.sources.map(s => json(s.snapshot)));
       const rawInventory = JSON.parse(run(native, ["inventory", String(state.pid), ...report.sources.map(s => String(s.pid))]));

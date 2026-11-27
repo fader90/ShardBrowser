@@ -17,6 +17,8 @@ import { useNav } from "../shared/model/navigation";
 import { useLauncherWarning } from "../shared/hooks/useLauncherWarning";
 import { WhatsNewGate } from "../widgets/WhatsNewGate";
 import { useWorkspace } from "../pages/workspace/state";
+import { useEffect } from "react";
+import { listen } from "@tauri-apps/api/event";
 
 export function App() {
   const section = useNav((s) => s.section);
@@ -24,6 +26,16 @@ export function App() {
   const focused = useWorkspace((s) => s.focused) && section === "workspace";
 
   useLauncherWarning();
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<string>("workspace-native-focus", ({ payload }) => {
+      if (typeof payload !== "string" || !payload) return;
+      useWorkspace.getState().setActiveId(payload);
+      useNav.getState().setSection("workspace");
+    }).then((stop) => { if (disposed) stop(); else unlisten = stop; });
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
 
   return (
     <>

@@ -45,6 +45,7 @@ export type RtSpec = {
   widevine: { key: string; label: string } | null;
 };
 export type RtStatus = {
+  engine_lock?: { binary_path: string; locked_files: number } | null;
   installed: boolean;
   binary_path: string | null;
   installed_browser_etag: string | null;

@@ -2256,6 +2256,14 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+pub(crate) fn show_native_profile(profile_id: &str) {
+    use tauri::Emitter;
+    if let Some(app) = APP_HANDLE.get() {
+        let _ = app.emit("workspace-native-focus", profile_id);
+        show_main_window(app);
+    }
+}
+
 pub fn run() {
     #[cfg(windows)]
     if let Err(error) = windows_lifecycle::install_child_job() {

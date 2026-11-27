@@ -1,5 +1,6 @@
 // Exercises the exact NSView entry points linked into the Tauri launcher.
 #define LAYER_BRIDGE_EMBEDDED 1
+#define LAYER_BRIDGE_TEST_INPUT 1
 #include "probe-macos-layer-bridge.m"
 
 int main(int argc, const char *argv[]) {
