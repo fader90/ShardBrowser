@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { inspectExtension } from "./lib/extension-variant.mjs";
+import { configureBuildCache } from "./shared-build-cache.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
@@ -58,6 +59,10 @@ const record = {
 if (options.has("--check")) {
   console.log(JSON.stringify({ status: record.status, application: record.application, platform, variant, extension_version: extension.extension_version, runtime_files: Object.keys(extension.files).length }));
 } else {
+  const buildCache = await configureBuildCache({ root,
+    source: process.env.SHARDX_BUILD_CACHE_SOURCE,
+    targetOverride: process.env.CARGO_TARGET_DIR, apply: true });
+  record.build_cache = buildCache;
   const output = path.resolve(root, "../artifacts/preview", variant, platform, new Date().toISOString().replace(/[:.]/g, "-"));
   const backup = await mkdtemp(path.join(tmpdir(), "niuniu-preview-package-"));
   const resources = [destination, path.join(root, "src-tauri/resources/sing-box")];
@@ -70,6 +75,7 @@ if (options.has("--check")) {
     await mkdir(output, { recursive: true });
     const environment = {
       ...process.env,
+      CARGO_TARGET_DIR: buildCache.sharedTarget || buildCache.target,
       SHARDX_EXTENSION_SOURCE: source, NIUNIU_DEPLOYMENT_VARIANT: variant,
       SHARDX_PACKAGE_PREFIX: `niuniu-single-window-preview-${variant}`,
       SHARDX_MACOS_OUTPUT_DIR: output, SHARDX_WINDOWS_OUTPUT_DIR: output,

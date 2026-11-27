@@ -20,6 +20,8 @@ for command_name in node npm npx cargo cargo-zigbuild rustup zig x86_64-w64-ming
 done
 
 target="x86_64-pc-windows-gnu"
+target_dir="$(node scripts/shared-build-cache.mjs --ensure --print-target)"
+export CARGO_TARGET_DIR="$target_dir"
 version="$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).version')"
 artifact="${SHARDX_PACKAGE_PREFIX:-niuniu}-$version-windows-x64"
 exe_name="$artifact.exe"

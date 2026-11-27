@@ -15,6 +15,8 @@ for command_name in node npm npx hdiutil ditto shasum; do
 done
 
 target="aarch64-apple-darwin"
+target_dir="$(node scripts/shared-build-cache.mjs --ensure --print-target)"
+export CARGO_TARGET_DIR="$target_dir"
 version="$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).version')"
 app_name="$(node -p 'JSON.parse(require("node:fs").readFileSync("src-tauri/tauri.conf.json", "utf8")).productName + ".app"')"
 target_dir="${CARGO_TARGET_DIR:-$root_dir/src-tauri/target}"
