@@ -6,7 +6,6 @@ import { proxyLastTest, type ProxyTestSnapshot } from "../../entities/proxy";
 import { useStoreChanged } from "../../shared/hooks/useStoreChanged";
 import { useNav } from "../../shared/model/navigation";
 import { useT } from "../../shared/i18n";
-import { Topbar } from "../../shared/ui/Topbar";
 import { AddIcon, GlobeIcon } from "../../shared/icons";
 import { fmtUptime } from "../../shared/lib/utils";
 import { confirmModal } from "../../shared/lib/confirm";
@@ -166,9 +165,6 @@ export function WorkspacePage() {
   return (
     <section className={`ws-root${focus ? " ws-focused" : ""}`} aria-label={t("workspace.title")}
       style={{ "--ws-accounts": `${layout.accountWidth}px`, "--ws-inspector": `${layout.inspectorWidth}px` } as CSSProperties}>
-      {panels.header && <Topbar className="ws-header" title={t("workspace.title")} actions={
-        <button className="ws-header-add" onClick={() => void openEditor(true)}><AddIcon className="size-4" />{t("workspace.add")}</button>
-      } />}
       <div className="ws-body">
         {panels.accounts && <aside className="ws-accounts" aria-label={t("workspace.accounts")}>
           <div className="ws-pane-heading"><strong>{t("workspace.accounts")} <span>{store.profiles.length}</span></strong><button aria-label={t("workspace.hideAccounts")} onClick={() => updateLayout({ accounts: false })}>‹</button></div>
@@ -191,8 +187,18 @@ export function WorkspacePage() {
         </aside>}
         {panels.accounts && resizeHandle("accountWidth")}
         <div className="ws-content" id="workspace-content" tabIndex={-1} data-scroll-region>
-          <div className="ws-content-heading"><div><span className="ws-eyebrow">{t("workspace.current")}</span><h2>{active?.name || t("workspace.welcome")}</h2></div>
-            {active && <button onClick={() => void openEditor()}>{t("workspace.edit")}</button>}
+          <div className="ws-toolbar ws-content-heading">
+            <h1 className="ws-visually-hidden">{t("workspace.title")}</h1>
+            <div className="ws-toolbar-copy">
+              {panels.header && <span className="ws-eyebrow">{t("workspace.current")}</span>}
+              <h2>{active?.name || t("workspace.welcome")}</h2>
+            </div>
+            <div className="ws-toolbar-actions">
+              {active && <button onClick={() => void openEditor()}>{t("workspace.edit")}</button>}
+              {panels.header && <button className="ws-toolbar-primary" onClick={() => void openEditor(true)}>
+                <AddIcon className="size-4" />{t("workspace.add")}
+              </button>}
+            </div>
           </div>
           {store.error && <div role="alert" className="ws-error">{store.error}<button onClick={() => void store.init()}>{t("workspace.retry")}</button></div>}
           {configError && <div role="alert" className="ws-error">{configError}<button onClick={() => setDetailVersion(++detailReload.current)}>{t("workspace.retry")}</button></div>}
@@ -200,7 +206,7 @@ export function WorkspacePage() {
           {active ? <>
             <div className="ws-actions">
               <button className="ws-primary" disabled={store.startBusy.has(active.id) || (!running && !singleWindowReady)} onClick={() => void store.startSingleWindow(active)}>{store.startBusy.has(active.id) ? t("workspace.starting") : running ? t("workspace.stop") : singleWindowReady ? t("workspace.singleWindowLaunch") : t("workspace.singleWindowPending")}</button>
-              {!running && <button onClick={() => void store.startStop(active)}>{t("workspace.independentLaunch")}</button>}
+              {!running && <button className="ws-fallback" onClick={() => void store.startStop(active)}>{t("workspace.independentLaunch")}</button>}
               <button onClick={() => void store.togglePin(active)}>{active.pinned ? t("workspace.unpin") : t("workspace.pin")}</button>
               <button onClick={() => { store.setFolderModal({ profileId: active.id }); setSection("browsers"); }}>{t("workspace.move")}</button>
             </div>

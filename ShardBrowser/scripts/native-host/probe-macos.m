@@ -7,6 +7,52 @@ static NSString *profile;
 static NSString *role;
 static NSUInteger sampleNumber;
 static BOOL terminating;
+static NSDictionary *attachmentProbe;
+
+// A WindowServer number is not an NSWindow/NSView handle. Resolve a known peer
+// through public AppKit before considering addSubview/addChildWindow; never
+// mutate a window when the peer object does not exist in this process.
+static void probePeerWindow(void) {
+    NSData *data = [NSData dataWithContentsOfFile:[snapshotPath stringByAppendingString:@".attach-request.json"]];
+    if (!data || data.length > 4096) return;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![parsed isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *request = parsed;
+    NSString *requestId = request[@"requestId"];
+    NSNumber *peerPid = request[@"hostPid"];
+    NSNumber *peerId = request[@"hostWindowId"];
+    if (![requestId isKindOfClass:NSString.class] || requestId.length == 0
+        || ![peerPid isKindOfClass:NSNumber.class] || ![peerId isKindOfClass:NSNumber.class]
+        || peerPid.intValue <= 0 || peerPid.intValue == getpid() || peerId.integerValue <= 0) return;
+    if ([attachmentProbe[@"requestId"] isEqual:requestId]) return;
+    NSWindow *own = nil;
+    for (NSWindow *window in NSApp.windows) {
+        if (window.visible && window.contentView && window.windowNumber > 0) { own = window; break; }
+    }
+    if (!own) return;
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, peerId.unsignedIntValue);
+    NSArray *windows = list ? CFBridgingRelease(list) : @[];
+    NSDictionary *peer = nil;
+    for (NSDictionary *candidate in windows) {
+        if ([candidate[(id)kCGWindowNumber] isEqual:peerId]) { peer = candidate; break; }
+    }
+    BOOL ownerVerified = [peer[(id)kCGWindowOwnerPID] isEqual:peerPid];
+    NSWindow *resolved = [NSApp windowWithWindowNumber:peerId.integerValue];
+    attachmentProbe = @{
+        @"requestId": requestId, @"route": @"public-appkit-window-lookup",
+        @"callerPid": @(getpid()), @"hostPid": peerPid, @"hostWindowId": peerId,
+        @"peerOwnerVerified": @(ownerVerified),
+        @"peerOnscreen": peer[(id)kCGWindowIsOnscreen] ?: @NO,
+        @"ownWindowId": @(own.windowNumber),
+        @"ownWindowLookupSucceeded": @((BOOL)([NSApp windowWithWindowNumber:own.windowNumber] == own)),
+        @"peerWindowObjectResolved": @((BOOL)(resolved != nil)),
+        @"peerContentViewResolved": @((BOOL)(resolved.contentView != nil)),
+        @"attachPerformed": @NO,
+        @"status": !ownerVerified ? @"peer-ownership-not-verified"
+            : resolved ? @"peer-object-resolved-not-attached"
+            : @"blocked-foreign-window-object-unavailable"
+    };
+}
 
 static NSDictionary *windowInfo(NSWindow *window) {
     NSRect frame = window.frame;
@@ -26,13 +72,15 @@ static NSDictionary *windowInfo(NSWindow *window) {
 
 static void publish(NSString *phase) {
     if (!snapshotPath || !NSApp) return;
+    if (!terminating) probePeerWindow();
     NSMutableArray *windows = [NSMutableArray array];
     for (NSWindow *window in NSApp.windows) [windows addObject:windowInfo(window)];
-    NSDictionary *snapshot = @{
+    NSMutableDictionary *snapshot = [@{
         @"pid": @(getpid()), @"profile": profile ?: @"", @"role": role ?: @"",
         @"sample": @(++sampleNumber), @"phase": phase, @"windows": windows,
         @"timestamp": @([[NSDate date] timeIntervalSince1970])
-    };
+    } mutableCopy];
+    if (attachmentProbe) snapshot[@"crossProcessAttachment"] = attachmentProbe;
     NSError *error = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:&error];
     if (!data || ![data writeToFile:snapshotPath options:NSDataWritingAtomic error:&error]) {

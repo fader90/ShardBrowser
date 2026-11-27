@@ -19,13 +19,19 @@
   padding: 8px 12px;
 }
 .ws-root button:hover { background: var(--bg-weak-50); }
-.ws-root button:disabled { opacity: .6; cursor: wait; }
+.ws-root button:disabled { opacity: .6; cursor: not-allowed; }
 .ws-root :focus-visible { outline: 2px solid var(--color-primary-base); outline-offset: 3px; }
-.ws-header {
-  align-items: center; flex-shrink: 0; margin: 0;
-  padding: 18px 24px; border-bottom: 1px solid var(--stroke-soft-200);
+.ws-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 18px;
+  min-width: 0; margin: -4px 0 20px; padding: 0 0 18px;
+  border-bottom: 1px solid var(--stroke-soft-200);
 }
-.ws-header-add { display: inline-flex; align-items: center; gap: 6px; }
+.ws-toolbar-copy { min-width: 0; }
+.ws-toolbar-copy h2 { margin: 3px 0 0; line-height: 1.35; letter-spacing: -.02em; }
+.ws-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.ws-toolbar-actions button { display: inline-flex; align-items: center; gap: 6px; }
+.ws-root .ws-toolbar-primary { background: var(--color-primary-base); border-color: var(--color-primary-base); color: var(--text-white-0, #fff); }
+.ws-root .ws-toolbar-primary:hover { filter: brightness(.94); }
 .ws-eyebrow { display: block; font-size: 10px; letter-spacing: .14em; color: var(--text-sub-600); }
 .ws-root h1, .ws-root h2, .ws-root h3 { margin: 0; font-weight: 600; }
 .ws-root h1, .ws-root h2 { font-size: 20px; line-height: 1.5; }
@@ -64,6 +70,7 @@
 .ws-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
 .ws-root .ws-primary { background: var(--color-primary-base); color: white; border-color: var(--color-primary-base); }
 .ws-root .ws-primary:hover { filter: brightness(.93); }
+.ws-root .ws-fallback { border-style: dashed; color: var(--text-sub-600); }
 .ws-card { background: var(--bg-white-0); border: 1px solid var(--stroke-soft-200); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
 .ws-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; margin: 18px 0; }
 .ws-summary dt, .ws-paths dt { color: var(--text-sub-600); font-size: 10px; margin-bottom: 5px; }
@@ -105,8 +112,8 @@
   .ws-accounts { position: absolute; left: 0; top: 0; bottom: 0; z-index: 25; box-shadow: 5px 0 24px #0002; border: 1px solid var(--stroke-soft-200); }
   .ws-accounts + .ws-resizer { display: none; }
   .ws-summary, .ws-tool-grid { grid-template-columns: minmax(0, 1fr); }
-  .ws-header { padding: 14px; gap: 8px; }
-  .ws-header h1 { font-size: 16px; }
+  .ws-toolbar { align-items: flex-start; flex-direction: column; gap: 12px; margin-bottom: 16px; padding-bottom: 14px; }
+  .ws-toolbar-actions { width: 100%; justify-content: flex-start; }
   .ws-footer { display: none; }
   .ws-content-heading { flex-wrap: wrap; }
   .ws-bottom-bar { padding: 7px 10px; }

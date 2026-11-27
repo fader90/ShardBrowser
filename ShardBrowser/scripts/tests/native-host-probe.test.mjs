@@ -145,6 +145,8 @@ test("AppKit host and observer report actual process/window ownership and gracef
     NIUNIU_NATIVE_PROBE_SNAPSHOT: observerSnapshot, NIUNIU_NATIVE_PROBE_PROFILE: "A",
   }, stdio: ["ignore", "pipe", "pipe"] });
   let errors = "";
+  let peer;
+  let peerExited;
   child.stderr.on("data", data => { errors += data; });
   const exited = new Promise(resolve => child.once("exit", (code, signal) => resolve({ code, signal })));
   try {
@@ -163,12 +165,47 @@ test("AppKit host and observer report actual process/window ownership and gracef
     assert.ok(snapshot.windows.some(window => window.contentViewClass && window.parentId === 0));
     const inventory = JSON.parse(execute(helper, ["inventory", String(child.pid)]));
     assert.ok(inventory.some(window => window.pid === child.pid && window.topLevel));
+    const peerSnapshot = path.join(directory, "peer.json");
+    peer = spawn(helper, ["host", peerSnapshot], { stdio: ["ignore", "ignore", "pipe"] });
+    peer.stderr.on("data", data => { errors += data; });
+    peerExited = new Promise(resolve => peer.once("exit", (code, signal) => resolve({ code, signal })));
+    let peerWindow;
+    for (let index = 0; index < 100; index++) {
+      try {
+        peerWindow = JSON.parse(await readFile(peerSnapshot, "utf8")).windows.find(window => window.topLevel && window.visible);
+        if (peerWindow) break;
+      } catch (error) { if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error; }
+      assert.equal(peer.exitCode, null, errors);
+      await pause(100);
+    }
+    assert.ok(peerWindow, "peer host has a real visible window");
+    await writeFile(`${observerSnapshot}.attach-request.json`, JSON.stringify({
+      requestId: "peer-test", hostPid: peer.pid, hostWindowId: peerWindow.id,
+    }));
+    let attachment;
+    for (let index = 0; index < 100; index++) {
+      attachment = JSON.parse(await readFile(observerSnapshot, "utf8")).crossProcessAttachment;
+      if (attachment?.requestId === "peer-test") break;
+      await pause(100);
+    }
+    assert.ok(attachment, "observer executed the public AppKit peer lookup");
+    assert.equal(attachment.callerPid, child.pid);
+    assert.equal(attachment.peerOwnerVerified, true);
+    assert.equal(attachment.ownWindowLookupSucceeded, true, "own-process lookup is a positive control");
+    assert.equal(attachment.peerWindowObjectResolved, false, "a WindowServer ID does not resolve a foreign NSWindow");
+    assert.equal(attachment.peerContentViewResolved, false);
+    assert.equal(attachment.attachPerformed, false, "no window is hidden or moved when there is no foreign object");
+    assert.equal(attachment.status, "blocked-foreign-window-object-unavailable");
+    await writeFile(`${peerSnapshot}.stop`, "stop\n");
+    assert.deepEqual(await Promise.race([peerExited, pause(5000).then(() => { throw new Error("Peer failed to terminate"); })]),
+      { code: 0, signal: null });
     await writeFile(`${hostSnapshot}.stop`, "stop\n");
     const exit = await Promise.race([exited, pause(5000).then(() => { throw new Error("Host failed to terminate"); })]);
     assert.deepEqual(exit, { code: 0, signal: null });
     const final = JSON.parse(await readFile(observerSnapshot, "utf8"));
     assert.equal(final.phase, "application-will-terminate");
   } finally {
+    if (peer && peer.exitCode === null && peer.signalCode === null) { peer.kill("SIGKILL"); await peerExited; }
     if (child.exitCode === null && child.signalCode === null) { child.kill("SIGKILL"); await exited; }
   }
 }));

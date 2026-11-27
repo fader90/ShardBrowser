@@ -57,8 +57,15 @@ test("real workspace switches accounts, rejects stale details and restores hidde
   useProfile.setState({ profiles, proxies: [], fingerprints: [], status: "ready", init: async () => {}, startProcessPolling: () => () => {} });
   await act(async () => root.render(React.createElement(Frame)));
   assert.equal(host.querySelector("h2").textContent, "Alpha");
+  assert.ok(host.querySelector(".ws-toolbar"), "workspace uses the shared shell toolbar");
+  assert.equal(host.querySelector(".ws-header"), null, "legacy workspace header is not rendered");
   assert.equal(host.querySelector(".ws-primary").disabled, true);
+  assert.ok(host.querySelector(".ws-fallback"), "independent launch remains visibly secondary");
   assert.ok(button("Fallback: independent window"));
+  await act(async () => useWorkspace.getState().updateLayout({ header: false }));
+  assert.ok(button("Full environment settings"), "hiding the toolbar keeps the active-account editor reachable");
+  assert.equal(host.querySelectorAll(".ws-content-heading").length, 1, "account identity uses one heading row");
+  await act(async () => useWorkspace.getState().updateLayout({ header: true }));
   const switcher = select("Quick account switch");
   assert.ok(switcher);
   await act(async () => { switcher.value = "Beta"; switcher.dispatchEvent(new Event("change", { bubbles: true })); });

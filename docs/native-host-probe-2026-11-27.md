@@ -22,6 +22,19 @@
 
 Framework 的三个公开 C 入口为 `_ChromeAppModeStart_v8`、`_ChromeMain`、`_ChromeWebAppShortcutCopierMain`。这份导出列表没有提供已确认的视图承载接口；不据此断言所有内部实现都不具备相关能力。
 
+## 续验：普通 AppKit 跨进程窗口对象路径
+
+新增真实双进程前置实验，而不是把模块加载或窗口激活视为挂载：
+
+- 诊断宿主先提供实际 PID / WindowServer 窗口编号，A/B 浏览器内的模块通过 CoreGraphics 独立核对所属进程。
+- 每个浏览器调用 `NSApp windowWithWindowNumber:` 查询本进程窗口作正对照，再查询宿主的窗口编号。
+- 本进程查询均成功；宿主窗口可见且所属进程核对成功，但两个浏览器中的宿主 `NSWindow` / `contentView` 查询均为空。
+- 由于没有取得跨进程 AppKit 对象，未执行 `addSubview:` / `addChildWindow:`、隐藏窗口或更换父级；报告保留 `attachPerformed: false`。这仅排除“把窗口编号直接当作跨进程 NSWindow/NSView 使用”这条普通 AppKit 路径，不代表所有内核桥接方案都已被排除。
+
+`REPORT.json` 的 `observation.crossProcessAttachment` 记录请求代次、双方 PID、实际窗口编号、正对照结果、所属进程核验和失败状态。实测 A/B 均为 `blocked-foreign-window-object-unavailable`，仍有两个浏览器顶层窗口及一个诊断宿主。源内核/副本哈希不变，三个进程正常退出。
+
+本次报告：`artifacts/single-window-launch-20261127/macos-peer-lookup/REPORT.json`。后续仍需与固定内核匹配的原生视图桥接 SDK/ABI 或可构建的内核工程；普通 WindowServer 窗口编号不是该接口。
+
 实验请求禁用扩展，但实际 DevTools 仍观测到一个内核内置扩展 service worker。报告同时保存请求参数和实际目标列表，未将参数等同于“零扩展运行”。
 
 ## 复现

@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile, realpath, access, open } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -195,6 +195,30 @@ setInterval(send, 500);
       return true;
     } catch { return false; }
   }, "native snapshots");
+  const crossProcessAttachment = [];
+  report.observation.crossProcessAttachment = crossProcessAttachment;
+  if (process.platform === "darwin") {
+    const hostState = await readJson(hostSnapshot);
+    const hostWindow = hostState.windows.find(window => window.topLevel && window.visible);
+    if (!hostWindow) throw new Error("Native host has no visible top-level window for the peer lookup");
+    for (const profile of profiles) {
+      const requestId = randomUUID();
+      await writeFile(`${profile.snapshot}.attach-request.json`, JSON.stringify({
+        requestId, hostPid: host.pid, hostWindowId: hostWindow.id,
+      }), { flag: "wx" });
+      await waitFor(async () => {
+        try { return (await readJson(profile.snapshot)).crossProcessAttachment?.requestId === requestId; }
+        catch { return false; }
+      }, `profile ${profile.profile} cross-process AppKit lookup`);
+      const result = (await readJson(profile.snapshot)).crossProcessAttachment;
+      crossProcessAttachment.push({ profile: profile.profile, ...result });
+      if (result.callerPid !== profile.pid || result.hostPid !== host.pid
+        || result.hostWindowId !== hostWindow.id || result.peerOwnerVerified !== true
+        || result.ownWindowLookupSucceeded !== true) {
+        throw new Error(`Profile ${profile.profile} peer lookup lacks verified process/window identity`);
+      }
+    }
+  }
   async function targets(profile) {
     const descriptor = (await readFile(path.join(profile.userData, "DevToolsActivePort"), "utf8")).split(/\r?\n/);
     const port = Number(descriptor[0]);
@@ -222,7 +246,7 @@ setInterval(send, 500);
     if (process.platform === "darwin") snapshots[profile.profile] = await readJson(profile.snapshot);
   }
   report.observation = {
-    hostPid: host.pid, host: await readJson(hostSnapshot), profiles, inventory, snapshots, activations,
+    hostPid: host.pid, host: await readJson(hostSnapshot), profiles, inventory, snapshots, activations, crossProcessAttachment,
     syntheticStorage: assessSyntheticStorage(proofs), proofs,
     pageContinuity: assessPageContinuity(proofs),
     extensionExecution: { formalExtensionLoadRequested: false, disableExtensionsRequested: true,
