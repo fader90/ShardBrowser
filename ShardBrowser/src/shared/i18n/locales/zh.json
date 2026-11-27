@@ -1550,7 +1550,7 @@
   "workspace.edit": "完整环境设置",
   "workspace.retry": "重试",
   "workspace.nativePending": "单窗口承载尚待接入",
-  "workspace.nativeDescription": "单窗口启动已设为默认入口；固定内核尚未提供可验证的原生视图挂载接口，因此不会自动创建第二个浏览器窗口。",
+  "workspace.nativeDescription": "单窗口启动已设为默认入口；原生网页承载的窗口生命周期和完整输入尚未通过验收，因此不会自动创建第二个浏览器窗口。",
   "workspace.nativeReady": "单窗口承载已就绪",
   "workspace.nativeReadyDescription": "当前档案将通过已验证的原生承载层启动并复用工作台窗口。",
   "workspace.starting": "正在启动…",

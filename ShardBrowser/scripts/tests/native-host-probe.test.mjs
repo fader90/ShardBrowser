@@ -172,8 +172,16 @@ test("AppKit host and observer report actual process/window ownership and gracef
     let peerWindow;
     for (let index = 0; index < 100; index++) {
       try {
-        peerWindow = JSON.parse(await readFile(peerSnapshot, "utf8")).windows.find(window => window.topLevel && window.visible);
-        if (peerWindow) break;
+        const candidate = JSON.parse(await readFile(peerSnapshot, "utf8")).windows.find(window => window.topLevel && window.visible);
+        // AppKit can publish visible before WindowServer publishes ownership.
+        // Wait for the same real window in both inventories before probing it.
+        if (candidate) {
+          const inventory = JSON.parse(execute(helper, ["inventory", String(peer.pid)]));
+          if (inventory.some(window => window.pid === peer.pid && window.id === candidate.id && window.visible)) {
+            peerWindow = candidate;
+            break;
+          }
+        }
       } catch (error) { if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error; }
       assert.equal(peer.exitCode, null, errors);
       await pause(100);

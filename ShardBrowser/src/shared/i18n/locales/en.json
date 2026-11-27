@@ -1550,7 +1550,7 @@
   "workspace.edit": "Full environment settings",
   "workspace.retry": "Retry",
   "workspace.nativePending": "Single-window hosting pending",
-  "workspace.nativeDescription": "Single-window startup is the default action. The fixed engine has no verified native view-mounting interface, so it will not create a second browser window automatically.",
+  "workspace.nativeDescription": "Single-window startup is the default action. Native page hosting has not passed window-lifecycle and complete-input acceptance, so it will not create a second browser window automatically.",
   "workspace.nativeReady": "Single-window hosting ready",
   "workspace.nativeReadyDescription": "This profile will start through the verified native hosting layer and reuse the workspace window.",
   "workspace.starting": "Starting…",
