@@ -11,6 +11,7 @@ import { fmtUptime } from "../../shared/lib/utils";
 import { confirmModal } from "../../shared/lib/confirm";
 import { createRequestGate, defaultWorkspaceLayout } from "./model";
 import { useWorkspace } from "./state";
+import { NativeBrowserPane } from "./NativeBrowserPane";
 import "./workspace.css";
 
 type WorkspaceInfo = {
@@ -162,8 +163,9 @@ export function WorkspacePage() {
   ];
   const singleWindowReady = info?.single_window?.available === true;
   const running = active ? store.running[active.id] : undefined;
+  const nativeVisible = singleWindowReady && Boolean(running);
   return (
-    <section className={`ws-root${focus ? " ws-focused" : ""}`} aria-label={t("workspace.title")}
+    <section className={`ws-root${focus ? " ws-focused" : ""}${nativeVisible ? " ws-has-native" : ""}`} aria-label={t("workspace.title")}
       style={{ "--ws-accounts": `${layout.accountWidth}px`, "--ws-inspector": `${layout.inspectorWidth}px` } as CSSProperties}>
       <div className="ws-body">
         {panels.accounts && <aside className="ws-accounts" aria-label={t("workspace.accounts")}>
@@ -186,7 +188,7 @@ export function WorkspacePage() {
           <button className="ws-add" onClick={() => void openEditor(true)}>＋ {t("workspace.add")}</button>
         </aside>}
         {panels.accounts && resizeHandle("accountWidth")}
-        <div className="ws-content" id="workspace-content" tabIndex={-1} data-scroll-region>
+        <div className={`ws-content${nativeVisible ? " ws-native-content" : ""}`} id="workspace-content" tabIndex={-1} data-scroll-region>
           <div className="ws-toolbar ws-content-heading">
             <h1 className="ws-visually-hidden">{t("workspace.title")}</h1>
             <div className="ws-toolbar-copy">
@@ -202,7 +204,7 @@ export function WorkspacePage() {
           </div>
           {store.error && <div role="alert" className="ws-error">{store.error}<button onClick={() => void store.init()}>{t("workspace.retry")}</button></div>}
           {configError && <div role="alert" className="ws-error">{configError}<button onClick={() => setDetailVersion(++detailReload.current)}>{t("workspace.retry")}</button></div>}
-          <div className={`ws-engine-note${singleWindowReady ? " ws-engine-ready" : ""}`}><GlobeIcon className="size-6" aria-hidden="true" /><div><strong>{singleWindowReady ? t("workspace.nativeReady") : t("workspace.nativePending")}</strong><p>{singleWindowReady ? t("workspace.nativeReadyDescription") : info?.single_window?.reason || t("workspace.nativeDescription")}</p></div></div>
+          {!nativeVisible && <div className={`ws-engine-note${singleWindowReady ? " ws-engine-ready" : ""}`}><GlobeIcon className="size-6" aria-hidden="true" /><div><strong>{singleWindowReady ? t("workspace.nativeReady") : t("workspace.nativePending")}</strong><p>{singleWindowReady ? info?.single_window?.reason || t("workspace.nativeReadyDescription") : info?.single_window?.reason || t("workspace.nativeDescription")}</p></div></div>}
           {active ? <>
             <div className="ws-actions">
               <button className="ws-primary" disabled={store.startBusy.has(active.id) || (!running && !singleWindowReady)} onClick={() => void store.startSingleWindow(active)}>{store.startBusy.has(active.id) ? t("workspace.starting") : running ? t("workspace.stop") : singleWindowReady ? t("workspace.singleWindowLaunch") : t("workspace.singleWindowPending")}</button>
@@ -210,6 +212,7 @@ export function WorkspacePage() {
               <button onClick={() => void store.togglePin(active)}>{active.pinned ? t("workspace.unpin") : t("workspace.pin")}</button>
               <button onClick={() => { store.setFolderModal({ profileId: active.id }); setSection("browsers"); }}>{t("workspace.move")}</button>
             </div>
+            {nativeVisible ? <NativeBrowserPane profileId={active.id} suspended={drawerOpen} /> : <>
             <div className="ws-card"><h3>{t("workspace.environment")}</h3><dl className="ws-summary">{summary.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
               {config && <details><summary>User-Agent</summary><p className="ws-mono">{config.user_agent}</p></details>}
               <p className="ws-muted">{t("workspace.savedOnly")}</p>
@@ -217,6 +220,7 @@ export function WorkspacePage() {
             <div className="ws-card"><h3>{t("workspace.tools")}</h3><p>{t("workspace.toolsDescription")}</p>
               <div className="ws-tool-grid"><button onClick={() => void openEditor()}>{t("workspace.bindExtensions")}</button><button onClick={() => setSection("extensions")}>{t("sidebar.navExtensions")}</button><button onClick={() => setSection("browsers")}>{t("workspace.backup")}</button><button onClick={() => setSection("settings")}>{t("sidebar.navSettings")}</button></div>
             </div>
+            </>}
           </> : <div className="ws-empty"><h3>{t("workspace.empty")}</h3><p>{t("workspace.emptyDescription")}</p><button className="ws-primary" onClick={() => setSection("browsers")}>{t("workspace.import")}</button></div>}
         </div>
         {panels.inspector && resizeHandle("inspectorWidth")}

@@ -1568,6 +1568,22 @@ async fn launch_single_window(profile_id: String) -> Result<u32, String> {
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+async fn workspace_native_state() -> Result<serde_json::Value, String> {
+    native_host::workspace_state().await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn workspace_native_action(binding: native_host::ViewBinding, action: String, target_id: Option<String>, url: Option<String>) -> Result<(), String> {
+    native_host::workspace_action(&binding, &action, target_id.as_deref(), url.as_deref())
+        .await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn workspace_native_bounds(binding: native_host::ViewBinding, x: f64, y: f64, width: f64, height: f64, visible: bool) -> Result<(), String> {
+    native_host::workspace_bounds(&binding, x, y, width, height, visible).await.map_err(|error| error.to_string())
+}
+
 // ---- Window synchronisation ----
 
 /// The synchronisation bus, started lazily and shared: the port stays closed
@@ -2281,6 +2297,9 @@ pub fn run() {
             sync_set_excluded,
             sync_close_panel,
             launch_single_window,
+            workspace_native_state,
+            workspace_native_action,
+            workspace_native_bounds,
             helper_profiles,
             helper_fields,
             helper_fill,
@@ -2411,6 +2430,9 @@ pub fn run() {
         ])
         .setup(|app| {
             let _ = APP_HANDLE.set(app.handle().clone());
+            if let Err(error) = native_host::configure_preview(app.handle()) {
+                eprintln!("[native-host] preview configuration: {error:#}");
+            }
             tauri::async_runtime::spawn(licensing::maintain());
             tauri::async_runtime::spawn(licensing::watch_network_config());
 
@@ -2514,7 +2536,9 @@ pub fn run() {
         .run(|app, event| {
             #[cfg(windows)]
             windows_lifecycle::handle_exit_request(app, event);
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            native_host::handle_exit_request(app, event);
+            #[cfg(not(any(windows, target_os = "macos")))]
             let _ = (app, event);
         });
 }

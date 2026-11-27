@@ -19,6 +19,8 @@ export function parseLayerArgs(args) {
     if (seen.has(flag)) throw new Error(`Duplicate option: ${flag}`);
     seen.add(flag);
     if (flag === "--retire-source-windows") result.retire = true;
+    else if (flag === "--windowless") result.windowless = true;
+    else if (flag === "--embedded") result.embedded = true;
     else if (flag === "--no-capture") result.capture = false;
     else if (["--engine-lock", "--output", "--cycles"].includes(flag)) {
       const value = args[++i];
@@ -31,6 +33,7 @@ export function parseLayerArgs(args) {
     throw new Error("--cycles must be an integer between 2 and 100");
   }
   if (!result.lock || !result.output) throw new Error("Required: --engine-lock FILE --output NEW_DIRECTORY");
+  if (result.windowless && result.retire) throw new Error("--windowless does not create source main windows to retire");
   return result;
 }
 
@@ -49,7 +52,8 @@ export function assessLayerBridge(report) {
   const cycles = report.cycles ?? [];
   const sources = report.sources ?? [];
   const ids = new Set(sources.map(s => s.pid));
-  const browserFramesIn = inventory => (inventory ?? []).filter(w => ids.has(w.pid)
+  const isInputHelper = window => window.nativeClass === "TUINSWindow" && window.hasWebContent === false;
+  const browserFramesIn = inventory => (inventory ?? []).filter(w => ids.has(w.pid) && !isInputHelper(w)
     && (sources.some(s => s.pid === w.pid && s.sourceWindowId === w.id)
       || (w.layer === 0 && Number(w.bounds?.Width) >= 300 && Number(w.bounds?.Height) >= 200)));
   const browserFrames = browserFramesIn(report.inventory);
@@ -57,6 +61,7 @@ export function assessLayerBridge(report) {
     const expected = sources.find(s => s.profile === (i % 2 ? "B" : "A"));
     return expected && cycle.profile === expected.profile && cycle.sourcePid === expected.pid
       && cycle.session === expected.session && cycle.contextId === expected.contextId && cycle.nativeLayerAttached === true
+      && cycle.targetId === expected.targetId
       && cycle.appliedSequence === cycle.sequence && cycle.sequence === i + 1 + (report.selectionSequenceBase ?? 0);
   });
   const pixels = cycles.length > 0 && cycles.every(c =>
@@ -76,6 +81,18 @@ export function assessLayerBridge(report) {
       r.image?.samples > 0 && r.image[r.profile] / r.image.samples > 0.25),
     sourceHeartbeatExpiryDetaches: report.heartbeatExpiry?.passed === true,
     sourceHeartbeatRecoveryPassed: report.heartbeatRecovery?.passed === true,
+    hostRoutedInputPassed: sources.length === 2 && sources.every(source =>
+      source.nativeClick?.dispatch?.sourcePid === source.pid && source.nativeClick?.ack?.succeeded === true),
+    nativeScrollPassed: (report.nativeScroll ?? []).length === 2 && report.nativeScroll.every(result => result.passed === true),
+    sourceMainWindowsUnallocated: report.windowlessRequested === true && completeCycles && cycles.every(cycle =>
+      cycle.sourceSnapshots?.length === 2 && cycle.sourceSnapshots.every(source =>
+        ids.has(source.pid) && source.currentSourceWindowId === -1
+        && source.nativeWindows.every(window => window.class !== "BrowserNativeWidgetWindow" || window.id === -1))),
+    viewportSizeSynchronized: completeCycles && cycles.every(cycle => {
+      const source = cycle.sourceSnapshots?.find(source => source.pid === cycle.sourcePid);
+      return source && Math.abs(source.viewport[2] - cycle.contentWidth) <= 1
+        && Math.abs(source.viewport[3] - cycle.contentHeight) <= 1;
+    }),
     cookieLocalStorageIsolationPassed: sources.length === 2 && sources.every(s =>
       s.baselinePage?.initialStorage === null && s.baselinePage.initialCookie === ""
       && s.baselinePage.storage === s.profile && s.baselinePage.cookie === `layer_profile=${s.profile}`),
@@ -85,7 +102,7 @@ export function assessLayerBridge(report) {
     mainWindowCountAlwaysOne: completeCycles && cycles.every(c =>
       browserFramesIn(c.inventory).length === 0
       && (c.inventory ?? []).filter(w => w.pid === c.pid && w.layer === 0
-        && Number(w.bounds?.Width) >= 300 && Number(w.bounds?.Height) >= 200).length === 1),
+        && !isInputHelper(w) && Number(w.bounds?.Width) >= 300 && Number(w.bounds?.Height) >= 200).length === 1),
     singleWindowAccepted: false,
     productionReady: false,
     reason: browserFrames.length ? "original-browser-main-frames-still-exist"
@@ -167,6 +184,7 @@ export async function runLayerProbe(options) {
     probeSourceSha256: await hashFile(source),
     probeControllerSha256: await hashFile(fileURLToPath(import.meta.url)),
     engineFiles: Object.keys(before).length, retireSourceWindows: options.retire,
+    windowlessRequested: options.windowless === true,
     commands: [], sources: [], cycles: [], nativeInput: [], screenshotsAreEvidenceOnly: true,
     noCanvasNoWebViewNoCdpInput: true, productionReady: false,
     unverified: ["OS Chinese IME candidate window", "complete native focus and clipboard",
@@ -227,7 +245,11 @@ export async function runLayerProbe(options) {
   try {
     const flags = ["-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations",
       "-framework", "AppKit", "-framework", "QuartzCore", "-framework", "ImageIO"];
-    run("clang", [...flags, source, "-o", native]);
+    const hostSource = options.embedded
+      ? fileURLToPath(new URL("./native-host/probe-macos-embedded-host.m", import.meta.url)) : source;
+    report.embeddedHost = options.embedded === true;
+    report.hostSourceSha256 = await hashFile(hostSource);
+    run("clang", [...flags, hostSource, "-o", native]);
     run("clang", ["-dynamiclib", "-DLAYER_BRIDGE_OBSERVER", ...flags, source, "-o", library]);
     run("codesign", ["--force", "--sign", "-", library]);
     const environment = { ...process.env };
@@ -270,8 +292,10 @@ setInterval(()=>document.querySelector("#tick").textContent=String(Date.now()),2
         SHARDX_LAYER_BRIDGE_PROFILE: profile, SHARDX_LAYER_BRIDGE_SESSION: session,
         SHARDX_LAYER_BRIDGE_HOST_STATE: hostState };
       if (options.retire) env.SHARDX_LAYER_BRIDGE_RETIRE = "1";
+      if (options.windowless) env.SHARDX_LAYER_BRIDGE_WINDOWLESS = "1";
       const child = await start(executable, [
         `--user-data-dir=${userData}`, "--no-first-run", "--no-default-browser-check",
+        ...(options.windowless ? ["--headless=new"] : []),
         "--disable-background-networking", "--disable-component-update", "--disable-extensions", "--disable-sync",
         "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
         "--no-proxy-server", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
@@ -282,7 +306,8 @@ setInterval(()=>document.querySelector("#tick").textContent=String(Date.now()),2
       report.sources.push(record);
       const state = await wait(async () => {
         const state = await json(snapshot);
-        return validateLayerBinding(record, state) && state.sourceWindowId > 0 && state;
+        return validateLayerBinding(record, state)
+          && (options.windowless ? state.sourceWindowId === -1 : state.sourceWindowId > 0) && state;
       }, `${profile} native exported layer`);
       Object.assign(record, { contextId: state.contextId, sourceWindowId: state.sourceWindowId });
       const targets = await wait(async () => {
@@ -300,25 +325,56 @@ setInterval(()=>document.querySelector("#tick").textContent=String(Date.now()),2
     const input = async (record, action, values = {}, foreign = false) => {
       const requestId = randomUUID();
       const request = { requestId, profile: record.profile, pid: record.pid, session: foreign ? randomUUID() : record.session,
-        generation: record.generation, action, ...values };
+        generation: record.generation, targetId: record.targetId, action, ...values };
       await atomic(path.join(`${record.snapshot}.commands`, `${Date.now()}-${requestId}.json`), request);
       const ack = await wait(() => json(`${record.snapshot}.ack-${requestId}.json`), `${record.profile} native ${action}`);
       return { request, ack };
+    };
+    let inputSequence = 0;
+    const hostInput = async (record, action, values = {}) => {
+      const sequence = ++inputSequence;
+      await atomic(`${hostState}.input.json`, { sequence, action, ...values });
+      const dispatch = await wait(async () => {
+        const value = await json(`${hostState}.input-ack.json`);
+        return value.sequence === sequence && value;
+      }, `${record.profile} host ${action}`);
+      if (!dispatch.requestId || dispatch.sourcePid !== record.pid || dispatch.session !== record.session)
+        throw new Error("Host input was not routed to the active native view");
+      const ack = await wait(() => json(`${record.snapshot}.ack-${dispatch.requestId}.json`), `${record.profile} source ${action}`);
+      return { action, values, dispatch, ack };
     };
     const stateExpression = `({instance:window.instance,draft:document.querySelector("textarea").value,
 scrollY,storage:localStorage.getItem("layer-profile"),cookie:document.cookie,initialStorage,initialCookie})`;
     let setupSequence = 0;
     for (const record of report.sources) {
       const request = { sequence: ++setupSequence, profile: record.profile, pid: record.pid,
-        session: record.session, generation: 1, snapshot: record.snapshot };
+        session: record.session, generation: 1, snapshot: record.snapshot, targetId: record.targetId };
       await atomic(control, request);
       await wait(async () => (await json(hostState)).appliedSequence === setupSequence, `${record.profile} initial host focus`);
+      if (options.windowless) {
+        await wait(async () => {
+          const state = await json(record.snapshot), host = await json(hostState);
+          return Math.abs(state.viewport[2] - host.contentWidth) <= 1
+            && Math.abs(state.viewport[3] - host.contentHeight) <= 1;
+        }, `${record.profile} native viewport resize`);
+      }
       await pause(200);
       record.focus = await input(record, "focus");
-      await record.cdp.evaluate("document.querySelector('textarea').focus();document.querySelector('textarea').setSelectionRange(9999,9999)");
+      if (options.windowless) {
+        const host = await json(hostState);
+        record.nativeClick = await hostInput(record, "click", { x: 80, y: host.contentHeight - 125 });
+        await pause(120);
+        await hostInput(record, "command", { selector: "moveToEndOfDocument:" });
+      } else {
+        await record.cdp.evaluate("document.querySelector('textarea').focus();document.querySelector('textarea').setSelectionRange(9999,9999)");
+      }
       await pause(150);
       const text = `中文-${record.profile}`;
-      const result = await input(record, "insert", { text });
+      if (options.windowless) {
+        await hostInput(record, "marked", { text: "候选" });
+        await pause(100);
+      }
+      const result = options.windowless ? await hostInput(record, "insert", { text }) : await input(record, "insert", { text });
       let actual;
       for (let i = 0; i < 25; i++) {
         actual = await record.cdp.evaluate("document.querySelector('textarea').value");
@@ -330,14 +386,26 @@ scrollY,storage:localStorage.getItem("layer-profile"),cookie:document.cookie,ini
       report.nativeInput.push({ profile: record.profile, ...rejected,
         passed: rejected.ack.succeeded === false
           && await record.cdp.evaluate("document.querySelector('textarea').value") === actual });
-      await record.cdp.evaluate("scrollTo(0,240)");
+      const staleTarget = await input(record, "insert", { text: "CLOSED-TARGET", targetId: "closed-target" });
+      report.nativeInput.push({ profile: record.profile, ...staleTarget,
+        passed: staleTarget.ack.succeeded === false
+          && await record.cdp.evaluate("document.querySelector('textarea').value") === actual });
+      if (options.windowless) {
+        const host = await json(hostState);
+        const before = await record.cdp.evaluate("scrollY");
+        const result = await hostInput(record, "scroll", { x: host.contentWidth - 30, y: 250,
+          deltaX: 0, deltaY: -240, precise: true, modifiers: 0, phase: 0, momentum: 0 });
+        await pause(200);
+        const after = await record.cdp.evaluate("scrollY");
+        (report.nativeScroll ??= []).push({ profile: record.profile, before, after, ...result, passed: after > before });
+      } else await record.cdp.evaluate("scrollTo(0,240)");
       record.baselinePage = await record.cdp.evaluate(stateExpression);
     }
     report.selectionSequenceBase = setupSequence;
     for (let index = 0; index < options.cycles; index++) {
       const record = report.sources[index % 2];
       const request = { sequence: setupSequence + index + 1, profile: record.profile, pid: record.pid,
-        session: record.session, generation: 1, snapshot: record.snapshot };
+        session: record.session, generation: 1, snapshot: record.snapshot, targetId: record.targetId };
       await atomic(control, request);
       const state = await wait(async () => {
         const current = await json(hostState);
@@ -346,8 +414,14 @@ scrollY,storage:localStorage.getItem("layer-profile"),cookie:document.cookie,ini
       await pause(index === 0 ? 800 : 50);
       const image = options.capture ? await capture(`cycle-${String(index + 1).padStart(3, "0")}-${record.profile}`, state.windowId) : undefined;
       const currentPage = await record.cdp.evaluate(stateExpression);
-      const inventory = JSON.parse(run(native, ["inventory", String(state.pid), ...report.sources.map(s => String(s.pid))]));
-      report.cycles.push({ ...state, nativeLayerAttached: Boolean(state.nativeLayerAttached), image, currentPage, inventory });
+      const sourceSnapshots = await Promise.all(report.sources.map(s => json(s.snapshot)));
+      const rawInventory = JSON.parse(run(native, ["inventory", String(state.pid), ...report.sources.map(s => String(s.pid))]));
+      const inventory = rawInventory.map(window => {
+        const owner = window.pid === state.pid ? state : sourceSnapshots.find(s => s.pid === window.pid);
+        const nativeWindow = owner?.nativeWindows?.find(w => w.id === window.id);
+        return nativeWindow ? { ...window, nativeClass: nativeWindow.class, hasWebContent: nativeWindow.hasWebContent } : window;
+      });
+      report.cycles.push({ ...state, nativeLayerAttached: Boolean(state.nativeLayerAttached), image, currentPage, inventory, sourceSnapshots });
       if (JSON.stringify(currentPage) !== JSON.stringify(record.baselinePage)) {
         throw new Error(`Page instance/draft/scroll/storage continuity changed in ${record.profile}`);
       }
@@ -379,7 +453,7 @@ scrollY,storage:localStorage.getItem("layer-profile"),cookie:document.cookie,ini
     await wait(async () => validateLayerBinding(last, await json(last.snapshot)), "source heartbeat resumes");
     const recoverySequence = invalidSequence + 1;
     await atomic(control, { sequence: recoverySequence, profile: last.profile, pid: last.pid,
-      session: last.session, generation: last.generation, snapshot: last.snapshot });
+      session: last.session, generation: last.generation, snapshot: last.snapshot, targetId: last.targetId });
     const recovered = await wait(async () => {
       const current = await json(hostState);
       return current.appliedSequence === recoverySequence && current;
@@ -447,7 +521,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const options = parseLayerArgs(process.argv.slice(2));
     if (options.help) console.log(`macOS native compositor feasibility probe (not production acceptance).
 node scripts/probe-macos-layer-bridge.mjs --engine-lock ENGINE-LOCK.json --output NEW_DIRECTORY
-  [--cycles 2..100] [--retire-source-windows] [--no-capture]
+  [--cycles 2..100] [--windowless | --retire-source-windows] [--embedded] [--no-capture]
 Uses two fresh profiles and the existing isolated, tree-locked engine without copying/upgrading it.
 Exit 2: experiment finished, product acceptance remains incomplete. Exit 1: probe failure.`);
     else process.exitCode = await runLayerProbe(options);

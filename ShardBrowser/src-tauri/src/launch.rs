@@ -408,6 +408,27 @@ pub async fn launch_profile_synced(
     bus_port: u16,
     bus_token: &str,
 ) -> Result<LaunchOutcome> {
+    launch_profile_internal(profile_id, enable_cdp, headless, sync_group, bus_port, bus_token, None).await
+}
+
+pub(crate) async fn launch_profile_native(
+    profile_id: &str,
+    bus_port: u16,
+    bus_token: &str,
+    native: &crate::native_host::SpawnConfig,
+) -> Result<LaunchOutcome> {
+    launch_profile_internal(profile_id, true, true, None, bus_port, bus_token, Some(native)).await
+}
+
+async fn launch_profile_internal(
+    profile_id: &str,
+    enable_cdp: bool,
+    headless: bool,
+    sync_group: Option<&str>,
+    bus_port: u16,
+    bus_token: &str,
+    native: Option<&crate::native_host::SpawnConfig>,
+) -> Result<LaunchOutcome> {
     let launch_started = std::time::Instant::now();
     let phase_started = std::time::Instant::now();
     let _launch_guard = Tracker::shared().reserve(profile_id)?;
@@ -786,7 +807,8 @@ pub async fn launch_profile_synced(
     if enable_cdp {
         let _ = std::fs::remove_file(udd.join("DevToolsActivePort"));
         cmd.arg("--remote-debugging-port=0");
-        cmd.arg("--remote-allow-origins=*");
+        if native.is_none() { cmd.arg("--remote-allow-origins=*"); }
+        cmd.arg("--remote-debugging-address=127.0.0.1");
         // Gates the Motion domain, which every automated click and keystroke goes
         // through. Free when unused: it is absent from Schema.getDomains and /json/protocol.
         cmd.arg("--shardx-automation");
@@ -817,6 +839,9 @@ pub async fn launch_profile_synced(
     // Operator's own switches, last so they win a repeat.
     for a in settings::parse_extra_args(&s.extra_args) {
         cmd.arg(a);
+    }
+    if let Some(native) = native {
+        native.configure(&mut cmd)?;
     }
 
     eprintln!(

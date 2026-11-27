@@ -1,5 +1,6 @@
 fn main() {
     build_browser_notifications();
+    build_native_browser_host();
     let engine_name = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") { "sing-box.exe" } else { "sing-box" };
     let engine = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("resources/sing-box").join(engine_name);
     assert!(engine.is_file(), "Run node scripts/prepare-proxy-engine.mjs before building");
@@ -22,6 +23,29 @@ fn main() {
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
     }
+}
+
+fn build_native_browser_host() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") { return; }
+    let source = "../scripts/native-host/probe-macos-layer-bridge.m";
+    println!("cargo:rerun-if-changed={source}");
+    cc::Build::new().file(source).define("LAYER_BRIDGE_EMBEDDED", None)
+        .flag("-fobjc-arc").flag("-Wno-deprecated-declarations")
+        .compile("shardx_native_browser_host");
+    for framework in ["AppKit", "QuartzCore", "ImageIO"] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let library = out.join("NativeBrowserHost.dylib");
+    let arch = if std::env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "aarch64" { "arm64" } else { "x86_64" };
+    let result = std::process::Command::new("clang").args(["-dynamiclib", "-fobjc-arc",
+        "-DLAYER_BRIDGE_OBSERVER", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations",
+        "-arch", arch, "-framework", "AppKit", "-framework", "QuartzCore", "-framework", "ImageIO",
+        source, "-o"]).arg(&library).output().expect("compile native browser host");
+    assert!(result.status.success(), "native browser host: {}", String::from_utf8_lossy(&result.stderr));
+    let result = std::process::Command::new("codesign").args(["--force", "--sign", "-"])
+        .arg(library).output().expect("sign native browser host");
+    assert!(result.status.success(), "sign native browser host: {}", String::from_utf8_lossy(&result.stderr));
 }
 
 // Compile on the build machine and embed the native module in the launcher.

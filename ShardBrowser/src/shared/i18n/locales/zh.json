@@ -1606,5 +1606,17 @@
   "workspace.region.header": "顶部工具栏",
   "workspace.region.footer": "底部状态栏",
   "shell.home": "返回账号工作台",
-  "shell.location": "当前页面"
+  "shell.location": "当前页面",
+  "workspace.browser.title": "浏览器页面",
+  "workspace.browser.tabs": "网页标签",
+  "workspace.browser.newTab": "新建标签页",
+  "workspace.browser.closeTab": "关闭标签页",
+  "workspace.browser.back": "后退",
+  "workspace.browser.forward": "前进",
+  "workspace.browser.reload": "刷新",
+  "workspace.browser.address": "输入网址",
+  "workspace.browser.go": "前往",
+  "workspace.browser.viewport": "原生浏览器视图",
+  "workspace.browser.connecting": "正在连接该档案的原生页面…",
+  "workspace.browser.invalidAddress": "请输入有效的 http 或 https 网址。"
 }

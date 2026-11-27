@@ -1606,5 +1606,17 @@
   "workspace.region.header": "Header",
   "workspace.region.footer": "Footer",
   "shell.home": "Return to account workspace",
-  "shell.location": "Current page"
+  "shell.location": "Current page",
+  "workspace.browser.title": "Browser pages",
+  "workspace.browser.tabs": "Browser tabs",
+  "workspace.browser.newTab": "New tab",
+  "workspace.browser.closeTab": "Close tab",
+  "workspace.browser.back": "Back",
+  "workspace.browser.forward": "Forward",
+  "workspace.browser.reload": "Reload",
+  "workspace.browser.address": "Enter an address",
+  "workspace.browser.go": "Go",
+  "workspace.browser.viewport": "Native browser view",
+  "workspace.browser.connecting": "Connecting to this profile’s native page…",
+  "workspace.browser.invalidAddress": "Enter a valid http or https address."
 }

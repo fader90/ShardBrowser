@@ -6,13 +6,15 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { inspectExtension } from "./lib/extension-variant.mjs";
 import { configureBuildCache } from "./shared-build-cache.mjs";
+import { inventoryTree, PINNED_ENGINE } from "./lib/native-host-probe.mjs";
+import { snapshotBuildInputs, changedBuildInputs } from "./lib/build-inputs.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
 const options = new Map();
 for (let index = 0; index < args.length; index++) {
   const flag = args[index];
-  if (!["--variant", "--platform", "--extension-source", "--check", "--build"].includes(flag)) {
+  if (!["--variant", "--platform", "--extension-source", "--native-engine-lock", "--check", "--build"].includes(flag)) {
     throw new Error(`Unknown argument: ${flag}`);
   }
   if (options.has(flag)) throw new Error(`Duplicate argument: ${flag}`);
@@ -37,16 +39,24 @@ if (source === destinationReal || source.startsWith(`${destinationReal}${path.se
 }
 // All input validation precedes any package output or resource changes.
 const extension = await inspectExtension(source, variant);
+let nativeEngineLock;
+if (options.has("--native-engine-lock")) {
+  if (platform !== "macos") throw new Error("Native engine preview packaging currently requires macOS");
+  nativeEngineLock = await realpath(options.get("--native-engine-lock"));
+  const lock = JSON.parse(await readFile(nativeEngineLock, "utf8"));
+  if (lock.chromiumVersion !== PINNED_ENGINE.version || lock.engineBuild !== PINNED_ENGINE.build)
+    throw new Error("Native preview requires the verified engine version/build");
+  const engine = await realpath(path.resolve(path.dirname(nativeEngineLock), lock.engineRoot));
+  if (!engine.startsWith(path.dirname(nativeEngineLock) + path.sep)) throw new Error("Engine must remain inside its isolated lock directory");
+  const sort = value => JSON.stringify(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
+  if (sort(await inventoryTree(engine)) !== sort(lock.files)) throw new Error("Native engine file lock mismatch");
+}
 const config = JSON.parse(await readFile(path.join(root, "src-tauri/tauri.conf.json"), "utf8"));
 if (config.identifier !== "com.niuniu.launcher.singlewindow") throw new Error("Preview packaging requires the isolated application identifier");
 const git = (...values) => execFileSync("git", values, { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 const digest = (value) => createHash("sha256").update(value).digest("hex");
-const sourceNames = git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean);
-const sourceFiles = {};
-for (const name of sourceNames.sort()) {
-  try { sourceFiles[name] = digest(await readFile(path.join(root, name))); }
-  catch (error) { if (error.code !== "ENOENT" && error.code !== "EISDIR") throw error; }
-}
+const generatedResources = ["src-tauri/browser-extension/shardx-web-assistant", "src-tauri/resources/sing-box"];
+const sourceFiles = await snapshotBuildInputs(root, generatedResources);
 const record = {
   status: "validated-inputs",
   commit: git("rev-parse", "HEAD").trim(),
@@ -54,7 +64,10 @@ const record = {
   source_files: sourceFiles,
   application: { identifier: config.identifier, productName: config.productName, version: config.version },
   platform, extension,
-  acceptance: { native_single_window: "pending-engine-host", remote_services: "not-contacted", imported_extension_storage: "pending-identity-validation" },
+  native_engine_lock: nativeEngineLock ?? null,
+  native_engine_lock_sha256: nativeEngineLock ? digest(await readFile(nativeEngineLock)) : null,
+  acceptance: { native_single_window: nativeEngineLock ? "native-preview-not-full-accepted" : "pending-engine-host",
+    remote_services: "not-contacted", imported_extension_storage: "pending-identity-validation" },
 };
 if (options.has("--check")) {
   console.log(JSON.stringify({ status: record.status, application: record.application, platform, variant, extension_version: extension.extension_version, runtime_files: Object.keys(extension.files).length }));
@@ -81,6 +94,7 @@ if (options.has("--check")) {
       SHARDX_MACOS_OUTPUT_DIR: output, SHARDX_WINDOWS_OUTPUT_DIR: output,
       NIUNIU_PROXY_ENGINE_PLATFORM: platform === "macos" ? "darwin" : "windows",
       NIUNIU_PROXY_ENGINE_ARCH: platform === "macos" ? "arm64" : "amd64",
+      ...(nativeEngineLock ? { SHARDX_NATIVE_ENGINE_LOCK: nativeEngineLock } : {}),
     };
     await writeFile(path.join(output, "PREVIEW-INPUTS.json"), `${JSON.stringify(record, null, 2)}\n`);
     const build = spawnSync("bash", [platform === "macos" ? "scripts/package-macos-dmg.sh" : "scripts/package-windows-macos.sh"], { cwd: root, env: environment, stdio: "inherit" });
@@ -90,6 +104,22 @@ if (options.has("--check")) {
     if (JSON.stringify(after.files) !== JSON.stringify(extension.files)) throw new Error("Extension input changed during build");
     const bundled = await inspectExtension(destination, variant);
     if (JSON.stringify(bundled.files) !== JSON.stringify(extension.files)) throw new Error("Bundled extension differs from verified input");
+    const changed = changedBuildInputs(sourceFiles, await snapshotBuildInputs(root, generatedResources));
+    if (changed.length) {
+      record.status = "rejected-source-changed-during-build";
+      record.changed_source_files = changed;
+      await writeFile(path.join(output, "PREVIEW-INPUTS.json"), `${JSON.stringify(record, null, 2)}\n`);
+      throw new Error(`Source changed during build: ${changed.join(", ")}`);
+    }
+    if (nativeEngineLock) {
+      if (digest(await readFile(nativeEngineLock)) !== record.native_engine_lock_sha256)
+        throw new Error("Native engine lock changed during build");
+      const lock = JSON.parse(await readFile(nativeEngineLock, "utf8"));
+      const engine = path.resolve(path.dirname(nativeEngineLock), lock.engineRoot);
+      const sorted = value => JSON.stringify(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
+      if (sorted(await inventoryTree(engine)) !== sorted(lock.files))
+        throw new Error("Native engine changed during build");
+    }
     record.status = "built-not-platform-accepted";
     await writeFile(path.join(output, "PREVIEW-INPUTS.json"), `${JSON.stringify(record, null, 2)}\n`);
     console.log(`Preview package: ${output}`);

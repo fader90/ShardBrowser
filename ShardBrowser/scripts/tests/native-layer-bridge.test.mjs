@@ -36,6 +36,10 @@ test("probe arguments reject unknown, duplicate, incomplete and unbounded work",
   }
   assert.throws(() => parseLayerArgs(["--output", "/one", "--output", "/two"]), /Duplicate/);
 });
+test("windowless mode is explicit and incompatible with retiring existing source windows", () => {
+  assert.equal(parseLayerArgs(["--engine-lock", "/lock", "--output", "/new", "--windowless"]).windowless, true);
+  assert.throws(() => parseLayerArgs(["--engine-lock", "/lock", "--output", "/new", "--windowless", "--retire-source-windows"]));
+});
 test("native layer bindings require the actual process, profile, session and generation", () => {
   const s = snapshot("A", 10), r = request(s);
   assert.equal(validateLayerBinding(r, s), true);
@@ -100,6 +104,28 @@ test("a recreated large main frame is counted even after its original window ID 
     { pid: 20, id: 9877, visible: false, layer: 0, bounds: { Width: 1, Height: 1 } }];
   assert.equal(assessLayerBridge(report).browserMainFramesRemaining, 1);
   assert.equal(assessLayerBridge(report).hiddenBrowserMainFrames, 1);
+});
+test("only positively identified non-web text-input helper windows are excluded", () => {
+  const report = evidence();
+  const helper = { pid: 10, id: 9876, visible: false, layer: 0,
+    bounds: { Width: 500, Height: 500 }, nativeClass: "TUINSWindow", hasWebContent: false };
+  report.inventory = [helper];
+  assert.equal(assessLayerBridge(report).browserMainFramesRemaining, 0);
+  for (const change of [{ hasWebContent: true }, { hasWebContent: 0 }, { nativeClass: "UnknownWindow" }]) {
+    report.inventory = [{ ...helper, ...change }];
+    assert.equal(assessLayerBridge(report).browserMainFramesRemaining, 1);
+  }
+});
+test("windowless evidence needs each real source main window to remain unallocated", () => {
+  const report = evidence();
+  report.windowlessRequested = true;
+  for (const cycle of report.cycles) cycle.sourceSnapshots = report.sources.map(source => ({
+    ...source, currentSourceWindowId: -1,
+    nativeWindows: [{ class: "BrowserNativeWidgetWindow", id: -1 }],
+  }));
+  assert.equal(assessLayerBridge(report).sourceMainWindowsUnallocated, true);
+  report.cycles[50].sourceSnapshots[1].currentSourceWindowId = 123;
+  assert.equal(assessLayerBridge(report).sourceMainWindowsUnallocated, false);
 });
 test("every switch inventory is checked, not only the final snapshot", () => {
   const report = evidence();

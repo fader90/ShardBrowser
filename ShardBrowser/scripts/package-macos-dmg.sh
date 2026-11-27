@@ -32,6 +32,12 @@ trap 'rm -rf "$stage"' EXIT
 npx tauri build --target "$target" --bundles app
 [[ -d "$app_path" ]] || { echo "Tauri app bundle missing: $app_path" >&2; exit 1; }
 ditto "$app_path" "$stage/$app_name"
+if [[ -n "${SHARDX_NATIVE_ENGINE_LOCK:-}" ]]; then
+  node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({engineLock:fs.realpathSync(process.env.SHARDX_NATIVE_ENGINE_LOCK),enableNativeHost:true},null,2)+"\n")' \
+    "$stage/$app_name/Contents/Resources/native-host-preview.json"
+  codesign --force --deep --sign - "$stage/$app_name"
+  ditto "$stage/$app_name" "$output_dir/$app_name"
+fi
 hdiutil create -srcfolder "$stage" -volname "niuniu $version" -fs HFS+ \
   -format UDZO -imagekey zlib-level=9 -ov "$output_dir/$dmg_name"
 hdiutil verify "$output_dir/$dmg_name"

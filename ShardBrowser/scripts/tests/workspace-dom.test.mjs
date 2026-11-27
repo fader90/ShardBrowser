@@ -19,7 +19,7 @@ const directory = await mkdtemp(fileURLToPath(new URL(".workspace-dom-", import.
 test.after(() => rm(directory, { recursive: true, force: true }));
 const sourceRoot = fileURLToPath(new URL("../../src/", import.meta.url));
 const result = await build({
-  stdin: { contents: `export { WorkspacePage } from './pages/workspace/index'; export { useWorkspace } from './pages/workspace/state'; export { AppShell } from './widgets/AppShell/AppShell'; export { ThemeProvider } from '@proxyshard/shardx-ui-kit'; export { useProfile } from './entities/profile'; export { useNav } from './shared/model/navigation'; export { useLang } from './shared/i18n';`, resolveDir: sourceRoot, loader: "tsx" },
+  stdin: { contents: `export { WorkspacePage } from './pages/workspace/index'; export { NativeBrowserPane } from './pages/workspace/NativeBrowserPane'; export { useWorkspace } from './pages/workspace/state'; export { AppShell } from './widgets/AppShell/AppShell'; export { ThemeProvider } from '@proxyshard/shardx-ui-kit'; export { useProfile } from './entities/profile'; export { useNav } from './shared/model/navigation'; export { useLang } from './shared/i18n';`, resolveDir: sourceRoot, loader: "tsx" },
   bundle: true, write: false, format: "esm", platform: "node", packages: "external", loader: { ".css": "empty" }, jsx: "automatic",
   plugins: [{ name: "test-only-native-ipc", setup(builder) {
     builder.onResolve({ filter: /^@proxyshard\/shardx-ui-kit$/ }, () => ({ path: fileURLToPath(import.meta.resolve("@proxyshard/shardx-ui-kit")) }));
@@ -29,7 +29,7 @@ const result = await build({
 });
 const modulePath = join(directory, "workspace.mjs");
 await writeFile(modulePath, result.outputFiles[0].text);
-const { WorkspacePage, useWorkspace, AppShell, ThemeProvider, useProfile, useNav, useLang } = await import(pathToFileURL(modulePath).href);
+const { WorkspacePage, NativeBrowserPane, useWorkspace, AppShell, ThemeProvider, useProfile, useNav, useLang } = await import(pathToFileURL(modulePath).href);
 function Frame() {
   const { layout, focused } = useWorkspace();
   return React.createElement(ThemeProvider, null, React.createElement(AppShell, { navigationHidden: focused || !layout.navigation, focused }, React.createElement(WorkspacePage)));
@@ -113,4 +113,53 @@ test("full environment dialog reuses the existing editor and account binding", a
   assert.equal(host.querySelector("dialog"), null);
   assert.equal(document.activeElement, trigger);
   await act(async () => nextRoot.unmount());
+});
+
+test("native browser controls bind real view identifiers, hide behind dialogs and release their viewport", async () => {
+  const calls = [];
+  const previous = globalThis.__workspaceInvoke;
+  globalThis.MutationObserver = dom.window.MutationObserver;
+  globalThis.ResizeObserver = class { constructor(callback) { this.callback = callback; } observe() { this.callback(); } disconnect() {} };
+  globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
+  globalThis.cancelAnimationFrame = clearTimeout;
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  const rectangle = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    return this.classList.contains("ws-native-viewport")
+      ? { x: 100, y: 120, width: 800, height: 500, top: 120, left: 100, right: 900, bottom: 620 }
+      : rectangle.call(this);
+  };
+  globalThis.__workspaceInvoke = async (command, args) => {
+    calls.push({ command, args });
+    if (command === "workspace_native_state") return {
+      activeId: "Alpha", sources: [{ profileId: "Alpha", viewId: "view-a", session: "session-a", ready: true, targetId: "target-a" }],
+      tabs: [{ id: "target-a", title: "Native page", url: "https://example.test/" }],
+    };
+    if (command === "workspace_native_action" || command === "workspace_native_bounds") return null;
+    throw new Error(`Unexpected native pane IPC: ${command}`);
+  };
+  const nativeRoot = createRoot(host);
+  try {
+    await act(async () => { nativeRoot.render(React.createElement(NativeBrowserPane, { profileId: "Alpha", suspended: false })); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    assert.ok(calls.some(call => call.command === "workspace_native_bounds" && call.args.visible && call.args.width === 800));
+    assert.equal(host.querySelector("canvas, iframe, webview"), null, "the renderer only owns native view controls, not mirrored page pixels");
+    await click(host.querySelector('[aria-label="New tab"]'));
+    assert.ok(calls.some(call => call.command === "workspace_native_action" && call.args.action === "newTab"
+      && call.args.binding.profileId === "Alpha" && call.args.binding.viewId === "view-a" && call.args.binding.session === "session-a"));
+    assert.ok(calls.filter(call => call.command === "workspace_native_bounds").every(call =>
+      call.args.binding.profileId === "Alpha" && call.args.binding.session === "session-a"));
+    const dialog = document.createElement("dialog"); document.body.append(dialog); dialog.showModal();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    assert.equal(calls.filter(call => call.command === "workspace_native_bounds").at(-1).args.visible, false);
+    dialog.remove();
+    await act(async () => { nativeRoot.render(React.createElement(NativeBrowserPane, { profileId: "Beta", suspended: false })); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    assert.equal(calls.filter(call => call.command === "workspace_native_bounds").at(-1).args.visible, false, "an Alpha view must not remain visible for Beta");
+  } finally {
+    await act(async () => nativeRoot.unmount());
+    assert.equal(calls.filter(call => call.command === "workspace_native_bounds").at(-1).args.visible, false);
+    HTMLElement.prototype.getBoundingClientRect = rectangle;
+    globalThis.__workspaceInvoke = previous;
+  }
 });
