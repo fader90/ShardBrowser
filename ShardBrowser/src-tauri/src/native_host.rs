@@ -47,7 +47,6 @@ fn configure_windows(command: &mut tokio::process::Command) {
         .arg("--restore-last-session")
         .arg("--hide-crash-restore-bubble")
         .arg("--disable-backgrounding-occluded-windows")
-        .arg("--disable-renderer-backgrounding")
         .arg(START_PAGE_URL);
 }
 
@@ -216,10 +215,14 @@ pub fn status() -> Status {
     }
 }
 
-pub async fn launch_profile(_profile_id: &str) -> Result<u32> {
+pub async fn launch_profile(profile_id: &str) -> Result<u32> {
+    launch_profile_with_activation(profile_id, true).await
+}
+
+pub async fn launch_profile_with_activation(_profile_id: &str, _activate: bool) -> Result<u32> {
     let current = status();
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    if current.available { return workspace::launch(_profile_id).await; }
+    if current.available { return workspace::launch(_profile_id, _activate).await; }
     bail!(
         "单窗口启动不可用：{} 请先接入该内核的创建、挂载、激活、输入、尺寸调整和释放接口。",
         current.reason
@@ -235,6 +238,20 @@ pub async fn stop_profile(profile_id: &str) -> Result<bool> {
     {
         Ok(crate::process::Tracker::shared().kill(profile_id).await?)
     }
+}
+
+pub async fn contains_profile(_id: &str) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    { return workspace::contains_profile(_id).await; }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    { false }
+}
+
+pub async fn cached_state() -> Result<serde_json::Value> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    { return workspace::cached_state().await; }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    { Ok(serde_json::json!({"sources": [], "activeId": null, "tabs": []})) }
 }
 
 pub async fn workspace_state() -> Result<serde_json::Value> {

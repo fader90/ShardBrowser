@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useT } from "../../shared/i18n";
+import { HOST_OS } from "../../shared/lib/utils";
 import { NavBrowsersIcon, NavSettingsIcon, NavExtensionsIcon, MoreIcon, GlobeIcon } from "../../shared/icons";
 import { BrowserInformation } from "./BrowserInformation";
 import { useMeasureBrowser } from "./browserMeasurements";
@@ -149,7 +150,7 @@ export const NativeBrowserPane = memo(function NativeBrowserPane({ profileId, su
     try {
       await invoke("workspace_native_action", { binding, action, targetId, url: value });
       if (currentBinding.current === requestedBinding) {
-        const next = await invoke<NativeState>("workspace_native_state");
+        const next = await invoke<NativeState>("workspace_native_state", { cached: true });
         if (currentBinding.current === requestedBinding) updateState(next);
       }
     } catch (cause) {
@@ -187,12 +188,16 @@ export const NativeBrowserPane = memo(function NativeBrowserPane({ profileId, su
     }
     let cancelled = false;
     setToolsBusy(true);
-    void invoke<BrowserTools>("workspace_native_tools", { binding, action: "state" }).then(result => {
+    const load = () => { void invoke<BrowserTools>("workspace_native_tools", { binding, action: "state" }).then(result => {
       if (!cancelled) { setTools(result); setError(""); }
     }).catch(cause => {
       if (!cancelled && toolsOpen) setError(String(cause));
-    }).finally(() => { if (!cancelled) setToolsBusy(false); });
-    return () => { cancelled = true; };
+    }).finally(() => { if (!cancelled) setToolsBusy(false); }); };
+    // Explicitly opened tools respond immediately; passive account changes
+    // coalesce before querying extension/background-page state.
+    const timer = toolsOpen ? undefined : setTimeout(load, 300);
+    if (toolsOpen) load();
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [toolsOpen, ready, binding, activeTab?.id, activeTab?.url, foreground]);
 
   useEffect(() => { setBusy(false); setError(""); setEditingAddress(false); setSiteAddress(""); }, [binding]);
@@ -239,7 +244,11 @@ export const NativeBrowserPane = memo(function NativeBrowserPane({ profileId, su
       if (document.visibilityState === "visible") void poll();
     };
     document.addEventListener("visibilitychange", visibilityChanged);
-    void poll();
+    void invoke<NativeState>("workspace_native_state", { cached: true }).then(next => {
+      if (!cancelled) updateState(next);
+    }).catch(() => {}).finally(() => {
+      if (!cancelled) timer = setTimeout(poll, 100);
+    });
     return () => { cancelled = true; clearTimeout(timer); document.removeEventListener("visibilitychange", visibilityChanged); };
   }, [profileId, foreground]);
   useEffect(() => {
@@ -338,7 +347,9 @@ export const NativeBrowserPane = memo(function NativeBrowserPane({ profileId, su
           clearTimeout(captureTimer);
           capturePending = false; previewReady = false; setPreview(null);
         }
-        if (covering && !previewReady) {
+        // Windows owns a real child HWND: hide it immediately for HTML
+        // overlays. A synchronous GPU readback here stalls low-power machines.
+        if (covering && !previewReady && HOST_OS !== "Windows") {
           // Capture before hiding; otherwise the HTML dialog reveals a white hole.
           // A cancelled/previous-account capture must never paint over a new page.
           if (!capturePending) {

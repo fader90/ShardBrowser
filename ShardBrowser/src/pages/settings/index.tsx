@@ -88,20 +88,9 @@ export function SettingsPage() {
       </SettingsCard>
 
       <SettingsCard title={t("settings.screenTitle")}>
-        <p className="m-0 mb-2 text-paragraph-xs text-text-soft-400">
-          <strong>{t("settings.screenFromFingerprintWord")}</strong>{t("settings.screenHelp1")}
-          <strong>{t("settings.screenRealWord")}</strong>{t("settings.screenHelp2")}
+        <p className="m-0 text-paragraph-xs text-text-soft-400" data-screen-policy="fingerprint">
+          <strong>{t("inlineEditor.resolutionTemplate")}</strong> · {t("inlineEditor.resolutionFingerprintHelp")}
         </p>
-        <Select
-          label={t("settings.screenModeLabel")}
-          size="small"
-          value={s.screen_resolution_mode ?? "fingerprint"}
-          onChange={(v) => setS({ ...s, screen_resolution_mode: v })}
-          options={[
-            { value: "fingerprint", label: t("settings.screenModeFingerprint") },
-            { value: "real", label: t("settings.screenModeReal") },
-          ]}
-        />
       </SettingsCard>
 
       <SettingsCard title={t("settings.helperTitle")}>

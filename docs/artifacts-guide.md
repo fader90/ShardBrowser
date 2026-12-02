@@ -1,29 +1,30 @@
-# 当前交付与目录约定
+# 当前安装包与产物目录
 
-项目目录：`/Users/macbock/Downloads/ShardBrowser-single-window`。
+核对日期：2026-12-02。以下路径相对于本工作区；目录整理不等于重新执行产品功能验收。
 
-## 当前版本与分发包
+## 1. 安装包：只从这里取
 
-- 桌面 **2.1.68**，名称 **Niu-MōuMōu**，ASCII 包名前缀 `Niu-MouMou`。
-- `artifacts/current/packages/windows/2.1.68-plugin-1.8.5/`：Windows x64 ZIP、EXE、WebView2 加载器、SHA256 与构建来源。
-- `artifacts/current/packages/macos/2.1.68-plugin-1.8.5/`：macOS arm64 DMG、SHA256 与构建来源。
-- `artifacts/current/packages/extension/`：原始插件 1.8.5 ZIP、校验值与同版本可加载目录。
-- `artifacts/current/native-engine-input/`：指向本次已校验的完整内核；避免保留重复实体副本。
+| 平台 | 当前路径 | 状态依据 |
+| --- | --- | --- |
+| Windows x64 | [2.1.68-plugin-1.8.5](../artifacts/current/packages/windows/2.1.68-plugin-1.8.5/) | 含后续 N100 聊天滚动优化；[交付记录](../artifacts/history/2026-12-02/n100-chat-scroll-15-20261202/VERIFICATION.txt) |
+| macOS arm64 | [2.1.68-plugin-1.8.5](../artifacts/current/packages/macos/2.1.68-plugin-1.8.5/) | 双端打包阶段生成；未因后续 Windows 修复重建 |
+| 服务端 | [1.6.63 local-9000 修复版](../artifacts/current/packages/services/ai-docker/README.md) | 2026-12-03 同步线上源码；完整 ZIP、SHA256、源码及构建来源；不含真实配置和数据库 |
+| 独立浏览器插件 | [extension](../artifacts/current/packages/extension/) | 原始 local-9000 1.8.5 ZIP、SHA256 和可加载目录 |
 
-## 保留的最新材料
+相同版本号不代表相同构建。以实际 SHA256 和 `BUILD-PROVENANCE.json` 为准。Windows 包内插件有后续性能修复，独立插件 ZIP 仍保留原始输入。
 
-- `artifacts/current/rebuild-2.1.68-plugin-1.8.5-20261202/`：最新同源双端交付、源码快照、原始插件输入、完整内核和必要回滚材料。
-- `artifacts/current/performance-2.1.68/`：最新性能验收、仍在运行的验证桥接服务与构建使用的代理引擎缓存。
-- `artifacts/current/whatsapp-startup-parity-20261202/`：最新启动验证工具。
-- `artifacts/current/windows-2.1.60/vm/noVNC-1.6.0/`：活动 websockify 服务的静态文件依赖，不是旧版分发包。
-- `artifacts/current/cleanup-latest-20261202/`：本次清理映射、原始文件校验、前后布局、验证与可执行回滚工具。
+## 2. 三层目录分工
 
-## 历史与恢复
+- [current/](../artifacts/current/README.md)：仅放正式包和实体 `native-engine-input/`。后者用于 macOS 构建，不是可随意清理的缓存。
+- [testing/](../artifacts/testing/README.md)：三个活跃验证目录，含 VM、VNC、noVNC、基线与运行日志。
+- [history/](../artifacts/history/README.md)：七个已结束任务按日期归档，含报告、源码快照与回滚材料。
 
-旧安装包、旧验证材料、重复代理备份及过期插件已移入系统废纸篓中的独立目录。完整原路径、目标路径与校验值见清理目录 `PLAN.json`。恢复工具会检查冲突，不覆盖后续修改。历史文档内的旧验证路径属于当时记录，不代表当前分发版本。
+`current/` 还留有三个同名测试兼容链接，供正在运行的服务继续使用旧路径；链接不复制文件。VM 的安装包相对链接已修复。历史构建目录通过链接引用独立后的当前内核。
 
-开发源码、未提交更改、Git 历史、Cargo 共享缓存、依赖目录、本地服务配置及账号数据保持原状。本次移动不会立即释放磁盘空间，废纸篓内容保留恢复能力。
+## 3. 保存与清理约定
 
-## Windows 修复版归入正式目录（2026-12-02）
-
-`2.1.68-plugin-1.8.5-whatsapp-restore-fix/` 的 ZIP、EXE、加载器、构建来源和校验文件已统一归入 `artifacts/current/packages/windows/2.1.68-plugin-1.8.5/`。分发区不再保留修复版临时目录；旧正式包与原始修复包已备份到独立废纸篓目录。本次校验及恢复工具见 `artifacts/current/promote-windows-restore-fix-20261202/`，历史验收记录不作改写。macOS 与插件包未变。
+- 正式包保留 SHA256、加载器与构建来源；本次不改包内容。
+- 活跃依赖在测试服务及其引用退出使用前保留；不得仅凭目录名旧就删除。
+- 已结束任务归档到 `history/<日期>/`，不要继续堆入 `current/`。
+- 历史报告保留原文，旧路径和命令需先核对 [分层映射](artifacts-layout-2026-12-02.md)；前次移出的副本见 [清理记录](cleanup-2026-12-02.md)。
+- `artifacts/` 由 Git 忽略；代码提交不能代替本地产物备份。

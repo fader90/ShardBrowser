@@ -1,3 +1,9 @@
+/// Stable native windows need only two geometry checks per second. Newly
+/// adopted HWNDs bypass the interval; explicit bounds/selection refresh directly.
+pub(super) fn maintenance_due(attached: bool, elapsed: Option<std::time::Duration>) -> bool {
+    attached || elapsed.is_none_or(|elapsed| elapsed >= std::time::Duration::from_millis(500))
+}
+
 /// Chromium's own hidden toolbar must not receive workspace shortcuts.
 /// Virtual-key values are stable Win32 constants; this policy is OS independent.
 pub(super) fn discovery_due(has_browsers: bool, missing_windows: bool, elapsed: Option<std::time::Duration>) -> bool {
@@ -23,6 +29,24 @@ pub(super) fn shortcut(key: u32, control: bool, alt: bool, shift: bool) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stable_geometry_is_bounded_but_new_windows_are_immediate() {
+        use std::time::Duration;
+        assert!(maintenance_due(true, Some(Duration::ZERO)));
+        assert!(maintenance_due(false, None));
+        assert!(!maintenance_due(false, Some(Duration::from_millis(499))));
+        assert!(maintenance_due(false, Some(Duration::from_millis(500))));
+        let mut last = None;
+        let mut refreshes = 0;
+        for tick in 0..300u64 {
+            let now = Duration::from_millis(tick * 100);
+            if maintenance_due(false, last.map(|last| now - last)) {
+                refreshes += 1;
+                last = Some(now);
+            }
+        }
+        assert_eq!(refreshes, 60);
+    }
     #[test]
     fn discovery_stays_fast_during_launch_and_limits_idle_global_scans() {
         use std::time::Duration;

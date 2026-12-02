@@ -73,6 +73,7 @@ struct NativeHost {
     shortcut: Option<&'static str>,
     shortcut_sequence: u64,
     last_discovery: Option<std::time::Instant>,
+    last_refresh: Option<std::time::Instant>,
 }
 const SHORTCUT_MESSAGE: u32 = WM_APP + 47;
 static NATIVE: OnceLock<Mutex<NativeHost>> = OnceLock::new();
@@ -169,7 +170,7 @@ unsafe extern "system" fn host_proc(window: HWND, message: u32, w: WPARAM, l: LP
             return 0;
         };
         if host.container == window as usize {
-            if let Err(error) = refresh(&mut host) { host.error = Some(format!("{error:#}")); }
+            if let Err(error) = apply_pending_viewport(&mut host) { host.error = Some(format!("{error:#}")); }
             let mut info: GUITHREADINFO = std::mem::zeroed();
             info.cbSize = std::mem::size_of_val(&info) as u32;
             let routed = host.visible && GetForegroundWindow() == host.parent as HWND
@@ -283,8 +284,22 @@ pub(super) fn mount(parent: usize) -> Result<usize> {
             Ok(thread) => thread,
             Err(error) => { DestroyWindow(window); return Err(error); }
         };
-        *host = NativeHost { parent, container: window as usize, keyboard: keyboard as usize, ..Default::default() };
-        Ok(window as usize)
+        let container = window as usize;
+        *host = NativeHost { parent, container, keyboard: keyboard as usize, ..Default::default() };
+        std::thread::Builder::new().name("workspace-window-discovery".into()).spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let mut host = native();
+                if host.container != container || IsWindow(container as HWND) == 0 { break; }
+                let before: usize = host.browsers.values().map(|browser| browser.windows.len()).sum();
+                if let Err(error) = discover(&mut host) { host.error = Some(format!("{error:#}")); }
+                let attached = host.browsers.values().map(|browser| browser.windows.len()).sum::<usize>() != before;
+                if super::super::windows_model::maintenance_due(attached, host.last_refresh.map(|at| at.elapsed())) {
+                    if let Err(error) = refresh(&mut host) { host.error = Some(format!("{error:#}")); }
+                }
+            }
+        }).context("start native window discovery")?;
+        Ok(container)
     }
 }
 pub(super) fn register(pid: u32, session: &str) -> Result<()> {
@@ -343,10 +358,7 @@ fn attach(window: usize, container: usize) -> Result<()> {
     }
     Ok(())
 }
-fn refresh(host: &mut NativeHost) -> Result<()> {
-    for (&pid, browser) in &mut host.browsers {
-        browser.windows.retain(|&window| owns(window, pid));
-    }
+fn discover(host: &mut NativeHost) -> Result<()> {
     if super::super::windows_model::discovery_due(!host.browsers.is_empty(),
         host.browsers.values().any(|browser| browser.windows.is_empty()),
         host.last_discovery.map(|at| at.elapsed())) {
@@ -364,6 +376,17 @@ fn refresh(host: &mut NativeHost) -> Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn refresh(host: &mut NativeHost) -> Result<()> {
+    // Stable HWND ownership/geometry checks run on the discovery worker at
+    // 2Hz, not on the shell's input thread. Selection and bounds still refresh
+    // immediately so account switching and window resizing remain responsive.
+    host.last_refresh = Some(std::time::Instant::now());
+    for (&pid, browser) in &mut host.browsers {
+        browser.windows.retain(|&window| owns(window, pid));
     }
     let mut bounds: RECT = unsafe { std::mem::zeroed() };
     unsafe { ensure!(GetClientRect(host.container as HWND, &mut bounds) != 0, "native container closed"); }
@@ -421,14 +444,13 @@ fn child_count(host: &NativeHost, source: &Source) -> Result<usize> {
 }
 pub(super) fn is_ready(source: &Source) -> bool {
     let host = native();
-    // The UI timer maintains all browser windows every 100ms. Status polling
+    // The discovery worker maintains browser windows. Status polling
     // only validates the current HWNDs; it must not repeat global maintenance
     // for every profile while holding the workspace lock.
     host.error.is_none() && child_count(&host, source).is_ok()
 }
 pub(super) fn descriptor(source: &Source) -> Result<Value> {
     let mut host = native();
-    refresh(&mut host)?;
     if let Some(error) = host.error.take() { anyhow::bail!("{error}"); }
     let count = child_count(&host, source)?;
     Ok(serde_json::json!({"pid":source.pid,"profile":source.profile_id,"session":source.session,
@@ -439,7 +461,7 @@ pub(super) fn select(pid: Option<u32>) -> Result<()> {
     if let Some(pid) = pid { ensure!(host.browsers.contains_key(&pid), "browser session closed"); }
     // Tab changes keep the same HWND and viewport. Hiding here would leave the
     // page blank because unchanged React bounds are deliberately deduplicated.
-    if host.active == pid { return refresh(&mut host); }
+    if host.active == pid { return Ok(()); }
     host.active = pid;
     host.shortcut = None;
     // Bounds arrives after React commits the selected profile. Keep this
@@ -451,19 +473,46 @@ pub(super) fn select(pid: Option<u32>) -> Result<()> {
     // hide can arrive after bounds has already shown the newly selected view.
     refresh(&mut host)
 }
-pub(super) fn bounds(mount: usize, x: f64, y: f64, width: f64, height: f64, visible: bool) -> Result<()> {
-    let mut host = native();
-    ensure!(host.container == mount, "stale native container");
+struct Viewport {
+    mount: usize, pid: Option<u32>, session: String,
+    x: f64, y: f64, width: f64, height: f64, visible: bool,
+}
+static PENDING_VIEWPORT: Mutex<Option<Viewport>> = Mutex::new(None);
+
+fn apply_pending_viewport(host: &mut NativeHost) -> Result<()> {
+    let Some(frame) = PENDING_VIEWPORT.lock().unwrap_or_else(|e| e.into_inner()).take() else { return Ok(()); };
+    if host.container != frame.mount || frame.pid.is_some_and(|pid|
+        host.active != Some(pid) || !host.browsers.get(&pid).is_some_and(|browser| browser.session == frame.session)) {
+        return Ok(());
+    }
     let scale = unsafe { GetDpiForWindow(host.parent as HWND) }.max(96) as f64 / 96.0;
     let pixel = |value: f64| (value * scale).round() as i32;
     unsafe {
-        ensure!(SetWindowPos(mount as HWND, HWND_TOP, pixel(x), pixel(y),
-            pixel(width).max(1), pixel(height).max(1), SWP_NOACTIVATE) != 0,
+        ensure!(SetWindowPos(frame.mount as HWND, HWND_TOP, pixel(frame.x), pixel(frame.y),
+            pixel(frame.width).max(1), pixel(frame.height).max(1), SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) != 0,
             "position native viewport");
-        ShowWindow(mount as HWND, if visible { SW_SHOWNA } else { SW_HIDE });
+        ShowWindowAsync(frame.mount as HWND, if frame.visible { SW_SHOWNA } else { SW_HIDE });
     }
-    host.visible = visible;
-    refresh(&mut host)
+    host.visible = frame.visible;
+    refresh(host)
+}
+
+pub(super) fn bounds_for_session(mount: usize, pid: u32, session: &str,
+    x: f64, y: f64, width: f64, height: f64, visible: bool) -> Result<()> {
+    queue_viewport(Viewport { mount, pid: Some(pid), session: session.into(), x, y, width, height, visible })
+}
+
+fn queue_viewport(frame: Viewport) -> Result<()> {
+    // UI callers never wait for SetParent or another process's input queue.
+    // The timer picks up the latest frame after discovery releases the lock.
+    *PENDING_VIEWPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
+    if let Ok(mut host) = NATIVE.get_or_init(Default::default).try_lock() { apply_pending_viewport(&mut host)?; }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn bounds(mount: usize, x: f64, y: f64, width: f64, height: f64, visible: bool) -> Result<()> {
+    queue_viewport(Viewport { mount, pid: None, session: String::new(), x, y, width, height, visible })
 }
 pub(super) fn remove(pid: u32) { native().browsers.remove(&pid); }
 pub(super) fn prune() {
@@ -621,14 +670,33 @@ mod tests {
             assert!(!is_ready(&source), "status reads cannot adopt windows or publish an unready session");
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
-                let mut host = native();
-                refresh(&mut host).unwrap();
-                if !host.browsers[&pid].windows.is_empty() { break; }
+                // Discovery may send messages to this parent while adopting
+                // the child. Pump them without waiting on its native lock.
+                let mut message = std::mem::zeroed();
+                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&message); DispatchMessageW(&message);
+                }
+                if let Ok(mut host) = NATIVE.get().unwrap().try_lock() {
+                    refresh(&mut host).unwrap();
+                    if !host.browsers[&pid].windows.is_empty() { break; }
+                }
                 assert!(Instant::now() < deadline, "child window was never created");
-                drop(host);
                 std::thread::sleep(Duration::from_millis(20));
             }
             select(Some(pid)).unwrap();
+            {
+                let mut host = native();
+                // A busy discovery lock must not block viewport producers.
+                bounds_for_session(container, pid, "session-one", 0.0, 0.0, 100.0, 100.0, false).unwrap();
+                bounds_for_session(container, pid, "expired-session", 0.0, 0.0, 900.0, 900.0, true).unwrap();
+                assert_eq!(PENDING_VIEWPORT.lock().unwrap().as_ref().unwrap().width, 900.0,
+                    "only the newest frame stays queued");
+                apply_pending_viewport(&mut host).unwrap();
+                assert!(!host.visible, "an expired session cannot reveal another account's native view");
+                bounds_for_session(container, pid, "session-one", 100.0, 70.0, 700.0, 500.0, true).unwrap();
+                apply_pending_viewport(&mut host).unwrap();
+                assert!(host.visible, "a valid queued frame applies when discovery releases the lock");
+            }
             bounds(container, 100.0, 70.0, 700.0, 500.0, true).unwrap();
             assert!(native().visible);
             select(Some(pid)).unwrap();
@@ -701,7 +769,9 @@ mod tests {
             drop(current_dialog);
             assert_eq!(native().browsers[&pid].dialogs, 0);
             bounds(container, 100.0, 70.0, 700.0, 500.0, false).unwrap();
-            assert_eq!(IsWindowVisible(container as HWND), 0);
+            // Viewport commits are queued when discovery holds the lock, and
+            // ShowWindowAsync completes on the owning UI message queue.
+            wait_visible(container as HWND, false);
             remove(pid);
             DestroyWindow(parent);
             *native() = NativeHost::default();

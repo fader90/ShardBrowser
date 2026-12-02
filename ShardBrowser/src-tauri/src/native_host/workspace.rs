@@ -642,11 +642,17 @@ async fn visible_target(source: &Source, pages: &[Value]) -> Option<String> {
     unique_visible_target(observations)
 }
 
-pub(super) async fn launch(profile_id: &str) -> Result<u32> {
+pub(super) async fn launch(profile_id: &str, activate: bool) -> Result<u32> {
     static STARTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     let slots = STARTS.get_or_init(|| tokio::sync::Semaphore::new(
         super::launch_parallelism(crate::host_logical_cores(), crate::host_ram_gb())));
     let _startup = slots.acquire().await.context("browser startup queue closed")?;
+    static NEXT_START: OnceLock<Mutex<tokio::time::Instant>> = OnceLock::new();
+    let next_start = NEXT_START.get_or_init(|| Mutex::new(tokio::time::Instant::now()));
+    if crate::host_logical_cores() <= 4 {
+        let deadline = *next_start.lock().await;
+        tokio::time::sleep_until(deadline).await;
+    }
     ensure!(EXIT_STAGE.load(Ordering::Acquire) == 0, "native workspace is shutting down");
     ensure!(!profile_id.is_empty() && profile_id.len() <= 128
         && profile_id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
@@ -657,7 +663,7 @@ pub(super) async fn launch(profile_id: &str) -> Result<u32> {
         let host = guard.as_mut().unwrap();
         if let Some(source) = host.sources.get(profile_id).cloned() {
             if crate::process::Tracker::shared().is_running(profile_id) {
-                host.select(profile_id)?;
+                if activate || host.active.is_none() { host.select(profile_id)?; }
                 return Ok(source.pid);
             }
             host.sources.remove(profile_id);
@@ -744,6 +750,8 @@ pub(super) async fn launch(profile_id: &str) -> Result<u32> {
         }
         client()?.get(format!("http://127.0.0.1:{}/json/activate/{}", source.port, source.target_id.as_deref().unwrap()))
             .send().await?.error_for_status()?;
+        let initial_tabs = targets(&source).await?;
+        *source.tabs.lock().unwrap_or_else(|error| error.into_inner()) = initial_tabs;
         Ok(source)
     }.await;
     let source = match ready {
@@ -761,7 +769,7 @@ pub(super) async fn launch(profile_id: &str) -> Result<u32> {
         match guard.as_mut().filter(|_| EXIT_STAGE.load(Ordering::Acquire) == 0) {
             Some(host) => {
                 host.sources.insert(profile_id.into(), source);
-                let selected = host.select(profile_id);
+                let selected = if activate || host.active.is_none() { host.select(profile_id) } else { Ok(()) };
                 if selected.is_err() { host.sources.remove(profile_id); }
                 selected
             }
@@ -803,6 +811,11 @@ pub(super) async fn launch(profile_id: &str) -> Result<u32> {
                 }
             }
         });
+    }
+    // Readiness only means the first native frame exists. Give four-core hosts
+    // a brief settling gap before the next cold renderer is started.
+    if crate::host_logical_cores() <= 4 {
+        *next_start.lock().await = tokio::time::Instant::now() + Duration::from_millis(750);
     }
     Ok(launched.pid)
 }
@@ -878,6 +891,8 @@ pub(super) async fn bounds(binding: &ViewBinding, x: f64, y: f64, width: f64, he
     ensure!(host.sources.get(&binding.profile_id).is_some_and(|source| source.matches(binding))
         && host.active.as_deref() == Some(binding.profile_id.as_str()), "stale native viewport");
     let mount = host.mount;
+    #[cfg(target_os = "windows")]
+    let identity = host.sources.get(&binding.profile_id).map(|source| (source.pid, source.session.clone())).unwrap();
     ensure!([x, y, width, height].iter().all(|value| value.is_finite()), "invalid native viewport");
     let revision = VIEWPORT_REVISION.fetch_add(1, Ordering::AcqRel) + 1;
     let window = crate::main_window().context("main window closed")?;
@@ -886,13 +901,25 @@ pub(super) async fn bounds(binding: &ViewBinding, x: f64, y: f64, width: f64, he
             #[cfg(target_os = "macos")]
             unsafe { shardx_native_host_frame(mount as *mut _, x, y, width, height, visible && width >= 64.0 && height >= 64.0); }
             #[cfg(target_os = "windows")]
-            if let Err(error) = windows::bounds(mount, x, y, width, height, visible && width >= 64.0 && height >= 64.0) {
+            if let Err(error) = windows::bounds_for_session(mount, identity.0, &identity.1, x, y, width, height, visible && width >= 64.0 && height >= 64.0) {
                 eprintln!("[native-host] viewport: {error:#}");
             }
         }
     })?;
     Ok(())
 }
+pub(super) async fn contains_profile(id: &str) -> bool {
+    host().lock().await.as_ref().is_some_and(|host| host.sources.contains_key(id))
+}
+
+pub(super) async fn cached_state() -> Result<Value> {
+    let guard = host().lock().await;
+    Ok(match guard.as_ref() {
+        Some(host) => state_snapshot(host),
+        None => json!({"sources": [], "activeId": null, "tabs": []}),
+    })
+}
+
 pub(super) async fn workspace_state() -> Result<Value> {
     let (source, sequence) = {
         let mut guard = host().lock().await;

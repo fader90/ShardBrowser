@@ -1,26 +1,34 @@
-# niuniu 文档导航
+# 文档导航
 
-## 目录与交付入口
+整理日期：2026-12-02。当前使用说明与历史调查记录分开；旧报告不代表当前发布状态。
 
-- [工作区说明](../README.md)：各业务目录与开发入口。
-- [artifacts 目录说明](artifacts-guide.md)：当前本地文件、源码快照、验证记录及发布输出位置。
-- [分支与交付导航](../BRANCHES.md)：分支职责与历史交付说明。
-- [桌面打包说明](../ShardBrowser/docs/PACKAGING.md)：桌面打包流程。
+## 当前使用
 
-## 单窗口工作台
+| 入口 | 内容 |
+| --- | --- |
+| [运行与迁移](native-windowless-preview.md) | 单窗口架构、配置迁移、插件与数据兼容 |
+| [Windows 工作台](windows-native-workspace.md) | 原生窗口承载、构建入口及验收边界 |
+| [当前安装包与产物](artifacts-guide.md) | 当前包、构建内核、验证工具和保留规则 |
+| [共享编译缓存](shared-build-cache.md) | Rust 缓存复用与隔离要求 |
+| [旧聊天合并与恢复](local-9000-旧聊天备份合并与恢复记录-2026-12-02.md) | local-9000 数据恢复过程与证据时效；保留原文 |
+| [产物目录分层](artifacts-layout-2026-12-02.md) | current/testing/history 分工、兼容链接与回滚 |
+| [本次目录清理](cleanup-2026-12-02.md) | 清理范围、备份位置、校验与恢复方式 |
 
-- [工作台方案](single-window-workspace-proposal.md)：布局与交互设计。
-- [差距审查](single-window-gap-review-2026-11-26.md)：方案与已有实现之间的差距。
-- [实施与验证说明](single-window-implementation-2026-11-27.md)：实现状态、打包输入与待验收项。
-- [演示页面](single-window-demo.html)：浏览器演示入口；模板、样式和脚本位于本目录的 `single-window-demo*` 文件，模型位于 `single-window-model.mjs`，构建入口为 `build-single-window-demo.mjs`。
-- [模型测试](tests/single-window-model.test.mjs)：演示模型的行为验证。
+## 演示与测试
 
-## 调研与历史验证
+- [静态工作台演示](single-window-demo.html)：仅演示交互，不连接真实账号。
+- 模板、样式、脚本：`single-window-demo.template.html`、`single-window-demo.css`、`single-window-demo.mjs`；状态模型：`single-window-model.mjs`。
+- 构建入口：[build-single-window-demo.mjs](build-single-window-demo.mjs)。
+- 模型测试：[tests/single-window-model.test.mjs](tests/single-window-model.test.mjs)。
 
-- [社交平台调研](social-platform-research.md)。
-- [早期演示验证记录](single-window-validation/VERIFICATION.txt)及[布局验证记录](single-window-layout-validation/VERIFICATION.txt)：对应阶段的补丁、基线与回退材料放在同级目录。
-- 完整单窗口实施的本地归档位置见 [artifacts 目录说明](artifacts-guide.md)；本地归档由 Git 忽略，不随源码检出自动出现。
+这些文件保留原路径，现有构建及测试命令继续有效：
 
-文档中的日期和版本对应各自记录的实施阶段；当前交付情况应结合对应验证记录及实际发布清单确认。
+```sh
+node docs/build-single-window-demo.mjs
+node --test docs/tests/single-window-model.test.mjs
+```
 
-当前版本与交付位置以 [当前交付说明](native-windowless-preview.md) 和 [产物目录](artifacts-guide.md) 为准。
+## 历史与其他入口
+
+- [历史文档索引](history/README.md)：2026 年 11 月的方案、调查与阶段验收记录；原文保留。
+- [工作区说明](../README.md)、[分支历史](../BRANCHES.md)、[桌面打包说明](../ShardBrowser/docs/PACKAGING.md)。

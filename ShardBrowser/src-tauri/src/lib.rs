@@ -16,6 +16,7 @@ mod db;
 mod engine_lock;
 mod extensions;
 mod fingerprints;
+mod fingerprint_screen;
 mod gpu_caps;
 mod launch;
 mod licensing;
@@ -456,24 +457,37 @@ pub fn clamp_screen_to_real_display(
 }
 
 #[tauri::command]
-fn profile_save(
+async fn profile_save(
     window: tauri::WebviewWindow,
     payload: Value,
 ) -> Result<profile::ProfileMeta, String> {
-    // UI saves enrich new profiles; the API persists verbatim.
-    save_profile_core(Some(&window), payload, true)
+    let id = payload["_meta"]["id"].as_str().unwrap_or("").to_owned();
+    let before = if !id.is_empty() && is_profile_running(&id) { profile::load_raw(&id).ok() } else { None };
+    let saved = tauri::async_runtime::spawn_blocking(move || save_profile_core(Some(&window), payload, true))
+        .await.map_err(|error| error.to_string())??;
+    if let Some(before) = before {
+        let after = profile::load_raw(&saved.id).map_err(|error| error.to_string())?;
+        if fingerprint_screen::changed(&before.config, &after.config) {
+            let native = native_host::contains_profile(&saved.id).await;
+            native_host::stop_profile(&saved.id).await.map_err(|error| format!("配置已保存；浏览器停止未完成：{error}"))?;
+            let result = if native { native_host::launch_profile(&saved.id).await }
+                else { launch::launch_profile(&saved.id, true, false).await.map(|outcome| outcome.pid) };
+            result.map_err(|error| format!("配置已保存；浏览器重新启动失败：{error}"))?;
+        }
+    }
+    Ok(saved)
 }
 
-/// Enrich a new profile in place: platform_version, hardware, screen clamp.
+/// Enrich a new profile in place without overriding its fingerprint screen.
 pub fn enrich_new_config(
     window: Option<&tauri::WebviewWindow>,
     obj: &mut serde_json::Map<String, Value>,
 ) {
     randomize_platform_version(obj);
     randomize_hardware(obj);
-    if let Some(w) = window {
-        clamp_screen_to_real_display(w, obj);
-    }
+    // A small host viewport is not the profile's physical display.
+    // Preserve the donor screen even on a smaller monitor.
+    let _ = window;
 }
 
 /// Core of `profile_save` callable without Tauri context; `enrich=false` stores verbatim.
@@ -536,6 +550,7 @@ pub fn save_profile_core(
         let random = uuid::Uuid::new_v4().as_u128() as usize;
         stored.meta.color = Some(pool[random % pool.len()].to_owned());
     }
+    fingerprint_screen::synchronize(&mut stored).map_err(|e| e.to_string())?;
     profile::save_raw(&mut stored).map_err(|e| e.to_string())?;
     let name = stored
         .config
@@ -1567,16 +1582,18 @@ async fn launch(profile_id: String) -> Result<u32, String> {
 /// When the fixed engine has no such ABI, this command fails before spawning a
 /// browser process; the workspace keeps the independent-window action explicit.
 #[tauri::command]
-async fn launch_single_window(profile_id: String) -> Result<u32, String> {
-    let pid = native_host::launch_profile(&profile_id)
+async fn launch_single_window(profile_id: String, activate: Option<bool>) -> Result<u32, String> {
+    let activate = activate.unwrap_or(true);
+    let pid = native_host::launch_profile_with_activation(&profile_id, activate)
         .await
         .map_err(|error| error.to_string())?;
-    show_native_profile(&profile_id);
+    if activate { show_native_profile(&profile_id); }
     Ok(pid)
 }
 
 #[tauri::command]
-async fn workspace_native_state() -> Result<serde_json::Value, String> {
+async fn workspace_native_state(cached: Option<bool>) -> Result<serde_json::Value, String> {
+    if cached == Some(true) { return native_host::cached_state().await.map_err(|error| error.to_string()); }
     native_host::workspace_state().await.map_err(|error| error.to_string())
 }
 
@@ -1938,7 +1955,10 @@ fn cookies_import(profile_id: String, cookies: Vec<cookies::Cookie>) -> Result<u
 
 #[tauri::command]
 fn settings_get() -> Result<settings::Settings, String> {
-    settings::load().map_err(|e| e.to_string())
+    settings::load().map(|mut settings| {
+        settings.screen_resolution_mode = Some("fingerprint".into());
+        settings
+    }).map_err(|e| e.to_string())
 }
 
 /// The primary monitor in CSS pixels, so the editor can offer resolutions and
@@ -1990,6 +2010,7 @@ fn settings_save(mut value: settings::Settings) -> Result<(), String> {
             value.api_secret = cur.api_secret;
         }
     }
+    value.screen_resolution_mode = Some("fingerprint".into());
     settings::save(&value).map_err(|e| e.to_string())
 }
 

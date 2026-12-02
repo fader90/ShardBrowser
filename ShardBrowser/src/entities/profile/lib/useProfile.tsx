@@ -436,7 +436,9 @@ export const useProfile = create<ProfileStore>((set, get) => ({
   saveDraft: async () => {
     const { draft, fingerprints, folder, saveBusy } = get();
     if (!draft || saveBusy) return;
-    set({ saveBusy: true });
+    const wasRunning = Boolean(draft.id && get().running[draft.id]);
+    if (draft.id && get().startBusy.has(draft.id)) return;
+    set(state => ({ saveBusy: true, startBusy: wasRunning ? new Set([...state.startBusy, draft.id]) : state.startBusy }));
     let current = draft;
     try {
       const startup = draft.startup_urls.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
@@ -469,7 +471,25 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     } catch (e) {
       toast.err(String(e));
       if (current.id && !draft.id) { await get().reload(); storeBus.emit("profiles"); }
-    } finally { set({ saveBusy: false }); }
+    } finally {
+      if (wasRunning) {
+        try {
+          const entry = (await processList()).find(entry => entry.profile_id === draft.id);
+          processRevision++;
+          set(state => {
+            const running = { ...state.running };
+            if (entry) running[draft.id] = Date.now() - entry.uptime_ms;
+            else delete running[draft.id];
+            return { running };
+          });
+        } catch { /* The status poll retries without assuming a restart succeeded. */ }
+      }
+      set(state => {
+        const startBusy = new Set(state.startBusy);
+        if (wasRunning) startBusy.delete(draft.id);
+        return { saveBusy: false, startBusy };
+      });
+    }
   },
 
   // Block the Start button until launch() returns. The launch includes
@@ -719,7 +739,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
         if (resources) concurrency = launchConcurrency(resources.logicalCores, resources.memoryGiB);
       } catch { /* Unknown hosts use the bounded low-memory path. */ }
       const failures = await runProfileBatch(ids, concurrency, async id => {
-        await singleWindowLaunch(id);
+        await singleWindowLaunch(id, false);
         processRevision++;
         set(state => ({ running: { ...state.running, [id]: Date.now() } }));
       });

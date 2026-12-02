@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { invoke } from "@tauri-apps/api/core";
 import { Button, SegmentControl, Switch, Textarea } from "@proxyshard/shardx-ui-kit";
 import { Field } from "../../../shared/ui/Field";
 import { NumField } from "../../../shared/ui/NumField";
@@ -17,7 +16,6 @@ import { HOST_OS } from "../../../shared/lib/utils";
 import {
   AUTO_TZ, AUTO_LANG, DEFAULT_TIMEZONE, TIMEZONES, LOCALES,
   MEMORY_OPTIONS, CPU_OPTIONS, MEDIA_COUNT_OPTIONS, REFRESH_RATE_OPTIONS,
-  SCREEN_RESOLUTIONS,
   OS_OPTIONS, matchesOs, osIdFor,
 } from "../../../shared/constants";
 import type { ProfileForm, GeoMode, WebRtcMode } from "../../../entities/profile";
@@ -28,18 +26,6 @@ import { enrichPicksForPreset, claimsMobile } from "../../../entities/profile";
 import { useGpuCompat } from "../../../shared/model/gpuCompat";
 import { IncompatibleWarningModal } from "../../gpu-compat";
 import { useT } from "../../../shared/i18n";
-
-// The monitor this launcher is on, in CSS pixels. Null while it is being asked
-// and on a machine with none, and the editor then offers every resolution.
-function useHostScreen(): [number, number] | null {
-  const [size, setSize] = useState<[number, number] | null>(null);
-  useEffect(() => {
-    invoke<[number, number] | null>("host_screen")
-      .then((v) => setSize(v ?? null))
-      .catch(() => setSize(null));
-  }, []);
-  return size;
-}
 
 function SectionHeading({ children }: { children: React.ReactNode }) {
   return (
@@ -75,17 +61,6 @@ export function InlineEditor({
     () => fingerprints.filter((fp) => matchesOs(fp.platform, osFilter)),
     [fingerprints, osFilter],
   );
-
-  const hostScreen = useHostScreen();
-  // Never larger than this machine's monitor: the window would be clamped to it
-  // at launch anyway, and a screen wider than the window it contains is the
-  // kind of disagreement a page gets for free.  "" is the template's own.
-  const resolutionOptions = useMemo(() => {
-    const fits = SCREEN_RESOLUTIONS.filter(
-      ([w, h]) => !hostScreen || (w <= hostScreen[0] && h <= hostScreen[1]),
-    );
-    return ["", ...fits.map(([w, h]) => `${w}x${h}`)];
-  }, [hostScreen]);
 
   /// Pick GPU = full fingerprint snap; toStored carries lib.payload at save.
   // The verdict map and the "stop warning me" flag; the load is once per app run.
@@ -217,27 +192,11 @@ export function InlineEditor({
             {t("inlineEditor.refreshRateHelp")}
           </p>
 
-          {/* Windows and Linux only: on macOS the profile's own screen is kept
-              as it is, so there is nothing here for an operator to choose. */}
-          {(osFilter === "Windows" || osFilter === "Linux") && (
-            <>
-              <SelectField
-                label={t("inlineEditor.resolutionLabel")}
-                value={f.screen_w > 0 ? `${f.screen_w}x${f.screen_h}` : ""}
-                onChange={(v) => {
-                  const [w, h] = v ? v.split("x").map(Number) : [0, 0];
-                  setDraft({ ...f, screen_w: w, screen_h: h });
-                }}
-                options={resolutionOptions}
-                format={(v) => (v ? String(v).replace("x", " × ") : t("inlineEditor.resolutionTemplate"))}
-              />
-              <p className="m-0 -mt-2 text-paragraph-xs text-text-soft-400">
-                {hostScreen
-                  ? t("inlineEditor.resolutionHelp", { w: hostScreen[0], h: hostScreen[1] })
-                  : t("inlineEditor.resolutionHelpNoHost")}
-              </p>
-            </>
-          )}
+          <p className="m-0 text-paragraph-xs text-text-soft-400" data-screen-policy="fingerprint">
+            {t("inlineEditor.resolutionLabel")}：{t("inlineEditor.resolutionTemplate")}
+            {currentFp?.payload?.screen && ` · ${currentFp.payload.screen.width} × ${currentFp.payload.screen.height}`}
+          </p>
+          <p className="m-0 -mt-2 text-paragraph-xs text-text-soft-400">{t("inlineEditor.resolutionFingerprintHelp")}</p>
 
           <div className="flex flex-col gap-1">
             <span className="text-label-base font-medium text-text-strong-900">{t("inlineEditor.proxyLabel")}</span>

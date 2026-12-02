@@ -179,21 +179,17 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null): any {
     refresh_rate: f.refresh_rate,
   };
 
-  // A chosen resolution replaces the template's. avail_* keeps the template's
-  // own insets — the menubar or taskbar strip — instead of being invented,
-  // because a screen whose avail equals its full height is a screen with no
-  // system chrome, which no ordinary desktop has.
-  if (f.screen_w > 0 && f.screen_h > 0) {
-    const tpl = (base.screen || {}) as Record<string, number>;
-    const insetW = Math.max((tpl.width ?? f.screen_w) - (tpl.avail_width ?? tpl.width ?? f.screen_w), 0);
-    const insetH = Math.max((tpl.height ?? f.screen_h) - (tpl.avail_height ?? tpl.height ?? f.screen_h), 0);
-    base.screen = {
-      ...base.screen,
-      width: f.screen_w,
-      height: f.screen_h,
-      avail_width: Math.max(f.screen_w - insetW, 1),
-      avail_height: Math.max(f.screen_h - insetH, 1),
-    };
+  // Resolution is part of the selected fingerprint, including existing
+  // profiles that still contain legacy per-profile size overrides.
+  if (lib?.payload?.screen) {
+    const screen = lib.payload.screen;
+    if (Number.isInteger(screen.width) && screen.width >= 1 && screen.width <= 32768
+        && Number.isInteger(screen.height) && screen.height >= 1 && screen.height <= 32768) {
+      for (const key of ["width", "height", "avail_width", "avail_height", "device_pixel_ratio", "color_depth", "pixel_depth"]) {
+        if (screen[key] !== undefined) base.screen[key] = clone(screen[key]);
+      }
+      if (lib.payload.window) base.window = clone(lib.payload.window);
+    }
   }
 
   base.media_devices = {

@@ -696,7 +696,7 @@
   }
 
   window.addEventListener("resize", renderTranslationFloatingClock);
-  setInterval(renderTranslationFloatingClock, 1_000);
+  setInterval(() => { if (!document.hidden) scheduleScan(0, "clock"); }, 1_000);
 
   function directionLabel(source, target) {
     return `${languageShortLabel(source)}→${languageShortLabel(target)}`;
@@ -769,6 +769,7 @@
   let aiConfig = { ...DEFAULT_AI_CONFIG };
   aiConfig.samples = Array.isArray(aiConfig.samples) ? aiConfig.samples.slice(0, 30) : [];
   let lastConversationKey = "";
+  let lastPaintedConversationKey = "";
   const autoTranslatedNodes = new WeakMap();
   const aiTranslationInflight = new Map();
   const messageTranslationInflight = new Map();
@@ -839,15 +840,9 @@
   const contactListLayouts = new WeakMap();
   const contactMetaRenderStates = new WeakMap();
   const contactLayoutObservedNodes = new Set();
-  let contactLayoutFrame = 0;
-  let contactScanFrame = 0;
   let contactLayoutUpdating = false;
   const contactListResizeObserver = new ResizeObserver(() => {
-    if (contactLayoutFrame || contactLayoutUpdating) return;
-    contactLayoutFrame = requestAnimationFrame(() => {
-      contactLayoutFrame = 0;
-      if (!runtimeState.invalidated) updateContactListLayout();
-    });
+    if (!contactLayoutUpdating && !runtimeState.invalidated) scheduleScan(80, "layout");
   });
   let contactStoreHydrated = false;
   let contactStoreModeReady = false;
@@ -2061,6 +2056,7 @@
       profile.updatedAt = Date.now();
       contactTags[conversation.key] = profile.tagIds;
       persistContactStore();
+      scheduleContactScan();
     }
   }
 
@@ -6140,7 +6136,6 @@
   let quickScrollControls = null;
   let quickScrollNativeButton = null;
   let quickScrollMessageScroller = null;
-  let quickScrollFrame = 0;
   let quickScrollLongPressTimer = 0;
   let quickScrollSuppressClick = false;
   let quickScrollOutsideClickInstalled = false;
@@ -6340,19 +6335,32 @@
     }
   }
 
+  let messageScrollerCache = null;
   function conversationMessageScroller() {
     const main = document.querySelector("#main");
-    if (!main) return null;
-    const isScrollableMessagePane = (node) => {
-      const style = getComputedStyle(node);
-      return node.querySelector('[data-testid="msg-container"]')
-        && (style.overflowY === "auto" || style.overflowY === "scroll");
-    };
+    if (!main) { messageScrollerCache = null; return null; }
+    const scrollable = node => ["auto", "scroll"].includes(getComputedStyle(node).overflowY);
+    const remember = node => { messageScrollerCache = { main, node, at: Date.now() }; return node; };
     const preferred = main.querySelector('[data-testid="conversation-panel-messages"]');
-    if (preferred && ["auto","scroll"].includes(getComputedStyle(preferred).overflowY)) return preferred;
-    const candidates=[main, ...main.querySelectorAll("*")];
-    return candidates.filter(isScrollableMessagePane).sort((a,b)=>a.clientHeight-b.clientHeight)[0]
-      || candidates.filter(node=>!["footer","header"].includes(node.tagName?.toLowerCase()) && !node.closest("footer, header, .shardx-archived-history, #shardx-web-assistant") && ["auto","scroll"].includes(getComputedStyle(node).overflowY) && node.clientHeight>=100 && node.getBoundingClientRect().width>=main.getBoundingClientRect().width*.6).sort((a,b)=>a.clientHeight-b.clientHeight)[0] || null;
+    if (preferred && scrollable(preferred)) return remember(preferred);
+    const cached = messageScrollerCache;
+    if (cached?.main === main && cached.node?.isConnected && main.contains(cached.node)
+      && Date.now() - cached.at < 1000 && scrollable(cached.node)) return cached.node;
+    // Normal WhatsApp layouts need only a walk through a message's ancestors,
+    // not getComputedStyle/querySelector on every descendant of the chat.
+    let ancestor = main.querySelector('[data-testid="msg-container"]')?.parentElement;
+    while (ancestor && main.contains(ancestor)) {
+      if (scrollable(ancestor)) return remember(ancestor);
+      ancestor = ancestor.parentElement;
+    }
+    const candidates = [main, ...main.querySelectorAll("*")];
+    const panes = candidates.filter(node => scrollable(node));
+    const messages = panes.filter(node => node.querySelector('[data-testid="msg-container"]'));
+    if (messages.length) return remember(messages.sort((a, b) => a.clientHeight - b.clientHeight)[0]);
+    const width = main.getBoundingClientRect().width;
+    return remember(panes.filter(node => !node.closest("footer, header, .shardx-archived-history, #shardx-web-assistant")
+      && node.clientHeight >= 100 && node.getBoundingClientRect().width >= width * .6)
+      .sort((a, b) => a.clientHeight - b.clientHeight)[0] || null);
   }
 
   function archivedMessageKey(message) {
@@ -6835,18 +6843,7 @@
   }
 
   function scheduleQuickScrollControls() {
-    if (quickScrollFrame) return;
-    if (typeof window.requestAnimationFrame === "function") {
-      quickScrollFrame = window.requestAnimationFrame(() => {
-        quickScrollFrame = 0;
-        renderQuickScrollControls(true);
-      });
-    } else {
-      quickScrollFrame = window.setTimeout(() => {
-        quickScrollFrame = 0;
-        renderQuickScrollControls(true);
-      }, 0);
-    }
+    scheduleScan(80, "quickScroll");
   }
 
   function keepConversationBottomVisible() {
@@ -7485,25 +7482,28 @@
     readJson.scanCache = new Map();
     messageText.scanCache = new WeakMap();
     try {
-    renderTranslationFloatingClock();
-    renderQuickScrollControls();
-    normalizeTranslationDisplays();
-    scanComposerInputControls();
+    const visible = !document.hidden;
+    if (visible) {
+      renderTranslationFloatingClock();
+      renderQuickScrollControls();
+      normalizeTranslationDisplays();
+      scanComposerInputControls();
+    }
     const conversationKey = currentConversation().key;
     const translationContextReady = updateAutoTranslationConversation(conversationKey);
     if (!translationContextReady) scheduleScan(AUTO_TRANSLATION_SETTLE_MS);
     const messages = findMessageNodes();
     restoreCachedTranslations(messages, conversationKey, autoTranslationConversationGeneration);
-    messages.forEach(addMessageAction);
+    if (visible) messages.forEach(addMessageAction);
     scanAutoAi(messages);
-    scanVoiceMessages();
+    if (visible) scanVoiceMessages();
     const conversationChanged = conversationKey !== lastConversationKey;
     if (conversationChanged) {
       lastConversationKey = conversationKey;
     }
-    updateArchivedHistoryView();
+    if (visible) updateArchivedHistoryView();
     updateCurrentContactStats(messages, conversationChanged);
-    scanContactList();
+    if (conversationChanged) scheduleContactScan();
     const autoIncoming = translationEnabled("autoIncoming");
     const autoOutgoing = translationEnabled("translateOnSend");
     if (translationContextReady && (autoIncoming || autoOutgoing)) {
@@ -7527,7 +7527,9 @@
       });
       processAutoTranslationQueue();
     }
-    if (conversationChanged && !panel.classList.contains("hidden")) {
+    const repaintConversation = visible && conversationKey !== lastPaintedConversationKey;
+    if (visible) lastPaintedConversationKey = conversationKey;
+    if (repaintConversation && !panel.classList.contains("hidden")) {
       if (!panel.querySelector('[data-content="customer"].hidden')) renderCustomerManagement();
       if (!panel.querySelector('[data-content="translation"].hidden')) renderTranslation();
       if (!panel.querySelector('[data-content="session"].hidden')) renderSession();
@@ -7538,37 +7540,92 @@
     }
   }
 
-  let scanTimer = 0;
-  let scanQueued = false;
-  let scanScopes = new Set();
+  // One bounded queue per page. Virtualized history creates mutation bursts
+  // while scrolling: visual work waits for a quiet frame, message processing
+  // still runs at least every 1.2s, and composer input has its own deadline.
+  function createChatWorkScheduler({ now, setTimer, clearTimer, isHidden, isInvalidated, run, backgroundDelay = 3000 }) {
+    const pending = new Map();
+    let timer = 0;
+    let dueAt = Infinity;
+    let lastScrollAt = -Infinity;
+    function deadline(scope, entry) {
+      if (scope === "composer") return entry.due;
+      if (isHidden()) return scope === "all" ? Math.max(entry.due, entry.first + backgroundDelay) : Infinity;
+      return Math.max(entry.due, Math.min(lastScrollAt + 160, entry.first + 1200));
+    }
+    function arm() {
+      if (isInvalidated()) {
+        if (timer) clearTimer(timer);
+        timer = 0; dueAt = Infinity; pending.clear();
+        return;
+      }
+      const next = Math.min(...Array.from(pending, ([scope, entry]) => deadline(scope, entry)));
+      if (next === dueAt) return;
+      if (timer) clearTimer(timer);
+      timer = 0; dueAt = next;
+      if (next !== Infinity) timer = setTimer(flush, Math.max(0, next - now()));
+    }
+    function flush() {
+      timer = 0; dueAt = Infinity;
+      if (isInvalidated()) { pending.clear(); return; }
+      const scopes = new Set();
+      for (const [scope, entry] of pending) {
+        if (deadline(scope, entry) <= now()) { scopes.add(scope); pending.delete(scope); }
+      }
+      try { if (scopes.size) run(scopes); } finally { arm(); }
+    }
+    return {
+      schedule(delay = 80, scope = "all") {
+        if (isInvalidated()) return;
+        const at = now(), due = at + Math.max(0, delay);
+        const previous = pending.get(scope);
+        pending.set(scope, { first: previous?.first ?? at, due: Math.min(previous?.due ?? Infinity, due) });
+        arm();
+      },
+      scrolling() { lastScrollAt = now(); arm(); },
+      visibility() {
+        if (!isHidden()) for (const entry of pending.values()) entry.due = Math.min(entry.due, now());
+        arm();
+      },
+    };
+  }
 
-  function scheduleScan(delay = 80, scope = "all") {
-    if (runtimeState.invalidated) return;
-    scanScopes.add(scope);
-    if (scanQueued) return;
-    scanQueued = true;
-    scanTimer = window.setTimeout(() => {
-      scanQueued = false;
-      scanTimer = 0;
-      const scopes = scanScopes;
-      scanScopes = new Set();
-      if (runtimeState.invalidated) return;
-      if (scopes.has("all")) scanMessages();
-      else {
-        if (scopes.has("contacts")) scanContactList();
+  const chatWorkScheduler = createChatWorkScheduler({
+    now: () => Date.now(),
+    setTimer: (callback, delay) => window.setTimeout(callback, delay),
+    clearTimer: (timer) => window.clearTimeout(timer),
+    isHidden: () => document.hidden,
+    isInvalidated: () => runtimeState.invalidated,
+    // Avoid waking all background accounts in the same instant after a batch launch.
+    backgroundDelay: 3000 + Math.floor(Math.random() * 500),
+    run: (scopes) => {
+      if (scopes.has("all")) {
+        scanMessages();
+        if (scopes.has("quickScroll")) renderQuickScrollControls(true);
+      } else {
         if (scopes.has("composer")) scanComposerInputControls();
         if (scopes.has("voice")) scanVoiceMessages();
+        if (scopes.has("quickScroll")) renderQuickScrollControls(true);
+        if (scopes.has("clock")) renderTranslationFloatingClock();
       }
-    }, document.hidden ? Math.max(1000, delay) : delay);
+      if (scopes.has("contacts")) scanContactList();
+      else if (scopes.has("layout")) updateContactListLayout();
+    },
+  });
+
+  function scheduleScan(delay = 80, scope = "all") {
+    chatWorkScheduler.schedule(delay, scope);
   }
 
   function scheduleContactScan() {
-    if (runtimeState.invalidated || contactScanFrame) return;
-    contactScanFrame = requestAnimationFrame(() => {
-      contactScanFrame = 0;
-      if (!runtimeState.invalidated) scanContactList();
-    });
+    scheduleScan(80, "contacts");
   }
+
+  document.addEventListener("scroll", (event) => {
+    if (event.target instanceof Element && event.target.closest('#main, #pane-side, [data-testid="chat-list"]')) {
+      chatWorkScheduler.scrolling();
+    }
+  }, { capture: true, passive: true });
 
   function isAssistantNode(node) {
     if (!(node instanceof Element)) return false;
@@ -7630,6 +7687,7 @@
       if (root.parentElement) bootstrapObserver.observe(root.parentElement, { childList: true });
     }
     scheduleScan(0);
+    scheduleContactScan();
   }
 
   observeWhatsAppRoots();
@@ -7651,7 +7709,8 @@
   checkExtensionVersion();
   let lastFallbackScan = Date.now();
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) { renderTranslationFloatingClock(); scheduleScan(0); }
+    chatWorkScheduler.visibility();
+    if (!document.hidden) { scheduleScan(0); scheduleContactScan(); }
   });
   setInterval(() => {
     if (!runtimeState.invalidated && !extensionRuntime()) invalidateExtension();

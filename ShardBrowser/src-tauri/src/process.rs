@@ -194,16 +194,15 @@ impl Tracker {
                     }
                     #[cfg(windows)]
                     {
-                        use std::os::windows::process::CommandExt;
                         if let Some(p) = child.id() {
                             // taskkill /PID without /F posts WM_CLOSE for clean shutdown.
                             // 0x08000000 = CREATE_NO_WINDOW — suppress the console flash.
-                            let _ = std::process::Command::new("taskkill")
+                            let _ = tokio::process::Command::new("taskkill")
                                 .args(["/PID", &p.to_string()])
                                 .creation_flags(0x08000000)
                                 .stdout(std::process::Stdio::null())
                                 .stderr(std::process::Stdio::null())
-                                .status();
+                                .status().await;
                         }
                     }
                     let graceful = tokio::time::timeout(
@@ -213,13 +212,12 @@ impl Tracker {
                     if graceful.is_err() {
                         #[cfg(windows)]
                         if let Some(p) = child.id() {
-                            use std::os::windows::process::CommandExt;
-                            let _ = std::process::Command::new("taskkill")
+                            let _ = tokio::process::Command::new("taskkill")
                                 .args(["/PID", &p.to_string(), "/T", "/F"])
                                 .creation_flags(0x08000000)
                                 .stdout(std::process::Stdio::null())
                                 .stderr(std::process::Stdio::null())
-                                .status();
+                                .status().await;
                         }
                         let _ = child.kill().await;
                         let _ = child.wait().await;

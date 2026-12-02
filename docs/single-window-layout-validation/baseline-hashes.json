@@ -1,9 +1,0 @@
-{
-  "single-window-demo.html": "4dbc05fae82b37bc0b84b0b7b38b575e55449a928bb47b862d9904d91c36df3b",
-  "single-window-demo.template.html": "144a42bcd0089fd07240caacd035eb5c360e63c417dc5d2e5f80c67b300785c8",
-  "single-window-demo.css": "b7725476d537d82a6d97455c860d1d8f6659e2b56a55e74cefc6d4e9f1562219",
-  "single-window-demo.mjs": "804d5a292019a9efd781edd198e8324fdf9a4b1a1b09379376a5eded0d4fa2ea",
-  "single-window-model.mjs": "dd351ef274f1b78a13fe3f2c7518ad52e61106881ec66d3941d2a37667c34f6d",
-  "tests/single-window-model.test.mjs": "9a245cc37ad694257d72c3f7ed1d64d40107b33d542b1a332524300f6a2f3afd",
-  "single-window-workspace-proposal.md": "08516323d49cad1e5dc7a4161fc180be344b89eada9cbd69495cf98680aec5a3"
-}

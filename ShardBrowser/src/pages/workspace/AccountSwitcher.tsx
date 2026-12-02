@@ -43,11 +43,12 @@ export function AccountSwitcher({ profiles, folders, activeId, running, unreadCo
   ], [folders, counts, profiles.length, t]);
   const accounts = useMemo(() => {
     const value = query.trim().toLocaleLowerCase();
+    if (!open) return [];
     return profiles.filter(profile =>
       (folder === "all" || folder === `folder:${profile.folder || ""}`)
       && (!value || [profile.name, profile.notes || "", ...profile.tags].some(text => text.toLocaleLowerCase().includes(value))),
     ).sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  }, [profiles, folder, query]);
+  }, [profiles, folder, query, open]);
 
   useEffect(() => {
     if (!groups.some(group => group.id === folder)) setFolder("all");

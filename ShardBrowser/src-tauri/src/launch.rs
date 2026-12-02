@@ -542,7 +542,8 @@ async fn launch_profile_internal(
     if !crate::engine_lock::configured() {
         crate::brand_browser::prepare_browser_notifications(&bin)?;
     }
-    let stored = profile::load_raw(profile_id)?;
+    let mut stored = profile::load_raw(profile_id)?;
+    crate::fingerprint_screen::synchronize(&mut stored)?;
     let udd = profile::user_data_dir(profile_id)?;
 
     // Stored proxy by id, else ephemeral inline (quick profiles, not in store).
@@ -666,14 +667,8 @@ async fn launch_profile_internal(
     eprintln!("[launcher] launch phase=auto_geo elapsed_ms={geo_elapsed_ms}");
 
     let phase_started = std::time::Instant::now();
-    // A profile made on another machine carries that machine's screen; on Win/Linux
-    // the window has to fit this monitor. "real" mode skips — the core drops it anyway.
+    // Screen geometry comes from the fingerprint, never the host viewport.
     let s = settings::load()?;
-    if s.screen_resolution_mode.as_deref() != Some("real") {
-        if let Some(w) = crate::main_window() {
-            crate::clamp_screen_to_real_display(&w, &mut raw);
-        }
-    }
     let json = serde_json::to_string(&raw).context("serialize profile")?;
 
     // Pass fingerprint by file path — inline JSON overflows Windows' 32767-char CreateProcess limit.
@@ -748,8 +743,7 @@ async fn launch_profile_internal(
     }
     cmd.arg("--no-first-run");
     // Embedded child windows need the occlusion workaround, but hidden
-    // profiles can use Chromium's normal timer budget. The native HWND host
-    // separately retains its renderer-priority workaround for embedded views.
+    // profiles can use Chromium's normal timer budget and renderer priority.
     // WebSocket traffic and the notification observer still run in background.
     // Preserve the established standalone-window policy.
     #[cfg(target_os = "windows")]
@@ -909,11 +903,6 @@ async fn launch_profile_internal(
         }
     }
 
-    // Screen resolution mode: presence-only switch to use host monitor.
-    if s.screen_resolution_mode.as_deref() == Some("real") {
-        cmd.arg("--shardx-real-screen");
-    }
-
     // The bus is the process's link to the launcher, not the group's — the page
     // helper reports over it on launches that belong to no group at all.
     if bus_port != 0 {
@@ -970,6 +959,9 @@ async fn launch_profile_internal(
 
     // Operator's own switches, last so they win a repeat.
     for a in settings::parse_extra_args(&s.extra_args) {
+        // Legacy host-screen overrides must not silently defeat the single
+        // fingerprint geometry source, including the --switch=value form.
+        if crate::fingerprint_screen::is_host_screen_override(&a) { continue; }
         cmd.arg(a);
     }
     if let Some(native) = native {

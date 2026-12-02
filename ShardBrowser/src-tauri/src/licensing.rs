@@ -1109,11 +1109,16 @@ mod tests {
             std::env::temp_dir().join(format!("niuniu-license-e2e-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let node = std::env::var("NIUNIU_LICENSE_TEST_NODE").unwrap_or_else(|_| "node".into());
-        let child = std::process::Command::new(node)
-            .arg(concat!(
+        // Cross-compiled tests run on a different host from CARGO_MANIFEST_DIR.
+        // Keep Node as the direct child so kill/wait also verifies offline mode.
+        let script = std::env::var_os("NIUNIU_LICENSE_TEST_SCRIPT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../services/license-server/tests/fixture-server.mjs"
-            ))
+            )));
+        let child = std::process::Command::new(node)
+            .arg(script)
             .arg(&root)
             .stdout(std::process::Stdio::piped())
             .spawn()

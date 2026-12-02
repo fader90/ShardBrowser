@@ -9,7 +9,8 @@ import React, { act } from "react";
 const { JSDOM } = createRequire(import.meta.url)("jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/" });
 for (const key of ["window", "document", "localStorage", "HTMLElement", "HTMLDialogElement", "Event", "KeyboardEvent", "MouseEvent"]) globalThis[key] = dom.window[key];
-Object.defineProperty(globalThis, "navigator", { value: dom.window.navigator, configurable: true });
+Object.defineProperty(globalThis, "navigator", { value: process.env.NIUNIU_TEST_OS === "Windows"
+  ? { userAgent: "Windows" } : dom.window.navigator, configurable: true });
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 // React's input-event support is detected when react-dom initializes.
 // Install the DOM first so custom-address tests exercise the browser event path.
@@ -369,6 +370,10 @@ test("native browser controls bind real view identifiers, hide behind dialogs an
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
     assert.equal(calls.filter(call => call.command === "workspace_native_bounds").at(-1).args.visible, false,
       "menus must become usable within 350ms even if the page screenshot never responds");
+    if (process.env.NIUNIU_TEST_OS === "Windows") {
+      assert.equal(calls.filter(call => call.command === "workspace_native_tools" && call.args.action === "preview").length, 0,
+        "Windows menus never request a synchronous GPU screenshot");
+    }
     slowDialog.remove();
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
     assert.equal(calls.filter(call => call.command === "workspace_native_bounds").at(-1).args.visible, true);
@@ -406,6 +411,54 @@ test("native browser controls bind real view identifiers, hide behind dialogs an
     assert.equal(nativeListeners.get("workspace-native-shortcut")?.size ?? 0, 0, "native shortcut subscriptions are released");
     assert.equal(calls.filter(call => call.command === "workspace_native_bounds").at(-1).args.visible, false);
     HTMLElement.prototype.getBoundingClientRect = rectangle;
+    globalThis.__workspaceInvoke = previous;
+  }
+});
+
+test("eight rapid account switches show cached tabs without waiting for old CDP replies", async () => {
+  const previous = globalThis.__workspaceInvoke;
+  const calls = [];
+  const pending = [];
+  let selected = "P0";
+  const snapshot = id => ({
+    activeId: id, sources: [{ profileId: id, viewId: `view-${id}`, session: `session-${id}`, ready: true, targetId: `tab-${id}` }],
+    tabs: [{ id: `tab-${id}`, title: id, url: `https://${id.toLowerCase()}.test/` }],
+  });
+  globalThis.__workspaceInvoke = (command, args) => {
+    calls.push({ command, args });
+    if (command === "workspace_native_state") {
+      if (args?.cached) return Promise.resolve(snapshot(selected));
+      const request = deferred();
+      pending.push({ ...request, id: selected });
+      return request.promise;
+    }
+    if (command === "workspace_native_tools") return Promise.resolve({ extensions: [], zoom: 1, bookmarked: false });
+    if (command === "workspace_native_bounds" || command === "workspace_native_action") return Promise.resolve(null);
+    throw Error(command);
+  };
+  const nativeRoot = createRoot(host);
+  try {
+    for (let index = 0; index < 8; index++) {
+      selected = `P${index}`;
+      localStorage.setItem(`niuniu.browser.display.${selected}`, "full");
+      await act(async () => { nativeRoot.render(React.createElement(NativeBrowserPane, { profileId: selected, suspended: false })); });
+      assert.equal(host.querySelector(".ws-native-address input")?.value, `https://${selected.toLowerCase()}.test/`,
+        "cached binding and address are visible before the CDP poll finishes");
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 110)); });
+    }
+    const activations = calls.filter(call => call.command === "workspace_native_action" && call.args.action === "activateProfile").length;
+    assert.equal(activations, 8);
+    assert.equal(calls.filter(call => call.command === "workspace_native_state" && call.args?.cached).length, 8 + activations,
+      "only initial display and completed activation read cached state");
+    assert.equal(pending.length, 8);
+    assert.equal(calls.filter(call => call.command === "workspace_native_tools" && call.args.action === "state").length, 0,
+      "rapid account changes coalesce passive extension state requests");
+    await act(async () => { for (const request of pending) request.resolve(snapshot(request.id)); });
+    assert.equal(host.querySelector(".ws-native-address input")?.value, "https://p7.test/",
+      "late replies from seven old accounts cannot replace the final account");
+    console.info("rapid switches: 8; stale replies discarded: 7; blocked CDP replies: 8; passive tools: 0");
+  } finally {
+    await act(async () => nativeRoot.unmount());
     globalThis.__workspaceInvoke = previous;
   }
 });
