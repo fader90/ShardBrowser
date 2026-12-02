@@ -24,7 +24,8 @@ export function ProfileTable() {
   const expanded = useProfile((s) => s.expanded);
   const folder = useProfile((s) => s.folder);
   const search = useProfile((s) => s.search);
-  const running = useProfile((s) => s.running);
+  const filters = useProfile((s) => s.filters);
+  const sort = useProfile((s) => s.sort);
 
   const visible = useVisibleProfiles();
   const proxyMap = useProxyMap();
@@ -34,21 +35,12 @@ export function ProfileTable() {
   const [page, setPage] = useState(1);
   const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
   // Reset to page 1 when the filter changes; clamp if the list shrank.
-  useEffect(() => { setPage(1); }, [folder, search]);
+  useEffect(() => { setPage(1); }, [folder, search, filters, sort]);
   useEffect(() => { if (page > pageCount) setPage(pageCount); }, [pageCount, page]);
   const paged = useMemo(
     () => visible.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
     [visible, page],
   );
-
-  // Re-render every second so the uptime label ticks without re-fetching the
-  // process list (which polls every 2s in the store).
-  const [, setUptimeTick] = useState(0);
-  useEffect(() => {
-    if (Object.keys(running).length === 0) return;
-    const h = setInterval(() => setUptimeTick((t) => t + 1), 1000);
-    return () => clearInterval(h);
-  }, [running]);
 
   // Scroll the expanded editor into view after the expand animation.
   useEffect(() => {
@@ -65,7 +57,7 @@ export function ProfileTable() {
 
   return (
     <>
-      <div className="overflow-hidden rounded-lg bg-bg-white-0 shadow-[var(--shadow-xs)] ring-1 ring-inset ring-stroke-soft-200">
+      <div className="profile-table-surface rounded-lg bg-bg-white-0 shadow-[var(--shadow-xs)] ring-1 ring-inset ring-stroke-soft-200">
         <div className="t-cols border-b border-stroke-soft-200 bg-bg-weak-50 text-subheading-2xs text-text-soft-400">
           <div></div>
           <div>
@@ -82,7 +74,7 @@ export function ProfileTable() {
           <div>{t("profileTable.colProxy")}</div>
           <div>{t("profileTable.colNotes")}</div>
           <div>{t("profileTable.colTime")}</div>
-          <div>{t("profileTable.colLastRun")}</div>
+          <div className="head-lastrun">{t("profileTable.colLastRun")}</div>
           <div></div>
         </div>
         {expanded === "__new__" && (

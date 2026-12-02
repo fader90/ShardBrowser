@@ -65,7 +65,7 @@ function harness(selected = ["selected-A"]) {
       if (command === "workspace_import" || command === "workspace_restore") return { files: 3, bytes: 100, portable_cookie_profiles: 1, backup_path: "/synthetic/backup" };
       return 100;
     },
-    render() { cursor = 0; globalThis.__transfer = h; return WorkspaceTransfer(); },
+    render() { cursor = 0; globalThis.__transfer = h; return WorkspaceTransfer({ children: h.layout }); },
     button(key) {
       const found = nodes(h.render(), (n) => n.type === "Button" && String(n.props.children).startsWith(`workspaceTransfer.${key}`));
       assert.equal(found.length, 1, key); return found[0].props;
@@ -156,4 +156,44 @@ test("only the explicit full backup control invokes workspace_backup", async () 
   const h = harness([]); await h.button("fullBackup").onClick();
   assert.deepEqual(h.calls.find(([c]) => c === "workspace_backup"), ["workspace_backup", { path: "/synthetic/selected.zip" }]);
   assert.ok(!h.calls.some(([c]) => c === "workspace_export"));
+});
+
+function splitControls(h) {
+  h.layout = ({ importButton, exportButton, backupTools }) => [
+    { type: "header-slot", props: { children: importButton } },
+    { type: "selection-slot", props: { children: h.store.selected.size > 0 ? exportButton : null } },
+    { type: "backup-slot", props: { children: backupTools } },
+  ];
+}
+
+test("split controls put ZIP import in header and ZIP export only in selected actions", () => {
+  const h = harness([]); splitControls(h);
+  assert.equal(nodes(h.render(), n => n.type === "header-slot")[0].props.children.props.children, "workspaceTransfer.importButton");
+  assert.equal(nodes(h.render(), n => n.type === "Button" && String(n.props.children).startsWith("workspaceTransfer.exportButton")).length, 0);
+  h.store.selected.add("selected-A");
+  assert.equal(h.button("exportButton").size, "2xsmall");
+  assert.equal(nodes(h.render(), n => n.type === "selection-slot")[0].props.children.type, "span");
+  assert.equal(h.button("importButton").size, "small");
+});
+
+test("clearing selection cannot discard ZIP close confirmation or change snapshotted IDs", async () => {
+  const h = harness(); splitControls(h); h.running = ["selected-A", "unselected-running"];
+  await h.button("exportButton").onClick();
+  h.store.selected.clear();
+  assert.equal(nodes(h.render(), n => n.type === "Button" && String(n.props.children).startsWith("workspaceTransfer.exportButton")).length, 0);
+  assert.equal(h.button("importButton").disabled, true);
+  await h.button("importButton").onClick();
+  assert.ok(!h.calls.some(([c]) => c === "workspace_preview"));
+  await h.dialog().onConfirm();
+  assert.deepEqual(h.calls.find(([c]) => c === "workspace_export"), ["workspace_export", { path: "/synthetic/selected.zip", profileIds: ["selected-A"] }]);
+  assert.deepEqual(h.running, ["unselected-running"]);
+  assert.equal(h.button("importButton").disabled, false);
+});
+
+test("split header import retains checksum confirmation while selection controls disappear", async () => {
+  const h = harness(); splitControls(h);
+  await h.button("importButton").onClick(); h.store.selected.clear();
+  await h.dialog().onConfirm();
+  assert.deepEqual(h.calls.find(([c]) => c === "workspace_import"), ["workspace_import", { path: "/synthetic/input.zip", overwrite: false, expectedSha256: h.preview.archive_sha256 }]);
+  assert.ok(!h.calls.some(([c]) => c === "workspace_restore"));
 });

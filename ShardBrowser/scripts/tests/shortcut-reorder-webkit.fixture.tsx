@@ -1,0 +1,64 @@
+// Production pointer state machine in system WKWebView. Synthetic pointer capture
+// is substituted because generated PointerEvents are not OS-owned pointer IDs.
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { ThemeProvider } from "@proxyshard/shardx-ui-kit";
+import { WebsiteShortcuts } from "./pages/workspace/WebsiteShortcuts";
+import { useWebsiteShortcuts, orderedShortcuts } from "./pages/workspace/websiteShortcutsModel";
+import { useLang } from "./shared/i18n";
+const checks: string[] = [], opens: string[] = [];
+const send = value => window.webkit.messageHandlers.workspaceTest.postMessage(value);
+window.addEventListener("error", e => send({ status: "failed", error: e.message, checks }));
+window.addEventListener("unhandledrejection", e => send({ status: "failed", error: String(e.reason), checks }));
+const pause = (ms = 25) => new Promise(r => setTimeout(r, ms));
+const assert = (value, message) => { if (!value) throw new Error(message); };
+const buttons = () => [...document.querySelectorAll<HTMLButtonElement>(".ws-site-scroll [data-shortcut-id]")];
+const ids = () => buttons().map(b => b.dataset.shortcutId);
+const stateIds = () => orderedShortcuts(useWebsiteShortcuts.getState().custom, useWebsiteShortcuts.getState().order).map(s => s.id);
+const pointer = (target: EventTarget, type: string, x: number, y: number) => target.dispatchEvent(new PointerEvent(type, { pointerId: 7001, isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+const point = (b: Element) => { const r = b.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] as const; };
+HTMLElement.prototype.setPointerCapture = () => {};
+HTMLElement.prototype.hasPointerCapture = () => false;
+useLang.getState().setLang("en");
+useWebsiteShortcuts.getState().add("Custom", "https://example.net/");
+createRoot(document.getElementById("root")!).render(<ThemeProvider><section className="ws-root" style={{ height: 420, width: 64 }}><div className="ws-service-rail-slot"><WebsiteShortcuts ready onOpen={url => opens.push(url)} /></div></section></ThemeProvider>);
+(async () => {
+  await pause(75);
+  let first = buttons()[0], [x, y] = point(first);
+  pointer(first, "pointerdown", x, y); pointer(window, "pointerup", x, y); first.click(); await pause();
+  assert(opens.length === 1 && opens[0].includes("whatsapp"), "short click opens exactly one website");
+  const original = ids();
+  pointer(first, "pointerdown", x, y); await pause(380);
+  assert(first.classList.contains("is-reordering"), "350ms hold activates drag preview");
+  const dest = buttons()[3], [dx, dy] = point(dest);
+  pointer(window, "pointermove", dx, dy + 6); await pause();
+  assert(ids()[3] === original[0] && stateIds()[0] === original[0], "drag updates preview while saved state stays unchanged");
+  pointer(window, "pointerup", dx, dy + 6); first.click(); await pause();
+  assert(stateIds()[3] === original[0] && opens.length === 1, "drop persists once and suppresses website click");
+  assert(JSON.parse(localStorage.getItem("niuniu.website-shortcut-order.v1")!)[3] === original[0], "drop persists default websites");
+  checks.push("short click opens website; long hold previews, persists default reorder and suppresses activation");
+  first = buttons()[0]; [x, y] = point(first); const saved = stateIds();
+  pointer(first, "pointerdown", x, y); await pause(380); pointer(window, "pointermove", x, y + 120); await pause();
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); await pause();
+  assert(JSON.stringify(ids()) === JSON.stringify(saved) && !document.querySelector(".is-reordering"), "Escape restores saved order and ends drag");
+  pointer(first, "pointerdown", x, y); await pause(380); pointer(window, "pointercancel", x, y); await pause();
+  assert(JSON.stringify(ids()) === JSON.stringify(saved) && opens.length === 1, "pointer cancel restores order without opening website");
+  pointer(first, "pointerdown", x, y); pointer(window, "pointermove", x, y + 20); await pause(380); pointer(window, "pointerup", x, y + 20); first.click();
+  assert(!document.querySelector(".is-reordering") && opens.length === 1, "pre-hold scroll movement cancels drag and activation");
+  checks.push("Escape, pointer cancellation and pre-hold scroll movement leave persisted order intact");
+  const custom = buttons().find(b => b.dataset.shortcutId?.startsWith("custom:"))!; custom.focus();
+  for (let i = 0; i < 6; i++) { custom.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true })); await pause(); }
+  assert(ids()[0]?.startsWith("custom:") && document.activeElement === custom, "Alt+Up moves custom site ahead of built-ins and preserves focus");
+  assert(opens.length === 1, "keyboard sorting never opens websites");
+  checks.push("keyboard sorting mixes custom/default websites and preserves focus without navigation");
+  // Overflow and edge scrolling are driven by the production requestAnimationFrame loop.
+  for (let i = 0; i < 20; i++) useWebsiteShortcuts.getState().add(`Site ${i}`, `https://example.org/${i}`);
+  await pause(); const nav = document.querySelector<HTMLElement>(".ws-site-scroll")!;
+  first = buttons()[0]; [x, y] = point(first); pointer(first, "pointerdown", x, y); await pause(380);
+  const bounds = nav.getBoundingClientRect(); pointer(window, "pointermove", x, bounds.bottom - 3); await pause(300);
+  assert(nav.scrollTop > 20, "holding near lower edge scrolls overflowing list");
+  pointer(window, "pointercancel", x, bounds.bottom - 3); await pause(); const stopped = nav.scrollTop; await pause(75);
+  assert(nav.scrollTop === stopped && !document.querySelector(".is-reordering"), "cancel stops edge animation and restores order");
+  checks.push("overflow edge scrolling runs only during active drag and stops after cancellation");
+  send({ status: "passed", checks, input: "synthetic pointer/keyboard events; OS pointer capture substituted; this fixture does not establish real mouse acceptance" });
+})().catch(e => send({ status: "failed", error: String(e), checks, ids: ids() }));

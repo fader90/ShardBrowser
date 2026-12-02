@@ -654,11 +654,23 @@ async fn native_workspace_action(Json(body): Json<NativeActionReq>) -> ApiResult
     Ok(Json(json!({"ok": true})))
 }
 
+async fn native_workspace_tools(Json(body): Json<NativeActionReq>) -> ApiResult {
+    crate::native_host::workspace_tools(&body.binding, &body.action, body.url.as_deref())
+        .await.map(Json).map_err(|e| err(StatusCode::CONFLICT, e.to_string()))
+}
+
 async fn stop_profile(Path(id): Path<String>) -> ApiResult {
-    let stopped = crate::process::Tracker::shared()
-        .kill(&id)
+    let stopped = crate::native_host::stop_profile(&id)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if stopped {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while crate::process::Tracker::shared().is_running(&id)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
     Ok(Json(json!({ "profile_id": id, "stopped": stopped })))
 }
 
@@ -706,9 +718,15 @@ async fn update_unread_notification(Json(body): Json<UnreadNotificationReq>) -> 
     {
         return Err(err(StatusCode::BAD_REQUEST, "invalid unread notification"));
     }
-    crate::process::Tracker::shared()
+    let changed = crate::process::Tracker::shared()
         .update_unread(&body.profile_id, &body.token, body.unread)
         .map_err(|_| err(StatusCode::UNAUTHORIZED, "browser notification session expired or unavailable"))?;
+    if changed.is_some_and(|(_, previous)| previous != body.unread) {
+        if let Some(app) = crate::app_handle() {
+            use tauri::Emitter;
+            let _ = app.emit("profile-unread", json!({"profileId":body.profile_id,"unread":body.unread}));
+        }
+    }
     let browser = crate::process::Tracker::shared().notification_status(&body.profile_id, &body.token)
         .map_err(|_| err(StatusCode::UNAUTHORIZED, "browser notification session expired"))?;
     Ok(Json(json!({ "ok": true, "browser": browser })))
@@ -989,7 +1007,8 @@ fn random_fingerprint_for(platform: Option<&str>) -> Result<String, ApiError> {
         .cloned()
         .collect();
     let pool = if matching.is_empty() { all } else { matching };
-    let idx = (uuid::Uuid::new_v4().as_bytes()[0] as usize) % pool.len();
+    // An 8-bit sample permanently excluded entries beyond index 255.
+    let idx = (uuid::Uuid::new_v4().as_u128() % pool.len() as u128) as usize;
     Ok(pool[idx].id.clone())
 }
 
@@ -1247,6 +1266,7 @@ fn router() -> Router {
         .route("/profiles/:id/start-single-window", post(start_native_profile))
         .route("/profiles/:id/stop", post(stop_profile))
         .route("/workspace/native", get(native_workspace_state).post(native_workspace_action))
+        .route("/workspace/native/tools", post(native_workspace_tools))
         .route(
             "/profiles/:id/cookies",
             get(export_cookies).post(import_cookies),

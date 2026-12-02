@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Native Workspace",
+  "version": "1.2.0",
+  "description": "Keep the native workspace's existing web contents in one tab strip.",
+  "permissions": [
+    "tabs",
+    "bookmarks",
+    "management"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "host_permissions": [
+    "https://ipapi.co/*",
+    "https://ipwho.is/*"
+  ]
+}

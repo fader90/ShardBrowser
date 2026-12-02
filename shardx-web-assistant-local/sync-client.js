@@ -141,10 +141,12 @@
       // Bound one worker invocation; later sync ticks continue the durable queue.
       for (let round=0;round<5;round++) {
         const first=Object.values(this.state.pending)[0];if (!first) break;
-        const batch=[];
+        const batch=[];let batchBytes=0;
         for(const entry of Object.entries(this.state.pending)){
           if(entry[1].chatId!==first.chatId || entry[1].capturedAt!==first.capturedAt || batch.length>=Math.max(1,Math.min(100,config.batchSize)))break;
-          batch.push(entry);
+          const bytes=JSON.stringify(entry).length;
+          if(batch.length && batchBytes+bytes>3*1024*1024)break;
+          batch.push(entry);batchBytes+=bytes;
         }
         const messages=batch.map(([,v])=>backupMessage(v.value,config));
         await this.request("/v1/chats/backup",{chatId:first.chatId,name:first.name,capturedAt:first.capturedAt,messages});

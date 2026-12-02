@@ -33,6 +33,46 @@ fn selected<'a>(cfg: &Value, m: &'a RemoteManifest) -> &'a str {
 }
 
 #[test]
+fn launch_aligns_legacy_ua_and_hints_with_the_actual_pinned_engine() {
+    let original = profile("macOS");
+    let mut launched = original.clone();
+    assert!(align_browser_version(launched.as_object_mut().unwrap(), "158.0.8127.36"));
+    assert_eq!(launched["navigator"]["user_agent"], "Mozilla/5.0 Chrome/158.0.0.0 Safari/537.36");
+    assert_eq!(launched["client_hints"]["brand_version"], "158");
+    assert_eq!(launched["client_hints"]["brand_full_version"], "158.0.8127.36");
+    assert_eq!(launched["client_hints"]["chrome_build"], 8127);
+    assert_eq!(launched["client_hints"]["chrome_patch"], 36);
+    assert_eq!(launched["navigator"]["platform_version"], original["navigator"]["platform_version"]);
+    for field in ["_meta", "extensions", "custom", "tls"] {
+        assert_eq!(launched[field], original[field], "{field}");
+    }
+    assert_eq!(launched["client_hints"]["custom"], "keep");
+    assert_eq!(original["navigator"]["user_agent"], "Mozilla/5.0 Chrome/152.0.0.0 Safari/537.36");
+    assert!(!align_browser_version(launched.as_object_mut().unwrap(), "158.0.8127.36"));
+}
+
+#[test]
+fn launch_version_alignment_preserves_mobile_platform_and_rejects_bad_versions() {
+    let mut mobile = json!({"navigator": {
+        "user_agent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/152.0.0.0 Mobile Safari/537.36",
+        "platform": "Linux armv8l"
+    }, "client_hints": {"mobile": true, "platform": "Android"}});
+    assert!(align_browser_version(mobile.as_object_mut().unwrap(), "158.0.8127.36"));
+    assert!(mobile["navigator"]["user_agent"].as_str().unwrap().contains("Android 16"));
+    assert!(mobile["navigator"]["user_agent"].as_str().unwrap().contains(" Mobile "));
+    assert_eq!(mobile["client_hints"]["mobile"], true);
+    for invalid in ["", "158", "158.0.1", "158.0.bad.1", "158.0.1.4294967296", "158.0.1.2 extra"] {
+        let before = mobile.clone();
+        assert!(!align_browser_version(mobile.as_object_mut().unwrap(), invalid));
+        assert_eq!(mobile, before);
+    }
+    let mut custom = json!({"navigator":{"user_agent":"custom-agent"},"custom":true});
+    let before = custom.clone();
+    assert!(!align_browser_version(custom.as_object_mut().unwrap(), "158.0.8127.36"));
+    assert_eq!(custom, before);
+}
+
+#[test]
 fn parses_new_fields_and_keeps_old_manifests_supported() {
     let m = manifest();
     assert_eq!(m.chromium_version.as_deref(), Some(CHROMIUM_VERSION));

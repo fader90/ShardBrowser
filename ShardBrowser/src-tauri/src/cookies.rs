@@ -32,7 +32,7 @@ pub struct Cookie {
     #[serde(default = "default_path")]
     pub path: String,
     /// Unix seconds; None = session cookie.
-    #[serde(default)]
+    #[serde(default, alias = "expirationDate")]
     pub expires: Option<f64>,
     #[serde(default)]
     pub secure: bool,
@@ -375,9 +375,10 @@ pub(crate) fn export_from_dir(udd: &Path) -> Result<Vec<Cookie>> {
 
     let mut stmt = conn.prepare(
         "SELECT host_key, name, value, encrypted_value, path, expires_utc, \
-         is_secure, is_httponly, has_expires, samesite FROM cookies",
+         is_secure, is_httponly, has_expires, samesite FROM cookies \
+         WHERE has_expires = 0 OR expires_utc > ?1",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([now_chromium()], |r| {
         let host: String = r.get(0)?;
         let name: String = r.get(1)?;
         let plain: String = r.get(2)?;
@@ -423,11 +424,13 @@ pub fn replace(profile_id: &str, cookies: &[Cookie]) -> Result<usize> {
 }
 
 fn import_inner(profile_id: &str, cookies: &[Cookie], replace_existing: bool) -> Result<usize> {
+    let _guard = crate::process::Tracker::shared().reserve(profile_id)?;
     let udd = profile::user_data_dir(profile_id)?;
     import_into_dir(&udd, cookies, replace_existing)
 }
 
 pub(crate) fn import_into_dir(udd: &Path, cookies: &[Cookie], replace_existing: bool) -> Result<usize> {
+    let cookies = validated(cookies)?;
     let path = cookies_db_path(&udd);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).ok();
@@ -451,7 +454,7 @@ pub(crate) fn import_into_dir(udd: &Path, cookies: &[Cookie], replace_existing: 
              last_update_utc, source_type, has_cross_site_ancestor) \
              VALUES (?1, ?2, '', ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?14, ?15, 0, 1)",
         )?;
-        for c in cookies {
+        for c in &cookies {
             let enc = crypt.encrypt(&c.domain, &c.value);
             let has_expires = c.expires.is_some();
             let expires_utc = c.expires.map(unix_to_chromium).unwrap_or(0);
@@ -476,8 +479,43 @@ pub(crate) fn import_into_dir(udd: &Path, cookies: &[Cookie], replace_existing: 
             ])?;
         }
     }
+    for c in &cookies {
+        let encrypted: Vec<u8> = tx.query_row("SELECT encrypted_value FROM cookies WHERE host_key=?1 AND name=?2 AND path=?3 AND source_scheme=?4 AND top_frame_site_key=''", rusqlite::params![c.domain,c.name,c.path,if c.secure {2} else {1}], |row| row.get(0))?;
+        anyhow::ensure!(crypt.decrypt(&encrypted, "") == c.value, "Cookie import readback failed");
+    }
     tx.commit()?;
     Ok(cookies.len())
+}
+
+fn validated(input: &[Cookie]) -> Result<Vec<Cookie>> {
+    anyhow::ensure!(input.len() <= 10000, "too many cookies");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs_f64();
+    let mut keys = std::collections::HashSet::new();
+    let mut size = 0usize;
+    let mut cookies = input.iter().enumerate().map(|(index,c)| {
+        let mut c = c.clone(); c.domain = c.domain.trim().to_ascii_lowercase();
+        size += c.domain.len()+c.name.len()+c.value.len()+c.path.len();
+        anyhow::ensure!(size <= 5*1024*1024, "Cookie input exceeds 5 MB");
+        anyhow::ensure!(!c.domain.trim_start_matches('.').is_empty() && !c.domain.contains("..") && c.domain.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)), "Cookie {} has invalid domain", index+1);
+        anyhow::ensure!(!c.name.is_empty() && !c.name.bytes().any(|b| b <= 32 || b == 127 || b";=".contains(&b)) && !c.value.contains(['\r','\n','\0']), "Cookie {} has invalid name or value", index+1);
+        anyhow::ensure!(c.path.starts_with('/') && !c.path.contains(['\r','\n','\0']), "Cookie {} has invalid path", index+1);
+        if matches!(c.expires,Some(v) if v == 0.0 || v == -1.0) { c.expires = None; }
+        anyhow::ensure!(c.expires.is_none_or(|v| v.is_finite() && v > 0.0 && v <= 253402300799.0), "Cookie {} has invalid Unix seconds",index+1);
+        if let Some(site) = c.same_site.as_deref() {
+            let site = site.to_ascii_lowercase();
+            anyhow::ensure!(matches!(site.as_str(), "strict"|"lax"|"none"|"no_restriction"|"unspecified"), "Cookie {} has invalid SameSite",index+1);
+            if site == "none" || site == "no_restriction" { anyhow::ensure!(c.secure,"SameSite=None requires Secure"); c.same_site = Some("None".into()); }
+        }
+        anyhow::ensure!(!c.name.starts_with("__Secure-") || c.secure,"__Secure- requires Secure");
+        anyhow::ensure!(!c.name.starts_with("__Host-") || (c.secure && !c.domain.starts_with('.') && c.path == "/"),"invalid __Host- Cookie");
+        anyhow::ensure!(keys.insert((c.domain.clone(),c.name.clone(),c.path.clone())),"duplicate Cookie domain, name and path");
+        Ok(c)
+    }).collect::<Result<Vec<_>>>()?;
+    // A valid archive can age between export and import. Expired persistent
+    // cookies are no longer usable; omit them without reviving them as sessions.
+    // Validate the entire batch first so malformed rows still fail atomically.
+    cookies.retain(|c| c.expires.is_none_or(|v| v > now));
+    Ok(cookies)
 }
 
 /// Create cookies table + meta to match Chromium v24 schema for a fresh DB.

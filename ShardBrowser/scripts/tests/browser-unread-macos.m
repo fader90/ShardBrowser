@@ -7,8 +7,13 @@
 @interface UnreadTestApplication : NSApplication
 @property(nonatomic) NSInteger requests;
 @property(nonatomic) NSInteger hiddenPhases;
+@property(nonatomic) NSInteger iconAssignments;
 @end
 @implementation UnreadTestApplication
+- (void)setApplicationIconImage:(NSImage *)image {
+    self.iconAssignments++;
+    [super setApplicationIconImage:image];
+}
 - (NSInteger)requestUserAttention:(NSRequestUserAttentionType)type {
     (void)type;
     self.requests++;
@@ -154,6 +159,7 @@ int main(int argc, char **argv) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             if (app.dockTile.badgeLabel.length) fail(@"browser badge did not clear");
             if (app.requests != 1) fail(@"clearing badge requested attention");
+            if (app.iconAssignments > 5) fail(@"unchanged browser icon was repeatedly rasterized");
             printf("pid=%d count=%ld attention=1 flashed=1 cleared=1 icon=1\n", getpid(), (long)wanted);
             exit(0);
         });

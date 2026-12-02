@@ -270,7 +270,7 @@ fn draw_text(
 /// Composes the icon for `name` in `color` (None = derived from the name) and
 /// returns the PNG path, reusing the cached file when neither has changed.
 pub fn ensure_icon(cache_dir: &Path, name: &str, color: Option<&str>) -> Result<PathBuf> {
-    let key = format!("niuniu-v3\u{1}{name}\u{1}{}", color.unwrap_or(""));
+    let key = format!("niu-moumou-a-v4\u{1}{name}\u{1}{}", color.unwrap_or(""));
     let mut h: u64 = 1469598103934665603;
     for b in key.as_bytes() {
         h ^= *b as u64;
@@ -363,10 +363,10 @@ pub fn ensure_icon(cache_dir: &Path, name: &str, color: Option<&str>) -> Result<
 }
 
 /// Creates the selected-color brand PNG used by the Mac Dock and Windows taskbar.
-/// With no selected color, each platform keeps its bundled multicolor icon.
+/// With no selected color, each platform keeps its bundled blue A icon.
 pub fn ensure_dock_icon(cache_dir: &Path, color: &str) -> Result<PathBuf> {
     let selected_color = parse_hex(color).context("invalid profile icon color")?;
-    let key = format!("niuniu-dock-v3\u{1}{}", color.trim().to_ascii_lowercase());
+    let key = format!("niu-moumou-a-dock-v4\u{1}{}", color.trim().to_ascii_lowercase());
     let mut hash: u64 = 1469598103934665603;
     for byte in key.as_bytes() {
         hash ^= *byte as u64;
@@ -468,114 +468,65 @@ pub fn ensure_windows_icon(cache_dir: &Path, color: &str) -> Result<PathBuf> {
     Ok(output)
 }
 
-/// Draws the product bull from the 512px mark coordinate space.
+/// Draws the approved A bull from the 512px mark coordinate space.
 fn draw_bull(pix: &mut Pixmap, cx: f32, cy: f32, height: f32, color: Color) {
-    if height <= 1.0 {
-        return;
-    }
-    let scale = height / 262.0;
-    let transform =
-        Transform::from_scale(scale, scale).post_translate(cx - 256.0 * scale, cy - 250.0 * scale);
+    if height <= 1.0 { return; }
+    let scale = height / 275.0;
+    let transform = Transform::from_scale(scale, scale)
+        .post_translate(cx - 256.0 * scale, cy - 239.5 * scale);
     let mut paint = Paint::default();
     paint.anti_alias = true;
     paint.set_color(color);
     for path in bull_paths() {
         pix.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
-
-    paint.set_color(Color::from_rgba8(64, 53, 111, 255));
-    for path in bull_details() {
-        pix.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    paint.set_color(Color::from_rgba8(185, 217, 255, 255));
+    if let Some(muzzle) = rounded_rect(191.0, 281.0, 321.0, 368.0, 42.0) {
+        pix.fill_path(&muzzle, &paint, FillRule::Winding, transform, None);
+    }
+    paint.set_color(Color::from_rgba8(20, 120, 245, 255));
+    for (path, width) in bull_details() {
+        let stroke = tiny_skia::Stroke { width, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+        pix.stroke_path(&path, &paint, &stroke, transform, None);
     }
 }
 
 fn bull_paths() -> Vec<tiny_skia::Path> {
     let mut paths = Vec::new();
-
-    let mut path = PathBuilder::new();
-    path.move_to(186.0, 182.0);
-    path.cubic_to(148.0, 184.0, 119.0, 161.0, 110.0, 119.0);
-    path.cubic_to(87.0, 150.0, 88.0, 194.0, 116.0, 218.0);
-    path.cubic_to(133.0, 233.0, 155.0, 238.0, 180.0, 234.0);
-    path.close();
-    if let Some(path) = path.finish() {
-        paths.push(path);
-    }
-
-    let mut path = PathBuilder::new();
-    path.move_to(326.0, 182.0);
-    path.cubic_to(364.0, 184.0, 393.0, 161.0, 402.0, 119.0);
-    path.cubic_to(425.0, 150.0, 424.0, 194.0, 396.0, 218.0);
-    path.cubic_to(379.0, 233.0, 357.0, 238.0, 332.0, 234.0);
-    path.close();
-    if let Some(path) = path.finish() {
-        paths.push(path);
-    }
-
-    let mut path = PathBuilder::new();
-    path.move_to(181.0, 216.0);
-    path.cubic_to(164.0, 199.0, 141.0, 197.0, 125.0, 205.0);
-    path.cubic_to(131.0, 228.0, 149.0, 242.0, 175.0, 240.0);
-    path.close();
-    if let Some(path) = path.finish() {
-        paths.push(path);
-    }
-
-    let mut path = PathBuilder::new();
-    path.move_to(331.0, 216.0);
-    path.cubic_to(348.0, 199.0, 371.0, 197.0, 387.0, 205.0);
-    path.cubic_to(381.0, 228.0, 363.0, 242.0, 337.0, 240.0);
-    path.close();
-    if let Some(path) = path.finish() {
-        paths.push(path);
-    }
-
-    let mut path = PathBuilder::new();
-    path.move_to(256.0, 156.0);
-    path.cubic_to(210.0, 156.0, 177.0, 178.0, 169.0, 212.0);
-    path.cubic_to(162.0, 244.0, 174.0, 273.0, 191.0, 299.0);
-    path.line_to(202.0, 320.0);
-    path.line_to(310.0, 320.0);
-    path.line_to(321.0, 299.0);
-    path.cubic_to(338.0, 273.0, 350.0, 244.0, 343.0, 212.0);
-    path.cubic_to(335.0, 178.0, 302.0, 156.0, 256.0, 156.0);
-    path.close();
-    if let Some(path) = path.finish() {
-        paths.push(path);
-    }
-
-    if let Some(path) = rounded_rect(183.0, 280.0, 329.0, 381.0, 48.0) {
-        paths.push(path);
-    }
+    let mut left = PathBuilder::new();
+    left.move_to(164.0, 199.0);
+    left.cubic_to(105.0, 199.0, 74.0, 157.0, 77.0, 102.0);
+    left.cubic_to(100.0, 131.0, 120.0, 146.0, 157.0, 148.0);
+    left.line_to(179.0, 187.0); left.close();
+    if let Some(path) = left.finish() { paths.push(path); }
+    let mut right = PathBuilder::new();
+    right.move_to(348.0, 199.0);
+    right.cubic_to(407.0, 199.0, 438.0, 157.0, 435.0, 102.0);
+    right.cubic_to(412.0, 131.0, 392.0, 146.0, 355.0, 148.0);
+    right.line_to(333.0, 187.0); right.close();
+    if let Some(path) = right.finish() { paths.push(path); }
+    let mut head = PathBuilder::new();
+    head.move_to(158.0, 176.0);
+    head.cubic_to(187.0, 149.0, 325.0, 149.0, 354.0, 176.0);
+    head.line_to(333.0, 297.0);
+    head.cubic_to(327.0, 344.0, 293.0, 377.0, 256.0, 377.0);
+    head.cubic_to(219.0, 377.0, 185.0, 344.0, 179.0, 297.0);
+    head.close();
+    if let Some(path) = head.finish() { paths.push(path); }
     paths
 }
 
-fn bull_details() -> Vec<tiny_skia::Path> {
+fn bull_details() -> Vec<(tiny_skia::Path, f32)> {
     let mut paths = Vec::new();
-    let mut left_eye = PathBuilder::new();
-    left_eye.move_to(195.0, 234.0);
-    left_eye.cubic_to(207.0, 231.0, 219.0, 234.0, 225.0, 241.0);
-    left_eye.cubic_to(222.0, 250.0, 212.0, 253.0, 203.0, 249.0);
-    left_eye.cubic_to(198.0, 247.0, 195.0, 241.0, 195.0, 234.0);
-    left_eye.close();
-    if let Some(path) = left_eye.finish() {
-        paths.push(path);
-    }
-
-    let mut right_eye = PathBuilder::new();
-    right_eye.move_to(317.0, 234.0);
-    right_eye.cubic_to(305.0, 231.0, 293.0, 234.0, 287.0, 241.0);
-    right_eye.cubic_to(290.0, 250.0, 300.0, 253.0, 309.0, 249.0);
-    right_eye.cubic_to(314.0, 247.0, 317.0, 241.0, 317.0, 234.0);
-    right_eye.close();
-    if let Some(path) = right_eye.finish() {
-        paths.push(path);
-    }
-
-    for (x, y) in [(226.0, 329.0), (286.0, 329.0)] {
-        if let Some(path) = PathBuilder::from_circle(x, y, 10.0) {
-            paths.push(path);
-        }
+    for (x0, y0, x1, y1, width) in [
+        (189.0, 221.0, 221.0, 232.0, 15.0),
+        (323.0, 221.0, 291.0, 232.0, 15.0),
+        (231.0, 318.0, 231.0, 325.0, 13.0),
+        (281.0, 318.0, 281.0, 325.0, 13.0),
+    ] {
+        let mut path = PathBuilder::new();
+        path.move_to(x0, y0); path.line_to(x1, y1);
+        if let Some(path) = path.finish() { paths.push((path, width)); }
     }
     paths
 }

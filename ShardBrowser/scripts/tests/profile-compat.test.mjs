@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
 
+Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Macintosh" }, configurable: true });
+
 const result = await build({
   entryPoints: [process.env.NIUNIU_PROFILE_FORM_SOURCE || new URL("../../src/entities/profile/model/form.ts", import.meta.url).pathname],
   bundle: true, write: false, format: "esm", platform: "node",

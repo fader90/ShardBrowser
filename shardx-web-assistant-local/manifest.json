@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "niuniu",
-  "version": "1.7.79",
-  "description": "Translation, customer profiles, tags, AI, chat export, and local/Docker text-to-speech for WhatsApp Web.",
+  "name": "niuniu · 本地9000",
+  "version": "1.8.5",
+  "description": "本地独立服务 http://10.0.0.22:9000；翻译、AI、资料同步和 VoxCPM2 声音克隆。",
   "permissions": [
     "storage",
     "declarativeNetRequestWithHostAccess"
@@ -22,7 +22,8 @@
     "https://speech.platform.bing.com/*",
     "*://api.msedgeservices.com/*",
     "http://10.0.0.22/*",
-    "https://browser.88honpay.com/*"
+    "https://browser.88honpay.com/*",
+    "https://openapi.aivoiceapi.cn/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -33,6 +34,18 @@
         "https://web.whatsapp.com/*"
       ],
       "js": [
+        "composer-send-guard.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://web.whatsapp.com/*"
+      ],
+      "js": [
+        "image-identity.js",
+        "chat-images.js",
+        "chat-image-loader.js",
         "page-bridge.js"
       ],
       "run_at": "document_start",
@@ -45,10 +58,13 @@
       "js": [
         "deployment-settings.js",
         "floating-tools.js",
+        "image-identity.js",
+        "chat-images.js",
         "chat-export.js",
         "chat-export-floating.js",
         "lame.min.js",
         "audio-codec.js",
+        "voxcpm2.js",
         "voice-manager.js",
         "content.js"
       ],

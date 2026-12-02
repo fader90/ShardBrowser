@@ -262,6 +262,9 @@ jobs:
       - name: Verify license service HTTP behavior
         run: node --test services/license-server/tests/license.test.mjs
 
+      - name: Verify Windows workspace controls and packaging
+        run: npm run test:windows
+
       - name: Verify full desktop lifecycle, data and proxy regression
         env:
           NIUNIU_TEST_MANIFEST: '1'

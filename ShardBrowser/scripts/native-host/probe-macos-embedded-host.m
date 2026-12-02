@@ -27,8 +27,7 @@ int main(int argc, const char *argv[]) {
                 [app terminate:nil];
             }
         }];
-        [window makeKeyAndOrderFront:nil];
-        [app activateIgnoringOtherApps:YES];
+        activateHostWindow(window, window.contentView);
         [app run];
     }
     return 0;

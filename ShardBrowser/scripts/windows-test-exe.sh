@@ -7,9 +7,6 @@ root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
 
 workflow="windows-test-build.yml"
-release_dir="$(dirname "$root_dir")/artifacts/archive/current"
-output_dir="${SHARDX_WINDOWS_OUTPUT_DIR:-$release_dir/packages/desktop/windows}"
-
 for command_name in git gh curl unzip zip python3 shasum tr; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     echo "缺少命令：$command_name" >&2
@@ -18,6 +15,7 @@ for command_name in git gh curl unzip zip python3 shasum tr; do
 done
 
 version="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
+output_dir="${SHARDX_WINDOWS_OUTPUT_DIR:-$(dirname "$root_dir")/artifacts/current/packages/windows/$version}"
 artifact_name="niuniu-$version-windows-x64"
 exe_name="$artifact_name.exe"
 

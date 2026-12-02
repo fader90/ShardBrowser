@@ -1,7 +1,7 @@
 "use strict";
-if (typeof importScripts === "function") importScripts("deployment-settings.js", "sync-client.js", "sync-background.js", "edge-tts-vendor.js", "edge-tts.js", "connection-status.js");
+if (typeof importScripts === "function") importScripts("voxcpm2.js", "deployment-settings.js", "deployment-defaults.js", "sync-client.js", "sync-background.js", "edge-tts-vendor.js", "edge-tts.js", "connection-status.js");
 
-const BACKGROUND_VERSION = "1.7.79";
+const BACKGROUND_VERSION = "1.8.5";
 const TRANSLATION_CACHE_KEY = "shardx.webAssistant.translationCache.v2";
 const TRANSLATION_SERVICE_CONFIG_KEY = "shardx.webAssistant.translationServiceConfig.v1";
 const TRANSLATION_SERVICE_CONFIG_VERSION = 2;
@@ -70,19 +70,25 @@ const DEFAULT_GOOGLE_CLOUD_TTS_VOICE = "es-MX-Neural2-B";
 const DEFAULT_GEMINI_TTS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta";
 const DEFAULT_GOOGLE_CLOUD_TTS_ENDPOINT = "https://texttospeech.googleapis.com/v1";
 const TTS_CONFIG_KEY = "shardx.webAssistant.ttsConfig.v2";
-const TTS_PROVIDERS = ["edge", "gemini", "google-cloud"];
+const TTS_PROVIDERS = ["edge", "gemini", "google-cloud", "voxcpm2"];
+const TTS_PROFILES_KEY = "shardx.webAssistant.ttsProfiles.v1";
+const VOX_TASK_KEY = "shardx.webAssistant.voxTask.v1";
+let voxStarting = false;
+const voxResultPromises = new Map();
+const voxTaskMemory = {};
+let voxTaskWrites = Promise.resolve();
 const TTS_REQUEST_MODES = ["local", "docker"];
 const DEFAULT_TTS_CONFIG = {
   configVersion: 2,
-  requestMode: "local",
-  provider: "edge",
+  requestMode: globalThis.NIUNIU_DEPLOYMENT?.ttsMode || "local",
+  provider: globalThis.NIUNIU_DEPLOYMENT?.ttsProvider || "edge",
   apiKey: "",
-  endpoint: DEFAULT_GEMINI_TTS_ENDPOINT,
-  dockerUrl: "",
-  dockerToken: "",
+  endpoint: globalThis.NIUNIU_DEPLOYMENT?.ttsProvider === "voxcpm2" ? globalThis.ShardXVoxCpm2.DEFAULT_ENDPOINT : DEFAULT_GEMINI_TTS_ENDPOINT,
+  dockerUrl: globalThis.NIUNIU_DEPLOYMENT?.ttsUrl || "",
+  dockerToken: globalThis.NIUNIU_DEPLOYMENT?.ttsUrl ? DEFAULT_DOCKER_AI_TOKEN : "",
   model: DEFAULT_GEMINI_TTS_MODEL,
   geminiGender: "",
-  voice: DEFAULT_EDGE_TTS_VOICE,
+  voice: globalThis.NIUNIU_DEPLOYMENT?.ttsVoice || DEFAULT_EDGE_TTS_VOICE,
   style: "",
   languageCode: "es-MX",
   format: "mp3",
@@ -106,11 +112,17 @@ const GOOGLE_CLOUD_TTS_VOICES = [
 ];
 let aiCacheBackoffUntil = 0;
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener(function assistantMessage(message, _sender, sendResponse) {
   if (!message || typeof message !== "object") return false;
   if (!_sender.url?.startsWith("https://web.whatsapp.com/")) {
     sendResponse({ ok: false, error: "仅接受 WhatsApp Web 页面请求。" });
     return false;
+  }
+  if (globalThis.ShardXDeploymentDefaults && !globalThis.ShardXDeploymentDefaults.ready) {
+    globalThis.ShardXDeploymentDefaults.ensure()
+      .then(() => assistantMessage(message, _sender, sendResponse))
+      .catch(error => sendResponse({ok: false, error: error.message}));
+    return true;
   }
   if (["shardx-sync-connect","shardx-sync-status","shardx-sync-run","shardx-sync-stage","shardx-sync-bootstrap","shardx-backup-stage","shardx-backup-flush","shardx-backup-list","shardx-backup-read","shardx-backup-status","shardx-backup-match"].includes(message.type)) {
     syncPermission(message).then(async prepared=>{const previous=message.type==="shardx-sync-connect"?await syncConnection():null;const result=await handleSyncMessage(prepared);if(previous && typeof noteManualConnectionChange==="function")await noteManualConnectionChange("sync",previous);return result;}).then(result=>sendResponse({ok:true,...result})).catch(error=>sendResponse({ok:false,error:error.message}));
@@ -131,8 +143,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message.type === "shardx-set-tts-config") {
-    setTtsConfig(message.config)
+    setTtsConfig(message.config, message)
       .then(config => sendResponse({ ok: true, config }))
+      .catch(error => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+  if (message.type === "shardx-reset-tts-config") {
+    resetRemoteTtsConfig(message)
+      .then(config => sendResponse({ ok: true, config }))
+      .catch(error => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+  if (["shardx-vox-start", "shardx-vox-result", "shardx-vox-task", "shardx-vox-upload"].includes(message.type)) {
+    handleVoxMessage(message).then(result => sendResponse({ ok: true, ...result }))
       .catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
@@ -355,7 +378,8 @@ function storageLocal() {
   }
 }
 
-function readStorage(key) {
+async function readStorage(key) {
+  await globalThis.ShardXDeploymentDefaults?.ensure();
   const storage = storageLocal();
   if (!storage?.get) return Promise.resolve({});
   return new Promise((resolve) => {
@@ -708,7 +732,7 @@ async function requestJson(url, options, providerLabel) {
       throw new Error(`${providerLabel}返回了无效响应，可能被限流或拦截，请稍后重试。`);
     }
     if (!response.ok) {
-      const detail = data?.error?.message || data?.error?.msg || data?.message || "";
+      const detail = (typeof data?.error === "string" ? data.error : data?.error?.message || data?.error?.msg) || data?.message || "";
       throw new Error(`${providerLabel}请求失败（HTTP ${response.status}）${detail ? `：${detail}` : "。"}`);
     }
     return data;
@@ -856,6 +880,16 @@ function aiHeaders(config) {
   return headers;
 }
 
+function aiNetworkError(label, url, cause) {
+  let endpoint = String(url || "");
+  try { endpoint = new URL(url).origin; } catch (_) {}
+  const error = new Error(`${label}连接失败：无法访问 ${endpoint}。请检查 AI Docker 服务地址和服务状态。`);
+  error.code = "AI_NETWORK";
+  error.url = String(url || "");
+  error.cause = cause;
+  return error;
+}
+
 async function aiJson(url, options, label = "AI 服务") {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 60000);
@@ -870,7 +904,15 @@ async function aiJson(url, options, label = "AI 服务") {
     }
     return data;
   } catch (error) {
-    if (error.name === "AbortError") throw new Error(`${label}请求超时。`);
+    if (error.name === "AbortError") {
+      const timeout = new Error(`${label}请求超时。`);
+      timeout.code = "AI_TIMEOUT";
+      timeout.url = String(url || "");
+      throw timeout;
+    }
+    if (!error.status && /failed to fetch|networkerror|load failed|connection refused|连接失败/i.test(String(error?.message || error))) {
+      throw aiNetworkError(label, url, error);
+    }
     throw error;
   } finally { clearTimeout(timer); }
 }
@@ -879,20 +921,56 @@ function trimUrl(value) { return String(value || "").replace(/\/+$/, ""); }
 
 async function dockerAi(config, route, payload) {
   validateAiConfig(config, route.includes("models") ? "models" : route.includes("audio") ? "audio" : "generate");
-  return aiJson(`${trimUrl(config.aiDockerUrl)}${route}`, {
+  const body = JSON.stringify({...payload,accountId:config.accountId,personalPreferences:config.personalPreferences || {}});
+  const request = (url, token, label) => aiJson(`${trimUrl(url)}${route}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.aiDockerToken}` },
-    body: JSON.stringify({...payload,accountId:config.accountId,personalPreferences:config.personalPreferences || {}}),
-  }, "Docker AI");
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body,
+  }, label);
+  const primaryUrl = trimUrl(config.aiDockerUrl);
+  try {
+    return await request(primaryUrl, config.aiDockerToken, "Docker AI");
+  } catch (error) {
+    if (error?.code !== "AI_NETWORK" || typeof syncConnection !== "function" || typeof syncConfigured !== "function") throw error;
+    const fallback = await syncConnection().catch(() => null);
+    const fallbackUrl = trimUrl(fallback?.url);
+    if (!fallback?.enabled || !syncConfigured(fallback) || !fallbackUrl || fallbackUrl === primaryUrl) throw error;
+    try {
+      return await request(fallbackUrl, fallback.token, "Docker AI 备用服务");
+    } catch (fallbackError) {
+      if (fallbackError?.code === "AI_NETWORK") {
+        let primaryOrigin = primaryUrl;
+        let fallbackOrigin = fallbackUrl;
+        try { primaryOrigin = new URL(primaryUrl).origin; } catch (_) {}
+        try { fallbackOrigin = new URL(fallbackUrl).origin; } catch (_) {}
+        const combined = new Error(`Docker AI 主服务和备用服务均无法连接。主服务：${primaryOrigin}；备用服务：${fallbackOrigin}。`);
+        combined.code = "AI_NETWORK";
+        combined.url = primaryUrl;
+        combined.fallbackUrl = fallbackUrl;
+        combined.cause = fallbackError;
+        throw combined;
+      }
+      throw fallbackError;
+    }
+  }
 }
 
 function normalizeTtsConfig(value) {
   const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-  const provider = TTS_PROVIDERS.includes(source.provider) ? source.provider : "edge";
+  const provider = TTS_PROVIDERS.includes(source.provider) ? source.provider : DEFAULT_TTS_CONFIG.provider;
   const languageCode = String(source.languageCode || "es-MX").trim().slice(0, 40);
   const requestedModel = String(source.model || "").trim().slice(0, 200);
-  const requestedVoice = String(source.voice || "").trim().slice(0, 120);
-  const defaultEndpoint = provider === "google-cloud" ? DEFAULT_GOOGLE_CLOUD_TTS_ENDPOINT : DEFAULT_GEMINI_TTS_ENDPOINT;
+  const defaultVoice = provider === globalThis.NIUNIU_DEPLOYMENT?.ttsProvider && !source.voice
+    ? globalThis.NIUNIU_DEPLOYMENT.ttsVoice : "";
+  const selectableVoices = provider === "voxcpm2"
+    ? source.selectableVoices === true || source.remoteVoiceSettings === true || globalThis.NIUNIU_DEPLOYMENT?.selectableVoices === true
+    : false;
+  const fixedVoice = provider === "voxcpm2" && !selectableVoices
+    ? String(source.fixedVoice || defaultVoice || "").trim().slice(0, 200) : "";
+  const fixedSpeed = provider === "voxcpm2" && Number.isFinite(source.fixedSpeed) && source.fixedSpeed >= 0.5 && source.fixedSpeed <= 2
+    ? Math.round(source.fixedSpeed * 10) / 10 : null;
+  const requestedVoice = String(fixedVoice || source.voice || defaultVoice || "").trim().slice(0, provider === "voxcpm2" ? 200 : 120);
+  const defaultEndpoint = provider === "voxcpm2" ? globalThis.ShardXVoxCpm2.DEFAULT_ENDPOINT : provider === "google-cloud" ? DEFAULT_GOOGLE_CLOUD_TTS_ENDPOINT : DEFAULT_GEMINI_TTS_ENDPOINT;
   const sourceEndpoint = String(source.endpoint || "").trim().replace(/\/+$/, "");
   const endpoint = sourceEndpoint
     && !((provider === "google-cloud" && sourceEndpoint === DEFAULT_GEMINI_TTS_ENDPOINT)
@@ -908,13 +986,18 @@ function normalizeTtsConfig(value) {
     ...DEFAULT_TTS_CONFIG,
     ...source,
     configVersion: 2,
+    ...(provider === "voxcpm2" ? {
+      fixedVoice, fixedVoiceName: String(source.fixedVoiceName || (fixedVoice === globalThis.NIUNIU_DEPLOYMENT?.ttsVoice ? globalThis.NIUNIU_DEPLOYMENT.ttsVoiceName : "") || "").trim().slice(0, 100), fixedSpeed: null,
+      selectableVoices,
+      vox: globalThis.ShardXVoxCpm2.normalize({ speed: fixedSpeed ?? 1.2, ...source.vox }),
+    } : {}),
     requestMode: TTS_REQUEST_MODES.includes(source.requestMode) ? source.requestMode : DEFAULT_TTS_CONFIG.requestMode,
     provider,
     apiKey: String(source.apiKey || "").trim(),
     apiKeySource: String(source.apiKeySource || "").trim(),
     endpoint,
-    dockerUrl: String(source.dockerUrl || "").trim().replace(/\/+$/, ""),
-    dockerToken: String(source.dockerToken || "").trim(),
+    dockerUrl: String(source.dockerUrl ?? DEFAULT_TTS_CONFIG.dockerUrl).trim().replace(/\/+$/, ""),
+    dockerToken: String(source.dockerToken ?? DEFAULT_TTS_CONFIG.dockerToken).trim(),
     model,
     geminiGender,
     voice,
@@ -947,6 +1030,7 @@ function normalizeGoogleCloudVoice(value, languageCode) {
 }
 
 function normalizeTtsVoice(provider, value, languageCode) {
+  if (provider === "voxcpm2") return String(value || "").trim().slice(0, 200);
   if (provider === "google-cloud") return normalizeGoogleCloudVoice(value, languageCode);
   if (provider === "gemini") {
     return GEMINI_TTS_VOICES.some(([name]) => name === value) ? value : DEFAULT_GEMINI_TTS_VOICE;
@@ -960,30 +1044,130 @@ function publicTtsConfig(config, extra = {}) {
   return {
     ...publicValue,
     apiKeySource: value.apiKey ? (value.apiKeySource || "tts") : "",
-    hasApiKey: Boolean(value.apiKey),
+    hasApiKey: value.requestMode === "docker" ? Boolean(value.hasApiKey) : Boolean(value.apiKey),
     hasDockerToken: Boolean(value.dockerToken),
     ...extra,
   };
 }
 
+let localVoiceImport;
+async function importLocalVoiceConfig() {
+  if (globalThis.NIUNIU_DEPLOYMENT?.ttsMode === "docker") return;
+  if (!chrome.runtime.getURL) return;
+  if (!localVoiceImport) {
+    localVoiceImport = (async () => {
+      let source;
+      try {
+        const response = await fetch(chrome.runtime.getURL("voice-local-config.json"));
+        if (!response.ok) return;
+        source = await response.json();
+      } catch (_) { return; }
+      // This optional file belongs to the local installation, never the release ZIP.
+      if (!source || source.provider !== "voxcpm2" || !source.revision
+        || typeof source.apiKey !== "string" || !source.apiKey.trim()
+        || typeof source.voice !== "string" || !source.voice.trim()
+        || source.endpoint !== globalThis.ShardXVoxCpm2.DEFAULT_ENDPOINT) return;
+      const marker = "shardx.webAssistant.localVoiceImport.v1";
+      const revision = String(source.revision).slice(0, 100);
+      if (await readStorage(marker) === revision) return;
+      const next = normalizeTtsConfig({
+        provider: "voxcpm2", requestMode: "local", endpoint: source.endpoint,
+        apiKey: source.apiKey, voice: source.voice, vox: source.vox,
+        fixedVoice: source.fixedVoice, fixedVoiceName: source.fixedVoiceName, fixedSpeed: source.fixedSpeed,
+      });
+      globalThis.ShardXVoxCpm2.validate(next.vox);
+      const current = normalizeTtsConfig(await readStorage(TTS_CONFIG_KEY));
+      const profiles = await readStorage(TTS_PROFILES_KEY) || {};
+      await new Promise((resolve, reject) => chrome.storage.local.set({
+        [TTS_CONFIG_KEY]: next,
+        [TTS_PROFILES_KEY]: { ...profiles, [current.provider]: current, voxcpm2: next },
+        [marker]: revision,
+      }, () => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()));
+    })().catch(error => { localVoiceImport = null; throw error; });
+  }
+  await localVoiceImport;
+}
+
 async function getLocalTtsConfig() {
+  await globalThis.ShardXDeploymentDefaults?.ensure();
+  await importLocalVoiceConfig();
   return normalizeTtsConfig(await readStorage(TTS_CONFIG_KEY));
 }
 
-async function setTtsConfig(value) {
+async function setTtsConfig(value, message = {}) {
   const current = await getLocalTtsConfig();
   const source = value && typeof value === "object" ? value : {};
-  const providerChanged = TTS_PROVIDERS.includes(source.provider) && source.provider !== current.provider;
-  const next = normalizeTtsConfig({
-    ...current,
-    ...source,
-    format: providerChanged && source.provider !== "gemini" && !Object.prototype.hasOwnProperty.call(source, "format")
-      ? "mp3" : source.format ?? current.format,
-    // An empty password field means "keep the existing local secret".
-    apiKey: String(source.apiKey || "").trim() || current.apiKey,
+  const profiles = await readStorage(TTS_PROFILES_KEY) || {};
+  const provider = TTS_PROVIDERS.includes(source.provider) ? source.provider : current.provider;
+  const previous = provider === current.provider ? current : (profiles[provider] || { provider, endpoint: "", voice: "" });
+  const selectableVox = provider === "voxcpm2" && (
+    source.selectableVoices === true
+    || source.remoteVoiceSettings === true
+    || globalThis.NIUNIU_DEPLOYMENT?.selectableVoices === true
+    || (source.voice && source.voice !== previous.fixedVoice)
+  );
+  let next = normalizeTtsConfig({
+    ...previous, ...source, provider,
+    ...(selectableVox ? {
+      fixedVoice: "", fixedVoiceName: "", fixedSpeed: null, selectableVoices: true,
+    } : {}),
+    apiKey: String(source.apiKey || "").trim() || previous.apiKey || "",
     dockerToken: String(source.dockerToken || "").trim() || current.dockerToken,
   });
-  await writeStorage(TTS_CONFIG_KEY, next);
+  if (next.provider === "voxcpm2") {
+    if (next.requestMode === "local") {
+      globalThis.ShardXVoxCpm2.baseUrl(next.endpoint);
+      // Drafts without an emotion file can be saved before uploading it.
+      const vox = next.vox;
+      globalThis.ShardXVoxCpm2.validate({ ...vox, genre: vox.genre === 2 && !vox.emotionPath ? 0 : vox.genre });
+      const origins = globalThis.ShardXVoxCpm2.origins(vox.audioOrigins, next.endpoint);
+      for (const origin of origins) await dockerServicePermission("docker", origin, "VoxCPM2");
+    }
+  }
+  if (next.requestMode === "docker") {
+    const connection = await ttsDockerConnection(next);
+    next.dockerUrl = connection.url || "";
+    next.dockerToken = connection.token || "";
+    await dockerServicePermission("docker", next.dockerUrl, "语音 Docker");
+    if (next.provider === "voxcpm2") {
+      const { audioOrigins: _origins, ...vox } = next.vox;
+      const saved = await voxDocker(next, "/v1/tts/config", { config: { voice: next.voice, vox } }, message);
+      next = normalizeTtsConfig({ ...next, ...saved.config });
+    }
+  }
+  // One atomic storage write keeps the active configuration and provider profiles consistent.
+  await new Promise((resolve, reject) => chrome.storage.local.set({
+    [TTS_CONFIG_KEY]: next,
+    [TTS_PROFILES_KEY]: { ...profiles, [current.provider]: current, [next.provider]: next },
+  }, () => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()));
+  return publicTtsConfig(next);
+}
+
+async function resetRemoteTtsConfig(message = {}) {
+  const current = await getLocalTtsConfig();
+  if (current.requestMode !== "docker" || current.provider !== "voxcpm2") {
+    throw new Error("恢复后台默认仅适用于 Docker VoxCPM2 配置。");
+  }
+  const connection = await ttsDockerConnection(current);
+  if (!connection.url || !connection.token) throw new Error("Docker 语音服务地址或令牌未配置。");
+  const response = await voxDocker(
+    { ...current, dockerUrl: connection.url, dockerToken: connection.token },
+    "/v1/tts/config",
+    { config: { reset: true } },
+    message,
+  );
+  const next = normalizeTtsConfig({
+    ...current,
+    ...response.config,
+    requestMode: "docker",
+    dockerUrl: connection.url,
+    dockerToken: connection.token,
+  });
+  const profiles = await readStorage(TTS_PROFILES_KEY) || {};
+  await new Promise((resolve, reject) => chrome.storage.local.set({
+    [TTS_CONFIG_KEY]: next,
+    [TTS_PROFILES_KEY]: { ...profiles, voxcpm2: next },
+  }, () => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()));
   return publicTtsConfig(next);
 }
 
@@ -1000,6 +1184,7 @@ function remoteTtsFields(value = {}) {
     speakingRate: ai.ttsSpeakingRate,
     pitch: ai.ttsPitch,
     volumeGainDb: ai.ttsVolumeGainDb,
+    vox: ai.ttsVox,
   };
   return Object.fromEntries(Object.entries(fields).filter(([, item]) => item !== undefined && item !== null));
 }
@@ -1013,24 +1198,25 @@ async function effectiveTtsConfig(message = {}) {
     }
   }
   if (local.requestMode !== "docker") return local;
-  if (typeof syncConnection === "function") {
+  const connection = await ttsDockerConnection(local);
+  const remote = { ...local, dockerUrl: connection.url || "", dockerToken: connection.token || "" };
+  if (connection.url && connection.token) {
     try {
-      const connection = await syncConnection();
-      if (connection.enabled && connection.url && connection.token && message.accountId) {
-        const accountId = syncAccount(message.accountId);
-        const effective = await syncFetch(connection, "/v1/config", { accountId });
-        return normalizeTtsConfig({
-          ...local,
-          ...remoteTtsFields(effective.config?.ai),
-          requestMode: "docker",
-          dockerUrl: connection.url,
-          dockerToken: connection.token,
-          runtimeConfigVersion: effective.version || "",
-        });
-      }
-    } catch (_) {
-      // Keep the local Docker endpoint so the actual request can report a useful error.
+      // Read the server's current hot configuration on every load. The server
+      // owns defaults; account preferences returned by it remain selectable.
+      const result = await voxDocker(remote, "/v1/tts/config", {}, message);
+      return normalizeTtsConfig({ ...remote, ...result.config, requestMode: "docker" });
+    } catch (error) {
+      if (local.provider === "voxcpm2") throw new Error(`远程语音配置读取失败，请确认服务端已更新至 1.6.52：${error.message}`);
     }
+  }
+  try {
+    if (connection.url && connection.token) {
+      const effective = await syncFetch(connection, "/v1/config", { accountId: message.accountId ? syncAccount(message.accountId) : "" });
+      return normalizeTtsConfig({ ...local, ...remoteTtsFields(effective.config?.ai), requestMode: "docker", dockerUrl: connection.url, dockerToken: connection.token, runtimeConfigVersion: effective.version || "" });
+    }
+  } catch (_) {
+    // The request itself reports transport/authentication failures, never switches providers.
   }
   return local;
 }
@@ -1043,7 +1229,7 @@ function validateTtsConfig(config) {
     return;
   }
   if (config.provider === "edge") return;
-  if (!config.apiKey) throw new Error(`${config.provider === "gemini" ? "Gemini" : "Google Cloud TTS"} 本地模式需要填写 API Key。`);
+  if (!config.apiKey) throw new Error(`${config.provider === "voxcpm2" ? "VoxCPM2" : config.provider === "gemini" ? "Gemini" : "Google Cloud TTS"} 本地模式需要填写 API Key。`);
   validateHttpUrl(config.endpoint, "TTS API 地址");
 }
 
@@ -1113,6 +1299,10 @@ async function generateGoogleCloudTtsDirect(config, text) {
 async function listTtsVoices(message = {}) {
   const config = await effectiveTtsConfig(message);
   if (config.provider === "edge") return globalThis.ShardXEdgeTts.listVoices(message.refresh === true);
+  if (config.provider === "voxcpm2") {
+    if (config.requestMode === "docker") return voxDocker(config, "/v1/tts/voices", {}, message);
+    return voxClient(config).voices();
+  }
   const source = config.provider === "gemini" ? GEMINI_TTS_VOICES : GOOGLE_CLOUD_TTS_VOICES;
   return { voices: source.map(([ShortName, displayName, Gender]) => ({ ShortName, Locale: config.provider === "gemini" ? "多语言" : config.languageCode, Gender: config.provider === "gemini" ? (Gender || "") : "", displayName })) };
 }
@@ -1123,6 +1313,7 @@ async function getTtsConfig(message = {}) {
   const extra = config.requestMode === "docker" ? { sourceLabel: "Docker 热配置" } : { sourceLabel: "本地配置" };
   return publicTtsConfig(config, {
     ...extra,
+    providerProfiles: Object.fromEntries(Object.entries(await readStorage(TTS_PROFILES_KEY) || {}).filter(([key]) => TTS_PROVIDERS.includes(key)).map(([key, value]) => [key, publicTtsConfig(value)])),
     localConfig: publicTtsConfig(local),
     runtimeConfigVersion: config.runtimeConfigVersion || "",
     localRequestMode: local.requestMode,
@@ -1134,6 +1325,7 @@ async function generateTts(message) {
   const text = String(message.text || "").trim();
   if (!text) throw new Error("请输入要朗读的文字。");
   validateTtsConfig(config);
+  if (config.provider === "voxcpm2") throw new Error("VoxCPM2 请使用异步任务生成入口。");
   if (config.provider === "edge") return globalThis.ShardXEdgeTts.generate({ ...message, voice: message.voice || config.voice });
   const payload = {
     provider: config.provider,
@@ -1460,4 +1652,98 @@ async function handleAiControlMessage(message) {
     return { result };
   }
   return {};
+}
+
+// VoxCPM2 calls are deliberately short-lived; the durable task survives MV3 worker restarts.
+async function ttsDockerConnection(config) {
+  if (config.dockerUrl) return { enabled: true, url: config.dockerUrl, token: config.dockerToken };
+  return typeof syncConnection === "function" ? syncConnection() : {};
+}
+function voxClient(config) {
+  validateTtsConfig(config);
+  return globalThis.ShardXVoxCpm2.createClient({ endpoint: config.endpoint, apiKey: config.apiKey, audioOrigins: config.vox?.audioOrigins,
+    permission: async origin => {
+      const declared = chrome.runtime.getManifest().host_permissions || [];
+      if (declared.includes(origin + "/*")) return;
+      if (!await chrome.permissions.contains({ origins: [origin + "/*"] })) throw new Error("该音频或 API 域名未授权，请重新保存语音配置并授予访问权限。");
+    },
+  });
+}
+async function voxDocker(config, route, body, message) {
+  const connection = await ttsDockerConnection(config);
+  validateTtsConfig({ ...config, dockerUrl: connection.url, dockerToken: connection.token });
+  const result = await aiJson(`${trimUrl(connection.url)}${route}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${connection.token}` }, body: JSON.stringify({ ...body, accountId: message.accountId || "" }) }, "VoxCPM2 Docker");
+  if (!result?.ok) throw new Error(result?.error || "Docker 语音请求失败。");
+  return result;
+}
+async function voxScope(config, accountId) {
+  // Hash credentials, never return or write them into task metadata or the page.
+  const connection = config.requestMode === "docker" ? await ttsDockerConnection(config) : null;
+  const value = JSON.stringify([accountId || "", config.requestMode, connection?.url || config.endpoint, connection?.token || config.apiKey]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
+}
+async function handleVoxMessage(message) {
+  const config = await effectiveTtsConfig(message);
+  if (config.provider !== "voxcpm2") return message.type === "shardx-vox-task" ? { task: null } : Promise.reject(new Error("请先选择并保存 VoxCPM2 服务。"));
+  const scope = await voxScope(config, message.accountId);
+  const tasks = await readVoxTasks() || {};
+  let task = voxTaskMemory[scope] || tasks[scope] || null;
+  if (message.type === "shardx-vox-task") {
+    if (!task && config.requestMode === "docker") {
+      const recovered = await voxDocker(config, "/v1/tts/task", {}, message);
+      if (recovered.task) {
+        task = { ...recovered.task, status: 1 };
+        voxTaskMemory[scope] = task;
+        await mutateVoxTasks(scope, task);
+      }
+    }
+    return { task };
+  }
+  if (message.type === "shardx-vox-upload") {
+    const upload = { kind: message.kind, base64: message.base64, filename: message.filename, name: message.name, describe: message.describe };
+    return config.requestMode === "docker" ? voxDocker(config, "/v1/tts/upload", upload, message) : voxClient(config).upload(upload);
+  }
+  if (message.type === "shardx-vox-start") {
+    if (voxStarting) throw new Error("任务正在提交，请勿重复点击。");
+    if (task) return { task, resumed: true };
+    voxStarting = true;
+    try {
+      const text = String(message.text || "").trim();
+      globalThis.ShardXVoxCpm2.payload(config.vox, text, config.voice);
+      const result = config.requestMode === "docker" ? await voxDocker(config, "/v1/tts/start", { text }, message) : await voxClient(config).start(config.vox, text, config.voice);
+      const pending = { taskId: result.taskId, text: result.text || text, voice: result.voice || config.voice, createdAt: result.createdAt || Date.now(), status: 1 };
+      voxTaskMemory[scope] = pending;
+      try { await mutateVoxTasks(scope, pending); }
+      catch (_) { throw new Error(`任务 ${pending.taskId} 已创建，但本地任务记录写入失败。请勿重新生成；保持本页并继续查询。`); }
+      return { task: pending };
+    } finally { voxStarting = false; }
+  }
+  if (!task) throw new Error("当前连接没有待查询的 VoxCPM2 任务。");
+  if (voxResultPromises.has(scope)) return voxResultPromises.get(scope);
+  const pendingResult = (async () => {
+    const result = config.requestMode === "docker" ? await voxDocker(config, "/v1/tts/result", { taskId: task.taskId }, message) : await voxClient(config).result(task.taskId);
+    if (result.status !== 1) {
+      await mutateVoxTasks(scope, null);
+      delete voxTaskMemory[scope];
+    }
+    return { ...result, voice: task.voice, provider: "voxcpm2" };
+  })();
+  voxResultPromises.set(scope, pendingResult);
+  try { return await pendingResult; } finally { voxResultPromises.delete(scope); }
+}
+function mutateVoxTasks(scope, task) {
+  const write = voxTaskWrites.catch(() => {}).then(async () => {
+    const tasks = { ...await readVoxTasks() };
+    if (task) tasks[scope] = task;
+    else delete tasks[scope];
+    const sorted = Object.fromEntries(Object.entries(tasks).sort((a, b) => b[1].createdAt - a[1].createdAt));
+    await new Promise((resolve, reject) => chrome.storage.local.set({ [VOX_TASK_KEY]: sorted }, () => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve()));
+  });
+  voxTaskWrites = write;
+  return write;
+}
+
+function readVoxTasks() {
+  return new Promise((resolve, reject) => chrome.storage.local.get(VOX_TASK_KEY, result => chrome.runtime.lastError ? reject(new Error("本地任务记录读取失败，请恢复存储后继续查询。")) : resolve(result?.[VOX_TASK_KEY] || {})));
 }

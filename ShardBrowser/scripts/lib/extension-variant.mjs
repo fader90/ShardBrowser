@@ -4,17 +4,11 @@ import path from "node:path";
 import ts from "typescript";
 
 export const variants = Object.freeze({
-  "lan-10": {
-    translationUrl: "http://10.0.0.22:8999",
-    aiUrl: "http://10.0.0.22:8999",
-    syncUrl: "https://browser.88honpay.com",
-    hosts: ["http://10.0.0.22/*", "https://browser.88honpay.com/*"],
-  },
-  "lan-192": {
-    translationUrl: "http://192.168.9.22:18999",
-    aiUrl: "http://192.168.9.22:18999",
-    syncUrl: "https://fjniu.88honpay.com",
-    hosts: ["http://192.168.9.22/*", "https://fjniu.88honpay.com/*"],
+  "local-9000": {
+    translationUrl: "http://10.0.0.22:9000",
+    aiUrl: "http://10.0.0.22:9000",
+    syncUrl: "http://10.0.0.22:9000",
+    hosts: ["http://10.0.0.22/*"],
   },
 });
 
@@ -45,7 +39,7 @@ function literalValue(node) {
 /** Parse JSON or JS literal defaults without evaluating code or exposing tokens. */
 export async function inspectExtension(directory, variant) {
   const expected = variants[variant];
-  if (!expected) throw new Error("Choose an explicit deployment variant: lan-10 or lan-192");
+  if (!expected) throw new Error("Choose the explicit deployment variant: local-9000");
   const manifest = JSON.parse(await readFile(path.join(directory, "manifest.json"), "utf8"));
   const settings = await readFile(path.join(directory, "deployment-settings.js"), "utf8");
   const match = settings.match(/globalThis\.NIUNIU_DEPLOYMENT\s*=\s*Object\.freeze\(\s*(\{[\s\S]*\})\s*\)\s*;?\s*$/);
@@ -64,8 +58,9 @@ export async function inspectExtension(directory, variant) {
   for (const host of expected.hosts) {
     if (!hosts.includes(host)) throw new Error(`Extension is missing required site permission for deployment ${variant}`);
   }
-  const other = variants[variant === "lan-10" ? "lan-192" : "lan-10"];
-  if (other.hosts.some((host) => hosts.includes(host))) throw new Error("Extension mixes site permissions from two deployment variants");
+  if (hosts.some(host => /192\.168\./.test(host) || host.includes("fjniu."))) {
+    throw new Error("Extension mixes retired deployment permissions with local services");
+  }
   if (!manifest.version || manifest.manifest_version !== 3) throw new Error("Expected a versioned Manifest V3 extension");
   const files = {};
   const entries = await readdir(directory, { withFileTypes: true });

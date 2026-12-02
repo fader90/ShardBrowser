@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "niuniu 浏览器提醒",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "permissions": [
     "storage",
     "alarms",

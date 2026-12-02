@@ -1,5 +1,7 @@
 //! Product licensing is enforced at the common Rust launch boundary. It never
 //! touches Chromium, profile data, or already-running processes.
+mod transport;
+use transport::Transport;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use aes_gcm::{aead::{Aead, KeyInit}, Aes256Gcm, Nonce};
 use base64::Engine;
@@ -540,26 +542,20 @@ async fn request(
     body: serde_json::Value,
     trigger: &str,
 ) -> Result<Reply> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = Transport::new(Duration::from_secs(12))?;
     let value = request_value(&client, server, endpoint, &body, trigger).await?;
     serde_json::from_value(value).context("授权服务响应无效 / Invalid server response")
 }
 
 async fn request_value(
-    client: &reqwest::Client,
+    client: &Transport,
     server: &str,
     endpoint: &str,
     body: &serde_json::Value,
     trigger: &str,
 ) -> Result<serde_json::Value> {
     let mut response = client
-        .post(format!("{server}/{endpoint}"))
-        .header("X-License-Trigger", trigger)
-        .json(body)
-        .send()
+        .post(format!("{server}/{endpoint}"), body, trigger)
         .await
         .map_err(|_| service_unavailable())?;
     let status = response.status();
@@ -602,8 +598,6 @@ fn is_unsupported_quick_check(endpoint: &str, status: reqwest::StatusCode) -> bo
         )
 }
 
-static QUICK_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-
 pub async fn check_network_config_now() -> Result<bool> {
     let _lock = NETWORK.lock().await;
     let (server, body, nonce) = {
@@ -621,13 +615,8 @@ pub async fn check_network_config_now() -> Result<bool> {
         });
         (server, body, nonce)
     };
-    let client = QUICK_CLIENT.get_or_init(|| reqwest::Client::builder()
-        .connect_timeout(Duration::from_millis(500))
-        .timeout(Duration::from_millis(900))
-        .pool_idle_timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build().expect("quick license client configuration is valid"));
-    let response = request_value(client, &server, "v1/network-config/check", &body, "quick").await?;
+    let client = Transport::new(Duration::from_secs(4))?;
+    let response = request_value(&client, &server, "v1/network-config/check", &body, "quick").await?;
     if response.get("updated").and_then(serde_json::Value::as_bool) != Some(true) { return Ok(false); }
     let certificate = response.get("certificate").and_then(serde_json::Value::as_str)
         .ok_or_else(|| anyhow!("Invalid quick network configuration response"))?;
@@ -906,13 +895,9 @@ pub async fn license_refresh(server: Option<String>) -> Result<Status, String> {
 pub async fn license_ping(server: String) -> Result<(), String> {
     async fn ping(server: String) -> Result<()> {
         let server = server_url(&server)?;
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let client = Transport::new(Duration::from_secs(5))?;
         let response = client
             .get(format!("{server}/health"))
-            .send()
             .await
             .map_err(|_| service_unavailable())?;
         ensure!(

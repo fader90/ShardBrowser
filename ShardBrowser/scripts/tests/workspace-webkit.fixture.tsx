@@ -21,6 +21,8 @@ const profiles = records.map((record) => ({
   id: record._meta.id, name: record.name, tags: [], folder: "", proxy_id: null, pinned: false, extensions: [],
 }));
 globalThis.__workspaceInvoke = async (command, args) => {
+  if (command === "profile_accounts_get" || command === "profile_accounts_list") return [];
+  if (command === "profile_accounts_validate" || command === "profile_accounts_save") return null;
   if (command === "profile_get") return structuredClone(records.find((record) => record._meta.id === args.id));
   if (command === "profile_list") return profiles;
   if (command === "proxy_list" || command === "fingerprint_list" || command === "extension_list" || command === "gpu_compat_report") return [];
@@ -50,26 +52,89 @@ const click = async (element: HTMLElement) => {
   assert(element, "action target exists");
   element.scrollIntoView({ block: "center" });
   await pause();
-  assert(hit(element), `action is visible and receives pointer input: ${element.textContent}`);
+  const rect = element.getBoundingClientRect();
+  const receiver = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  assert(hit(element), `action is visible and receives pointer input: ${element.textContent}; `
+    + `rect=${JSON.stringify({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })}; `
+    + `receiver=${receiver?.tagName}.${(receiver as HTMLElement | null)?.className}`);
   element.click();
   await pause();
 };
 const check = (name: string) => checks.push(name);
 useLang.getState().setLang("en");
+useWorkspace.getState().updateLayout({ header: true, footer: true });
 const root = createRoot(document.getElementById("root")!);
 function Frame() {
   const { layout, focused } = useWorkspace();
-  return <ThemeProvider><AppShell navigationHidden={focused || !layout.navigation} focused={focused}><WorkspacePage /></AppShell><ConfirmHost /><ToastHost /></ThemeProvider>;
+  return <ThemeProvider><AppShell navigationHidden={focused || !layout.navigation} focused={focused} headerHidden={!layout.header}><WorkspacePage /></AppShell><ConfirmHost /><ToastHost /></ThemeProvider>;
 }
 root.render(<Frame />);
 
 (async () => {
-  await until(() => !!button("Full environment settings"), "workspace did not load");
+  await until(() => !!document.querySelector(".ws-account"), "workspace did not load");
+  phase = "focused-layout-controls";
+  const regionControl = (label: string) => [...document.querySelectorAll(".ws-layout-menu label")]
+    .find(element => element.textContent === label)?.querySelector<HTMLInputElement>("input");
+  const openLayout = async () => {
+    document.querySelector<HTMLDetailsElement>(".ws-layout-control")!.open = true;
+    await pause();
+  };
+  await openLayout();
+  assert(!regionControl("Header")!.checked && !regionControl("Footer")!.checked,
+    "layout switches show effective visibility in focus mode");
+  await click(regionControl("Header")!);
+  assert(!useWorkspace.getState().focused && !!document.querySelector(".ws-actions"),
+    "one toolbar click exits focus and renders its actions");
+  assert(!document.querySelector(".ws-bottom-bar"), "enabling the header keeps the hidden footer closed");
+  // AppShell reparents its compact frame when focus changes; use the live menu.
+  await openLayout();
+  await click(regionControl("Footer")!);
+  assert(!!document.querySelector(".ws-bottom-bar"), "one footer click renders account and theme controls");
+  document.querySelector<HTMLDetailsElement>(".ws-layout-control")!.open = false;
+  await pause();
+  check("focus layout switches match visible regions and enable each region on the first click");
+  phase = "persistent-account-control";
+  const accountToggle = () => document.querySelector<HTMLButtonElement>(".ws-account-toggle")!;
+  assert(hit(accountToggle()), "account control is visible before launching a browser");
+  await click(accountToggle());
+  assert(!document.querySelector(".ws-accounts"), "account control collapses the panel");
+  assert(accountToggle().getAttribute("aria-expanded") === "false" && hit(accountToggle()), "collapsed account control stays visible");
+  await click(accountToggle());
+  assert(!!document.querySelector("#ws-account-panel"), "account control reopens the panel");
+  assert(!useWorkspace.getState().focused, "home returns to management when reopening accounts");
+  assert(document.querySelector(".ws-bottom-bar") && document.querySelector(".ws-content-heading") && !document.querySelector(".app-shell-header"), "management restores its compact toolbar without the removed title strip");
+  await click(accountToggle());
+  assert(!document.querySelector(".ws-accounts") && hit(accountToggle()), "focus mode keeps the account control reachable");
+  await click(accountToggle());
+  assert(!!document.querySelector(".ws-accounts") && !useWorkspace.getState().focused, "home expands accounts and returns to management");
+  check("fixed account control collapses and reopens profiles before launch and from focus mode");
   const trigger = button("Full environment settings")!;
   trigger.focus();
   await click(trigger);
   await until(() => !!dialog()?.querySelector("input"), "editor did not open");
-  assert(document.querySelector<HTMLSelectElement>('select[aria-label="Quick account switch"]')?.disabled, "account switching must be disabled during edit");
+  assert(document.querySelector<HTMLButtonElement>('button[aria-label="Quick account switch"]')?.disabled, "account switching must be disabled during edit");
+  phase = "desktop-settings-grid";
+  const desktopEditor = dialog();
+  const desktopGrid = desktopEditor.querySelector<HTMLElement>(".inline-editor > .grid")!;
+  const desktopTracks = getComputedStyle(desktopGrid).gridTemplateColumns.trim().split(/\s+/);
+  assert(desktopTracks.length === 2, `environment settings use two readable columns on desktop, got ${desktopTracks.length}`);
+  const desktopEditorRect = desktopEditor.getBoundingClientRect();
+  const groups = [...desktopGrid.children] as HTMLElement[];
+  for (const group of groups) {
+    const groupRect = group.getBoundingClientRect();
+    assert(groupRect.left >= desktopEditorRect.left && groupRect.right <= desktopEditorRect.right,
+      `environment setting group stays inside the drawer: ${group.className}`);
+  }
+  const detachedControl = [...desktopGrid.querySelectorAll<HTMLElement>("input, textarea, [role=combobox]")]
+    .find((control) => {
+      const group = control.closest<HTMLElement>(".inline-editor > .grid > div");
+      if (!group) return true;
+      const controlRect = control.getBoundingClientRect();
+      const groupRect = group.getBoundingClientRect();
+      return controlRect.left < groupRect.left - 1 || controlRect.right > groupRect.right + 1;
+    });
+  assert(!detachedControl, `settings control must remain aligned under its own field group: ${detachedControl?.outerHTML}`);
+  check("desktop environment settings keep labels and dropdowns in readable aligned columns");
   phase = "select-portal";
   const cpu = [...dialog().querySelectorAll<HTMLButtonElement>("button[aria-haspopup=listbox]")].find((element) => element.previousElementSibling?.textContent === "CPU cores (fingerprint)");
   assert(cpu, "CPU field exists");
@@ -129,11 +194,56 @@ root.render(<Frame />);
   await until(() => window.innerWidth === 760, "native resize did not reach WebKit");
   assert(document.documentElement.scrollWidth <= window.innerWidth, "minimum-size workspace must not overflow horizontally");
   assert(hit(document.querySelector(".ws-dock")!), "account switch and layout dock remain visible");
+  await click(accountToggle());
+  assert(!document.querySelector(".ws-accounts") && hit(accountToggle()), "collapsed account control remains reachable at 760x600");
+  await click(accountToggle());
+  assert(!!document.querySelector(".ws-accounts"), "account panel reopens at 760x600");
   check("native 760x600 resize preserves visible workspace controls");
+  phase = "compact-account-controls";
+  const segments = [...document.querySelectorAll<HTMLButtonElement>(".ws-account-status button")];
+  for (const segment of segments) assert(hit(segment), "all account status segments receive pointer input at minimum width");
+  const folderSelect = document.querySelector<HTMLButtonElement>(".ws-account-folder button[aria-haspopup='listbox']")!;
+  assert(hit(folderSelect) && folderSelect.textContent?.includes("All folders"), "folder picker is visible and reachable");
+  await click(folderSelect);
+  const folderMenu = document.querySelector<HTMLElement>("[role=listbox]")!;
+  assert(folderMenu && hit([...folderMenu.querySelectorAll("button")].find(button => button.textContent?.includes("Unfiled"))!),
+    "folder choices use the accessible portal menu");
+  await click([...folderMenu.querySelectorAll("button")].find(button => button.textContent?.includes("Unfiled"))!);
+  assert(document.querySelector(".ws-account-folder button[aria-haspopup='listbox']")?.textContent?.includes("Unfiled"),
+    "folder selection updates the trigger");
+  await click(segments[1]);
+  assert(document.querySelectorAll(".ws-account").length === 0, "running segment filters the real account list");
+  await click(document.querySelector<HTMLButtonElement>(".ws-account-empty button")!);
+  assert(document.querySelectorAll(".ws-account").length === 2, "empty-state reset restores accounts");
+  for (const control of document.querySelectorAll(".ws-account-row-actions button")) assert(hit(control), "selected account actions fit within the panel");
+  await click(document.querySelector<HTMLButtonElement>(".ws-management-trigger")!);
+  await until(() => !!document.querySelector(".ws-management-dialog[open]"), "management menu did not open at minimum size");
+  for (const control of document.querySelectorAll(".ws-management-dialog .app-nav-item")) assert(hit(control), "every management option fits at minimum size");
+  await click(document.querySelector<HTMLButtonElement>(".ws-management-heading button")!);
+  check("760x600 account filters, empty-state reset, selected-account actions and integrated management receive pointer input");
+
+  phase = "narrow-settings-grid";
+  await click(button("Full environment settings")!);
+  await until(() => !!dialog()?.querySelector(".inline-editor > .grid"), "environment settings grid did not reopen");
+  const editor = dialog();
+  const editorGrid = editor.querySelector<HTMLElement>(".inline-editor > .grid")!;
+  assert(getComputedStyle(editorGrid).gridTemplateColumns.trim().split(/\s+/).length === 1,
+    "settings switch to a single aligned column at the minimum window width");
+  const editorRect = editor.getBoundingClientRect();
+  const overflowingControl = [...editor.querySelectorAll<HTMLElement>("input, textarea, [role=combobox]")]
+    .find((control) => {
+      const rect = control.getBoundingClientRect();
+      return rect.left < editorRect.left || rect.right > editorRect.right;
+    });
+  assert(!overflowingControl, "settings labels and controls stay aligned within the editor surface");
+  check("environment setting controls remain aligned at minimum window width");
+  useProfile.getState().cancelEdit();
+  await until(() => !dialog(), "environment settings did not close after layout verification");
   phase = "account-switch";
-  const switcher = document.querySelector<HTMLSelectElement>('select[aria-label="Quick account switch"]')!;
-  switcher.value = "Beta";
-  switcher.dispatchEvent(new Event("change", { bubbles: true }));
+  const switcher = document.querySelector<HTMLButtonElement>('button[aria-label="Quick account switch"]')!;
+  await click(switcher);
+  await click(document.querySelector('[data-folder="all"]')!);
+  await click(document.querySelector('[data-account-id="Beta"]')!);
   await until(() => document.querySelector(".ws-content-heading h2")?.textContent === "Beta", "account switch did not update workspace");
   check("account switch updates the workspace after editor close");
   send({ status: "passed", checks, fixtureOnly: true });

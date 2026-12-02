@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, SegmentControl, Switch, Textarea } from "@proxyshard/shardx-ui-kit";
@@ -9,6 +9,8 @@ import { PortList } from "../../../shared/ui/PortList";
 import { CSSelect } from "../../../shared/ui/CSSelect";
 import { SelectField } from "../../../shared/ui/SelectField";
 import { ColorSwatches } from "../../../shared/ui/ColorSwatches";
+import { AccountEditor } from "./AccountEditor";
+import { useProfile } from "../../../entities/profile";
 import { ExtensionPicker } from "./ExtensionPicker";
 import { ProxySelect } from "./ProxySelect";
 import { HOST_OS } from "../../../shared/lib/utils";
@@ -20,6 +22,7 @@ import {
 } from "../../../shared/constants";
 import type { ProfileForm, GeoMode, WebRtcMode } from "../../../entities/profile";
 import type { FingerprintEntry } from "../../../entities/fingerprint";
+import { randomDefault } from "../../../entities/profile/model/randomDefaults";
 import type { ProxyEntry } from "../../../entities/proxy";
 import { enrichPicksForPreset, claimsMobile } from "../../../entities/profile";
 import { useGpuCompat } from "../../../shared/model/gpuCompat";
@@ -58,6 +61,9 @@ export function InlineEditor({
 }) {
   const t = useT();
   const f = draft;
+  const latest = useRef(draft); latest.current = draft;
+  const gpuRequest = useRef(0);
+  const saveBusy = useProfile(s => s.saveBusy);
   const u = <K extends keyof ProfileForm>(k: K, v: ProfileForm[K]) => setDraft({ ...f, [k]: v });
 
   // OS filter init from bound fingerprint's platform; new profile uses host OS.
@@ -91,6 +97,8 @@ export function InlineEditor({
   const [pendingGpu, setPendingGpu] = useState<string | null>(null);
 
   const setGpu = async (id: string) => {
+    const request = ++gpuRequest.current;
+    const profileId = f.id;
     const fp = fingerprints.find((x) => x.id === id);
     if (!fp) return;
     const nav = fp.payload?.navigator ?? {};
@@ -101,8 +109,10 @@ export function InlineEditor({
     } catch {
       // Fall back to preset's nav defaults if Rust enrich fails.
     }
+    if (request !== gpuRequest.current || latest.current.id !== profileId) return;
+    const current = latest.current;
     setDraft({
-      ...f,
+      ...current,
       gpu_preset_id: id,
       hardware_concurrency: picks.hardware_concurrency ?? nav.hardware_concurrency ?? f.hardware_concurrency,
       device_memory: picks.device_memory ?? nav.device_memory ?? f.device_memory,
@@ -121,7 +131,8 @@ export function InlineEditor({
       const base = gpusForOs.length > 0 ? gpusForOs : fingerprints;
       const fitting = base.filter((g) => compatById[g.id]?.compatible !== false);
       const pool = fitting.length > 0 ? fitting : base;
-      const pick = pool[Math.floor(Math.random() * pool.length)];
+      const pickedId = randomDefault(pool.map(entry => entry.id), `fingerprint-${osFilter}`);
+      const pick = pool.find(entry => entry.id === pickedId);
       if (pick) setGpu(pick.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -148,7 +159,7 @@ export function InlineEditor({
   };
 
   return (
-    <div className="inline-editor relative border-t border-stroke-soft-200 bg-bg-weak-50 px-[18px] py-3.5 pl-[22px]">
+    <fieldset disabled={saveBusy} className="inline-editor relative m-0 min-w-0 border-x-0 border-b-0 border-t border-stroke-soft-200 bg-bg-weak-50 px-[18px] py-3.5 pl-[22px]">
       <div className="absolute left-0 top-0 h-full w-[3px] bg-primary-base" />
       <div className="grid grid-cols-3 gap-4">
         {/* ----- col 1: identity + hardware ----- */}
@@ -392,9 +403,9 @@ export function InlineEditor({
               onClick={async () => {
                 const path = await open({
                   multiple: false, directory: false, title: t("inlineEditor.cookiesDialogTitle"),
-                  filters: [{ name: "JSON", extensions: ["json"] }],
+                  filters: [{ name: "Cookies", extensions: ["json", "txt", "cookies"] }],
                 });
-                if (typeof path === "string") u("cookies_file", path);
+                if (typeof path === "string") setDraft({ ...latest.current, cookies_file: path, cookies_text: "" });
               }}
             >
               {f.cookies_file ? t("inlineEditor.cookiesChange") : t("inlineEditor.cookiesLoad")}
@@ -417,6 +428,13 @@ export function InlineEditor({
           <p className="m-0 text-paragraph-xs text-text-soft-400">
             {t("inlineEditor.cookiesHelp")}
           </p>
+          <Textarea label={t("accounts.cookieText")} rows={3} value={f.cookies_text}
+            onChange={e => setDraft({ ...f, cookies_text: e.target.value, cookies_file: "" })}
+            placeholder={t("accounts.cookieFormats")} />
+          <label className="account-field">{t("accounts.cookieWebsite")}<input type="url" value={f.cookies_website} placeholder="https://example.com/"
+            onChange={e => u("cookies_website", e.target.value)} /></label>
+          <Textarea label={t("accounts.startup")} rows={2} value={f.startup_urls} onChange={e => u("startup_urls", e.target.value)} placeholder="https://web.whatsapp.com/" />
+
 
           <Textarea
             label={t("inlineEditor.notesLabel")}
@@ -427,9 +445,10 @@ export function InlineEditor({
           />
         </div>
       </div>
+      <AccountEditor value={f.accounts} onChange={accounts => u("accounts", accounts)} />
       <div className="mt-4 flex justify-end gap-2.5 border-t border-stroke-soft-200 pt-3.5">
-        <Button variant="neutral" mode="stroke" size="small" onClick={onCancel}>{t("inlineEditor.cancel")}</Button>
-        <Button variant="primary" mode="filled" size="small" onClick={onSave}>
+        <Button variant="neutral" mode="stroke" size="small" disabled={saveBusy} onClick={onCancel}>{t("inlineEditor.cancel")}</Button>
+        <Button variant="primary" mode="filled" size="small" disabled={saveBusy} onClick={onSave}>
           {f.id ? t("inlineEditor.saveChanges") : t("inlineEditor.createProfile")}
         </Button>
       </div>
@@ -444,6 +463,6 @@ export function InlineEditor({
           onCancel={() => setPendingGpu(null)}
         />
       )}
-    </div>
+    </fieldset>
   );
 }

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Button, DialogModal } from "@proxyshard/shardx-ui-kit";
 import { DownloadIcon, UploadIcon } from "../../../shared/icons";
@@ -14,7 +14,15 @@ function formatBytes(bytes: number): string {
   return (bytes / 1024 / 1024).toFixed(1) + " MB";
 }
 
-export function WorkspaceTransfer() {
+type TransferControls = {
+  exportButton: ReactNode;
+  importButton: ReactNode;
+  backupTools: ReactNode;
+};
+
+export function WorkspaceTransfer({ children }: {
+  children?: (controls: TransferControls) => ReactNode;
+} = {}) {
   const t = useT();
   const selected = useProfile((s) => s.selected);
   const [busy, setBusy] = useState<"checking" | "closing" | "export" | "preview" | "import" | null>(null);
@@ -126,12 +134,15 @@ export function WorkspaceTransfer() {
     [t("workspaceTransfer.trashFiles"), preview.trash_files],
   ] as const : [];
 
-  return <>
-    <div className="flex items-center gap-2" aria-busy={busy !== null}>
+  // Keep one operation owner even when clearing selection hides the export
+  // control. Pending confirmation, selection snapshots and dialogs survive.
+  const exportButton = (
       <span title={selected.size === 0 ? t("workspaceTransfer.selectFirst") : t("workspaceTransfer.exportTitle")}>
-        <Button variant="neutral" mode="stroke" size="small" leftIcon={<DownloadIcon className="size-4" />} onClick={() => exportWorkspace(false)} isLoading={busy === "export"} disabled={blocked || selected.size === 0}>{t("workspaceTransfer.exportButton", { count: selected.size })}</Button>
+        <Button variant="neutral" mode="stroke" size={children ? "2xsmall" : "small"} leftIcon={<DownloadIcon className="size-4" />} onClick={() => exportWorkspace(false)} isLoading={busy === "export"} disabled={blocked || selected.size === 0}>{t("workspaceTransfer.exportButton", { count: selected.size })}</Button>
       </span>
-      <Button variant="neutral" mode="stroke" size="small" leftIcon={<UploadIcon className="size-4" />} onClick={() => chooseImport(false)} isLoading={busy === "preview"} disabled={blocked} title={t("workspaceTransfer.importTitle")}>{t("workspaceTransfer.importButton")}</Button>
+  );
+  const importButton = <Button variant="neutral" mode="stroke" size="small" leftIcon={<UploadIcon className="size-4" />} onClick={() => chooseImport(false)} isLoading={busy === "preview"} disabled={blocked} title={t("workspaceTransfer.importTitle")}>{t("workspaceTransfer.importButton")}</Button>;
+  const backupTools = (
       <details className="relative">
         <summary className="cursor-pointer whitespace-nowrap rounded-lg px-2 py-2 text-paragraph-xs text-text-sub-600 focus-visible:outline focus-visible:outline-2">{t("workspaceTransfer.fullTools")}</summary>
         <div className="absolute right-0 z-20 flex min-w-52 flex-col gap-2 rounded-lg border border-stroke-soft-200 bg-bg-white-0 p-3 shadow-lg">
@@ -139,7 +150,13 @@ export function WorkspaceTransfer() {
           <Button variant="neutral" mode="stroke" size="small" onClick={() => chooseImport(true)} disabled={blocked}>{t("workspaceTransfer.fullRestore")}</Button>
         </div>
       </details>
-    </div>
+  );
+  return <>
+    {children ? children({ exportButton, importButton, backupTools }) : (
+      <div className="flex items-center gap-2" aria-busy={busy !== null}>
+        {exportButton}{importButton}{backupTools}
+      </div>
+    )}
     {pendingExport && <DialogModal open onClose={cancelPendingExport} title={t("workspaceTransfer.closeProfilesTitle")} confirmLabel={t("workspaceTransfer.closeProfilesConfirm")} cancelLabel={t("confirm.cancel")} onConfirm={closeProfilesAndExport} onCancel={cancelPendingExport} isDisabled={busy !== null}>
       <div className="w-[min(460px,80vw)] py-4 text-paragraph-sm text-text-sub-600">{t("workspaceTransfer.closeProfilesHelp", { count: runningCount })}</div>
     </DialogModal>}

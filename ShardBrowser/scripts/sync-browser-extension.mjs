@@ -13,7 +13,7 @@ const destination = path.join(
 );
 
 const configuredSource = process.env.SHARDX_EXTENSION_SOURCE;
-const variant = process.env.NIUNIU_DEPLOYMENT_VARIANT || "lan-10";
+const variant = process.env.NIUNIU_DEPLOYMENT_VARIANT || "local-9000";
 const source = configuredSource
   ? path.resolve(repoRoot, configuredSource)
   : path.resolve(repoRoot, "..", "shardx-web-assistant-local");

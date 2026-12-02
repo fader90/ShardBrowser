@@ -1,7 +1,7 @@
 {
-  "name": "niuniu-launcher",
+  "name": "niu-moumou",
   "private": true,
-  "version": "2.1.40",
+  "version": "2.1.68",
   "type": "module",
   "scripts": {
     "cache:ensure": "node scripts/shared-build-cache.mjs --ensure",
@@ -23,11 +23,13 @@
     "tauri": "tauri",
     "check:i18n": "node scripts/check-i18n.mjs",
     "test:profile-transfer": "node --test scripts/tests/profile-selection.test.mjs scripts/tests/workspace-transfer.test.mjs",
-    "test:workspace": "node --test scripts/tests/profile-compat.test.mjs scripts/tests/profile-editor-race.test.mjs scripts/tests/workspace-state.test.mjs scripts/tests/workspace-dom.test.mjs scripts/tests/license-status.test.mjs scripts/tests/extension-variant.test.mjs",
+    "test:workspace": "node --test scripts/tests/profile-compat.test.mjs scripts/tests/profile-editor-race.test.mjs scripts/tests/profile-launch-mode.test.mjs scripts/tests/launcher-warning.test.mjs scripts/tests/workspace-state.test.mjs scripts/tests/workspace-dom.test.mjs scripts/tests/website-shortcuts.test.mjs scripts/tests/license-status.test.mjs scripts/tests/extension-variant.test.mjs",
     "test:macos": "node --test scripts/tests/workspace-webkit.test.mjs",
+    "test:packaging": "node --test scripts/tests/package-engine-input.test.mjs scripts/tests/macos-release.test.mjs scripts/tests/bundle-native-engine.test.mjs scripts/tests/shared-build-cache.test.mjs scripts/tests/extension-variant.test.mjs",
     "probe:native-host": "node scripts/probe-native-host.mjs",
     "prepare:engine-experiment": "node scripts/prepare-engine-experiment.mjs",
-    "test:native-host": "node --test scripts/tests/native-host-probe.test.mjs",
+    "test:native-host": "node --test scripts/tests/native-host-probe.test.mjs scripts/tests/native-layer-bridge.test.mjs scripts/tests/native-workspace-extension.test.mjs",
+    "test:windows": "node --test scripts/tests/profile-launch-mode.test.mjs scripts/tests/bundle-native-engine.test.mjs scripts/tests/native-workspace-extension.test.mjs scripts/tests/performance-defaults.test.mjs scripts/tests/workspace-state.test.mjs",
     "test:notifications": "node --test scripts/tests/unread-count.test.cjs scripts/tests/notification-bridge.test.cjs scripts/tests/browser-unread-native.test.mjs"
   },
   "dependencies": {

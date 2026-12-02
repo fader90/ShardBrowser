@@ -80,7 +80,6 @@ node ShardBrowser/scripts/probe-macos-layer-bridge.mjs \
 
 1. **先解决无额外源主窗口的视图生命周期。** 若继续基于现有二进制调查，必须用 WindowServer 全量清单证明没有遗留或重建的源主窗口，不能只检查可见窗口或历史窗口 ID。
 2. 生命周期成立后才接正式 Rust 适配层；实现真实物理输入、IME、坐标/尺寸、激活、销毁和异常回收，再联通地址栏、标签及通知定位。
-3. 随后在停止的档案副本上验扩展 ID、绑定和离线队列，分别核对 lan-10/lan-192 正式打包输入。当前探针不开放旧档案迁移。
 4. macOS 完整功能验收后再更新独立预览包；Windows 必须在对应环境验证原生承载及生命周期。当前旧预览包没有自动变成已接入版本。
 
 Cargo target 继续指向 `/Users/macbock/Downloads/ShardX/ShardBrowser/src-tauri/target`。本轮没有新增 worktree 或重复 Cargo 打包缓存；实验文件仅为小型探针、测试档案、截图和报告。

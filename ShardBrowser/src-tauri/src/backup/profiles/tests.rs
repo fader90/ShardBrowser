@@ -119,6 +119,7 @@ fn empty_optional_bindings_roundtrip_without_changing_source_or_inline_fingerpri
     source.profile("profile-A", false);
     let mut stored = source.stored("profile-A");
     stored.meta.proxy_id = Some(String::new());
+    stored.meta.extensions.push(String::new());
     stored.meta.gpu_preset_id = Some(String::new());
     source.write(true, "profiles/profile-A.json", &serde_json::to_vec(&stored).unwrap());
     let original = fs::read(source.data.join("profiles/profile-A.json")).unwrap();
@@ -127,12 +128,14 @@ fn empty_optional_bindings_roundtrip_without_changing_source_or_inline_fingerpri
     let preview = preview_from_validation(&validation);
     assert_eq!(preview.profiles, 1);
     let exported = contents(&zip, &validation).unwrap();
+    assert!(exported.profiles["profile-A"].meta.extensions.is_empty());
     assert!(exported.proxies.is_empty());
     assert!(exported.fingerprints.is_empty());
     let target = Fixture::new();
     merge(&zip, &target, false).unwrap();
     let imported = target.stored("profile-A");
     assert_eq!(imported.meta.proxy_id, None);
+    assert!(imported.meta.extensions.is_empty());
     assert_eq!(imported.meta.gpu_preset_id, None);
     assert_eq!(imported.config, stored.config);
     assert_eq!(fs::read(source.data.join("profiles/profile-A.json")).unwrap(), original);
@@ -140,6 +143,25 @@ fn empty_optional_bindings_roundtrip_without_changing_source_or_inline_fingerpri
         fs::read(target.data.join("user-data/profile-A/Default/History")).unwrap(),
         b"synthetic-history-profile-A"
     );
+}
+
+#[test]
+fn contents_ignore_empty_extension_sentinel_but_reject_unsafe_extension_ids() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    let mut stored = source.stored("profile-A");
+    stored.meta.extensions.push(String::new());
+
+    let mut contents = Contents::default();
+    contents.insert("profile-A".into(), stored).unwrap();
+    assert!(contents.profiles["profile-A"].meta.extensions.is_empty());
+    assert!(contents.extensions.is_empty());
+
+    let mut invalid = source.stored("profile-A");
+    invalid.meta.extensions.push("../escape".into());
+    assert!(Contents::default()
+        .insert("profile-A".into(), invalid)
+        .is_err());
 }
 
 #[test]
@@ -498,6 +520,40 @@ fn zip_changed_since_preview_is_rejected_before_destination_changes() {
 }
 
 #[test]
+fn browsing_history_sqlite_roundtrip_preserves_urls_titles_visits_and_unselected_profiles() {
+    let source = Fixture::new();
+    source.profile("history-A", false);
+    let history = source.data.join("user-data/history-A/Default/History");
+    fs::remove_file(&history).unwrap();
+    let connection = rusqlite::Connection::open(&history).unwrap();
+    connection.execute_batch("PRAGMA journal_mode=WAL;
+        CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, last_visit_time INTEGER);
+        CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, from_visit INTEGER, transition INTEGER);
+        INSERT INTO urls VALUES(1,'https://example.com/history-one','History one',2,13440500000000000);
+        INSERT INTO urls VALUES(2,'https://example.org/history-two','浏览记录二',1,13440500001000000);
+        INSERT INTO visits VALUES(1,1,13440500000000000,0,1);
+        INSERT INTO visits VALUES(2,1,13440500000500000,1,0);
+        INSERT INTO visits VALUES(3,2,13440500001000000,2,1);").unwrap();
+    connection.close().unwrap();
+    let bytes = fs::read(&history).unwrap();
+    let zip = source.export(&["history-A"]);
+    let target = Fixture::new();
+    target.profile("unselected-B", false);
+    let unrelated = target.data.join("user-data/unselected-B/Default/History");
+    let unrelated_bytes = fs::read(&unrelated).unwrap();
+    let report = merge(&zip, &target, false).unwrap();
+    assert!(report.integrity_verified);
+    let imported = target.data.join("user-data/history-A/Default/History");
+    assert_eq!(fs::read(&imported).unwrap(), bytes);
+    let db = rusqlite::Connection::open_with_flags(&imported, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0)).unwrap(), "ok");
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM visits", [], |row| row.get::<_, i64>(0)).unwrap(), 3);
+    assert_eq!(db.query_row("SELECT title FROM urls WHERE id=2", [], |row| row.get::<_, String>(0)).unwrap(), "浏览记录二");
+    assert_eq!(db.query_row("SELECT last_visit_time FROM urls WHERE id=1", [], |row| row.get::<_, i64>(0)).unwrap(), 13440500000000000);
+    assert_eq!(fs::read(&unrelated).unwrap(), unrelated_bytes);
+}
+
+#[test]
 fn portable_cookie_roundtrip_uses_real_sqlite_without_accessing_user_data() {
     let source = Fixture::new();
     source.profile("profile-A", false);
@@ -514,6 +570,99 @@ fn portable_cookie_roundtrip_uses_real_sqlite_without_accessing_user_data() {
     let actual = cookies::export_from_dir(&target.data.join("user-data/profile-A")).unwrap();
     assert_eq!(actual.len(), 1);
     assert_eq!(actual[0].value, "synthetic-test-cookie-only");
+}
+
+fn replace_portable_cookie_fixture(zip: &Path, cookies: serde_json::Value) {
+    let mut archive = ZipArchive::new(File::open(zip).unwrap()).unwrap();
+    let mut entries = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        if entry.name() == "manifest.json" {
+            continue;
+        }
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        if entry.name() == "portable/cookies/profile-A.json" {
+            body = serde_json::to_vec(&cookies).unwrap();
+        }
+        entries.push((entry.name().to_string(), body));
+    }
+    drop(archive);
+    let mut writer = ZipWriter::new(File::create(zip).unwrap());
+    let opts = SimpleFileOptions::default();
+    let mut files = Vec::new();
+    for (name, body) in entries {
+        add_bytes(&mut writer, name, &body, opts, &mut files).unwrap();
+    }
+    write_manifest(&mut writer, files, &["profile-A".into()], opts).unwrap();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn archived_cookies_that_expire_in_transit_do_not_block_profile_merge() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    let zip = source.export(&["profile-A"]);
+    replace_portable_cookie_fixture(&zip, json!([
+        {"domain":".example.com","name":"valid","value":"synthetic-valid","expires":4102444800.0,"secure":true},
+        {"domain":".example.com","name":"expired","value":"synthetic-expired","expires":1.0,"secure":true},
+        {"domain":".example.com","name":"session","value":"synthetic-session","secure":true}
+    ]));
+    let original = fs::read(&zip).unwrap();
+    let target = Fixture::new();
+    target.profile("unselected", false);
+    let unrelated = fs::read(target.data.join("profiles/unselected.json")).unwrap();
+    let report = merge(&zip, &target, false).unwrap();
+    assert!(report.integrity_verified);
+    assert_eq!(report.portable_cookie_profiles, 1);
+    let actual = cookies::export_from_dir(&target.data.join("user-data/profile-A")).unwrap();
+    assert_eq!(actual.len(), 2);
+    assert!(!actual.iter().any(|c| c.name == "expired"));
+    assert_eq!(fs::read(target.data.join("profiles/unselected.json")).unwrap(), unrelated);
+    assert_eq!(fs::read(target.data.join("user-data/profile-A/Default/History")).unwrap(), b"synthetic-history-profile-A");
+    assert_eq!(fs::read(zip).unwrap(), original);
+}
+
+#[test]
+fn invalid_archived_cookies_leave_existing_profiles_and_history_unchanged() {
+    let source = Fixture::new();
+    source.profile("profile-A", false);
+    let zip = source.export(&["profile-A"]);
+    replace_portable_cookie_fixture(&zip, json!([
+        {"domain":".example.com","name":"valid","value":"synthetic-valid","secure":true},
+        {"domain":".example.com","name":"invalid","value":"synthetic-invalid","expires":-2.0,"secure":true}
+    ]));
+    let target = Fixture::new();
+    target.profile("profile-A", false);
+    target.write(true, "user-data/profile-A/Default/History", b"destination-history");
+    let profile = fs::read(target.data.join("profiles/profile-A.json")).unwrap();
+    assert!(merge(&zip, &target, true).is_err());
+    assert_eq!(fs::read(target.data.join("profiles/profile-A.json")).unwrap(), profile);
+    assert_eq!(fs::read(target.data.join("user-data/profile-A/Default/History")).unwrap(), b"destination-history");
+}
+
+#[test]
+#[ignore = "requires NIUNIU_TEST_PROFILE_ARCHIVE; imports into a disposable directory"]
+fn external_profile_archive_merges_with_live_portable_cookies() {
+    let zip = PathBuf::from(std::env::var_os("NIUNIU_TEST_PROFILE_ARCHIVE").expect("NIUNIU_TEST_PROFILE_ARCHIVE"));
+    let validation = validate_archive(&zip).unwrap();
+    let portable = read_portable_cookies(&zip, &validation).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let target = Fixture::new();
+    let report = merge(&zip, &target, false).unwrap();
+    assert!(report.integrity_verified || validation.version < 3);
+    assert_eq!(report.portable_cookie_profiles, portable.len());
+    let mut total = 0;
+    for (id, input) in portable {
+        let expected: Vec<_> = input.iter().filter(|c| c.expires.is_none_or(|v| v == 0.0 || v == -1.0 || v > now)).collect();
+        let actual = cookies::export_from_dir(&target.data.join("user-data").join(id)).unwrap();
+        assert_eq!(actual.len(), expected.len());
+        for cookie in actual {
+            assert!(expected.iter().any(|c| c.domain.trim().eq_ignore_ascii_case(&cookie.domain) && c.name == cookie.name && c.path == cookie.path && c.value == cookie.value && c.secure == cookie.secure && c.http_only == cookie.http_only));
+        }
+        total += expected.len();
+    }
+    println!("External archive import: {} files; {} portable profiles; {total} live cookies; integrity={}", report.files, report.portable_cookie_profiles, report.integrity_verified);
 }
 
 #[test]

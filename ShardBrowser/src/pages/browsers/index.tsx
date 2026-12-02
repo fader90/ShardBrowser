@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import "./browsers.css";
 import { Topbar } from "../../shared/ui/Topbar";
 import { useStoreChanged } from "../../shared/hooks/useStoreChanged";
 import { useProfile } from "../../entities/profile";
@@ -11,6 +12,9 @@ import {
   ProfileTemplatePicker,
   ProfileFolderModal,
   ProfileQuickEdit,
+  BulkActionsBar,
+  NewProfileButton,
+  WorkspaceTransfer,
 } from "../../features/manage-profiles";
 
 export function BrowsersPage() {
@@ -18,8 +22,6 @@ export function BrowsersPage() {
   const init = useProfile((s) => s.init);
   const reload = useProfile((s) => s.reload);
   const startProcessPolling = useProfile((s) => s.startProcessPolling);
-  const search = useProfile((s) => s.search);
-  const setSearch = useProfile((s) => s.setSearch);
 
   useEffect(() => { init(); }, [init]);
   // Poll real child-process status (anchors the uptime clock, refreshes totals).
@@ -28,15 +30,21 @@ export function BrowsersPage() {
   useStoreChanged(reload);
 
   return (
-    <section className="flex flex-col">
-      <Topbar title={t("browsers.title")} search={search} onSearch={setSearch} actions={<ProfileToolbar />} />
-      <BrowsersMetrics />
-      <div className="mb-3.5"><FolderTabs /></div>
-      <ProfileTable />
+    <WorkspaceTransfer>{({ exportButton, importButton, backupTools }) => (
+      <section className="browser-management flex flex-col">
+        <Topbar title={t("browsers.title")} actions={<>{importButton}<NewProfileButton /></>} />
+        <BrowsersMetrics />
+        <div className="profile-list-toolbar">
+          <div className="profile-folder-tabs"><FolderTabs /></div>
+          <ProfileToolbar backupTools={backupTools} />
+        </div>
+        <div className="profile-bulk-slot"><BulkActionsBar exportZipAction={exportButton} /></div>
+        <ProfileTable />
 
-      <ProfileTemplatePicker />
-      <ProfileFolderModal />
-      <ProfileQuickEdit />
-    </section>
+        <ProfileTemplatePicker />
+        <ProfileFolderModal />
+        <ProfileQuickEdit />
+      </section>
+    )}</WorkspaceTransfer>
   );
 }

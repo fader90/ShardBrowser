@@ -16,12 +16,12 @@ export function LicenseCard() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [serviceOnline, setServiceOnline] = useState<boolean | null>(null);
-  const defaultDeviceName = info?.device_id ? `niuniu-${info.device_id.slice(-6)}` : "";
+  const defaultDeviceName = info?.device_id ? `Niu-MōuMōu-${info.device_id.slice(-6)}` : "";
   const licenseUnavailable = info?.state === "revoked";
   const licenseDomain = licenseDomainLabel(server);
   useEffect(() => {
     let gone = false;
-    licenseStatus().then(value => { if (!gone) { setInfo(value); setServer(value.server_url); setName(current => current || `niuniu-${value.device_id.slice(-6)}`); } })
+    licenseStatus().then(value => { if (!gone) { setInfo(value); setServer(value.server_url); setName(current => current || `Niu-MōuMōu-${value.device_id.slice(-6)}`); } })
       .catch(e => { if (!gone) setError(String(e)); });
     return () => { gone = true; };
   }, []);

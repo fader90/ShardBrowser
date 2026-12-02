@@ -317,6 +317,22 @@ pub(crate) fn engine_config(
 }
 
 impl ProxyEngine {
+    /// The mixed inbound accepts SOCKS5 as well as HTTP. Using HTTP for the
+    /// browser discarded UDP capability even when every outbound supported it.
+    pub fn browser_proxy(&self) -> ProxyEntry {
+        ProxyEntry {
+            id: String::new(),
+            name: "Local proxy chain".into(),
+            kind: crate::proxy::ProxyKind::Socks5,
+            host: self.address.ip().to_string(),
+            port: self.address.port(),
+            username: String::new(),
+            password: String::new(),
+            country: String::new(),
+            notes: String::new(),
+        }
+    }
+
     pub async fn start(route: ProxyRoute, target: Option<ProxyEntry>) -> Result<Self> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;

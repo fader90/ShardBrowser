@@ -3,7 +3,7 @@
 
   const CHANNEL = "shardx-web-assistant-compose-v1";
   const INSTANCE_KEY = "__shardxWebAssistantComposeBridge";
-  const ACTIONS = new Set(["get-active-chat", "get-sync-identity", "set-compose-text", "revoke-message", "stage-audio", "read-audio-blob"]);
+  const ACTIONS = new Set(["get-active-chat", "get-sync-identity", "set-compose-text", "revoke-message", "stage-audio", "read-audio-blob", "read-chat-image"]);
   const VOICE_BLOB_CHANNEL = "shardx-web-assistant-voice-v1";
 
   if (window[INSTANCE_KEY]) return;
@@ -28,9 +28,13 @@
 
   function trackVoicePlayback(event) {
     const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
-    const play = target?.closest?.('button[aria-label*="播放语音消息"], button[aria-label*="Play voice message"], button[data-testid*="ptt-play"]');
-    if (!play) return;
-    const root = play.closest('[data-testid="msg-container"]') || play.closest("[data-id]") || play.closest('[role="row"]');
+    const play = target?.closest?.('button[aria-label*="播放语音消息"], button[aria-label*="Play voice message"], button[aria-label*="Reproducir mensaje de voz"], button[aria-label*="Reproduzir mensagem de voz"], button[aria-label*="Lire le message vocal"], button[aria-label*="Sprachnachricht abspielen"], button[aria-label*="Воспроизвести голосовое сообщение"], button[aria-label*="تشغيل رسالة صوتية"], button[data-testid*="ptt-play"]');
+    const control = play || target?.closest?.('button, [role="button"]');
+    const icon = control?.querySelector?.('[data-icon="audio-play"], [data-icon="audio-pause"], [data-icon="ptt-play"], [data-icon="ptt-pause"], [data-testid="ptt-play"], [data-testid="ptt-pause"]')
+      || [...(control?.querySelectorAll?.("svg > title") || [])].find((node) => /^(?:ic-play-arrow-filled|ic-pause-filled|ic-pause)$/.test(String(node.textContent || "").trim()));
+    const player = play || (icon ? control : null);
+    if (!player || player.closest?.('header, footer, [data-testid="quoted-message"], [data-testid="quoted-message-container"], .quoted-message, .quoted-mention, .shardx-voice-result, .shardx-archived-history')) return;
+    const root = player.closest('[data-testid="msg-container"]') || player.closest("[data-id]") || player.closest('[role="row"]');
     const id = root?.getAttribute("data-id") || root?.closest?.("[data-id]")?.getAttribute("data-id")
       || root?.querySelector?.("[data-id]")?.getAttribute("data-id") || "";
     pendingVoicePlayback = id ? { messageId: String(id), expiresAt: Date.now() + 30000 } : null;
@@ -279,6 +283,16 @@
     }
   }
 
+  function audioMessageRoot(messageId) {
+    const roots = Array.from(document.querySelectorAll('[data-testid="msg-container"]'));
+    const root = roots.find((node) => {
+      const owner = node.getAttribute("data-id") ? node : node.closest?.("[data-id]");
+      return owner?.getAttribute("data-id") === messageId;
+    });
+    return root || Array.from(document.querySelectorAll('#main [data-id]'))
+      .find((node) => node.getAttribute("data-id") === messageId) || null;
+  }
+
   function messageMediaData(messageId) {
     const output = new Set();
     const budget = { remaining: 1200 };
@@ -293,11 +307,7 @@
       if (direct && typeof direct === "object") output.add(direct);
     }
 
-    const roots = Array.from(document.querySelectorAll('[data-testid="msg-container"]'));
-    const root = roots.find((node) => {
-      const owner = node.getAttribute("data-id") ? node : node.closest?.("[data-id]");
-      return owner?.getAttribute("data-id") === messageId;
-    });
+    const root = audioMessageRoot(messageId);
     if (!root) return Array.from(output);
 
     const nodes = [root, ...root.querySelectorAll("*")];
@@ -382,16 +392,14 @@
       if (!existing) candidates.push({ blob, url, mediaData });
     }
     if (candidates.length <= 1) return candidates[0] || null;
-    const root = Array.from(document.querySelectorAll('[data-testid="msg-container"]'))
-      .find((node) => (node.getAttribute("data-id") ? node : node.closest?.("[data-id]"))?.getAttribute("data-id") === messageId);
+    const root = audioMessageRoot(messageId);
     const expectedDuration = messageVoiceDuration(root);
     const matching = candidates.filter((candidate) => durationMatches(candidate.mediaData, expectedDuration));
     return matching.length === 1 ? matching[0] : null;
   }
 
   function messageAudioMetadata(messageId) {
-    const root = Array.from(document.querySelectorAll('[data-testid="msg-container"]'))
-      .find((node) => (node.getAttribute("data-id") ? node : node.closest?.("[data-id]"))?.getAttribute("data-id") === messageId);
+    const root = audioMessageRoot(messageId);
     const expectedDuration = messageVoiceDuration(root);
     const unique = new Map();
     for (const mediaData of messageMediaData(messageId)) {
@@ -527,6 +535,43 @@
     }
 
     throw new Error("尚未捕获到与这条消息指纹匹配的语音文件，请先播放这条语音。");
+  }
+
+  let chatImageLoader;
+  async function readChatImage(payload) {
+    const id=String(payload?.messageId || ""), url=String(payload?.url || "");
+    const helper=globalThis.ShardXChatImages, root=helper?.messageRoot(document,id);
+    if (!id || id.length>500 || !helper) throw Error("图片消息标识无效");
+    // A queued message may leave the DOM while its exact native model remains loaded.
+    // Caller URLs are never fetched; album elements must still match their own slot.
+    const bound = root && helper.images(root).some(img=>(img.currentSrc || img.src)===url);
+    const require=getRequire(), collections=require && tryRequire(require,"WAWebCollections");
+    let message=collections?.Msg?.get?.(id) || collections?.Message?.get?.(id);
+    if(!message && typeof collections?.Msg?.getMessagesById==="function"){
+      const found=await collections.Msg.getMessagesById([id]);
+      message=found?.messages?.[0];
+    }
+    let downloadError;
+    if (message && (message.type==="image" || message.__x_type==="image")) {
+      const nativeId=String(message.id?._serialized || message.id?.toString?.() || "");
+      if(nativeId!==id)throw Error("图片与原生消息不匹配");
+      if(globalThis.ShardXChatImageLoader.restricted(message))throw Error("阅后即焚或已撤回图片不参与自动备份");
+      try {
+        chatImageLoader ||= globalThis.ShardXChatImageLoader.create({
+          compress:blob=>helper.compress(blob),
+          readCache:msg=>tryRequire(require,"WAWebMediaInMemoryBlobCache")?.InMemoryMediaBlobCache?.get?.(msg.mediaObject?.filehash),
+          reason:tryRequire(require,"WAWebWamEnumWebcRmrReasonCode")?.WEBC_RMR_REASON_CODE?.OTHER ?? 0,
+        });
+        return await chatImageLoader.capture(message);
+      } catch(error) { downloadError=error; }
+    }
+    if (!bound) throw downloadError || Error("图片尚未加载，等待会话消息可用后自动补采");
+    try {
+      return {...await helper.capture(document,id,{url}),captureSource:"displayed-image",
+        ...(downloadError?{imageError:downloadError.message}:{})};
+    } catch (_) {
+      throw downloadError || Error("图片尚未加载，插件将在后续备份中自动补采");
+    }
   }
 
   function toUint8Array(value) {
@@ -724,18 +769,38 @@
     };
   }
 
-
+  function identityJid(value) {
+    if (!value) return "";
+    const candidates=typeof value==="string"?[value]:[
+      value._serialized,
+      typeof value.user==="string" && typeof value.server==="string"?value.user+"@"+value.server:"",
+      String(value),
+    ];
+    for(const candidate of candidates){
+      const jid=String(candidate || "").replace(/:\d+(?=@)/,"").replace(/@s\.whatsapp\.net$/,"@c.us");
+      if(/^\d+(?:-\d+)?@(c\.us|lid|g\.us)$/.test(jid))return jid;
+    }
+    return "";
+  }
 
   function syncIdentity() {
     const require = getRequire();
     if (!require) throw new Error("WhatsApp 页面模块尚未就绪。");
-    // Confirmed exports in captured 011-script.js; names are never account keys.
-    const prefs = require("WAWebUserPrefsMeUser");
-    const account = prefs?.getMaybeMePnUser?.() || prefs?.getMaybeMeLidUser?.();
-    const chat = getActiveChat();
-    const chats = require("WAWebCollections")?.Chat?.toArray?.() || [];
-    const describe = (item) => ({ id: String(item.id || ""), name: String(item.formattedTitle || item.name || item.contact?.formattedName || "") });
-    return { accountId: String(account || ""), active: chat ? describe(chat) : null, chats: chats.slice(0,5000).map(describe) };
+    const prefs = tryRequire(require,"WAWebUserPrefsMeUser");
+    let accountId="";
+    for(const name of ["getMaybeMePnUser","getMaybeMeLidUser"]){
+      try {const jid=identityJid(prefs?.[name]?.());if(/^\d+@(c\.us|lid)$/.test(jid)){accountId=jid;break;}} catch (_) {}
+    }
+    // The chat collection is optional during WhatsApp startup. Its loading
+    // failure must not discard an independently identified login account.
+    const collection=tryRequire(require,"WAWebCollections")?.Chat;
+    let chats=[],chat=null;
+    try {const items=collection?.toArray?.();if(Array.isArray(items))chats=items;} catch (_) {}
+    chat=chats.find(item=>item?.active) || null;
+    if(!chat)try {chat=collection?.getActive?.() || null;} catch (_) {}
+    const describe = item => ({id:identityJid(item.id),name:String(item.formattedTitle || item.name || item.contact?.formattedName || "")});
+    const active=chat?describe(chat):null;
+    return {accountId,active:active?.id?active:null,chats:chats.slice(0,5000).filter(Boolean).map(describe).filter(item=>item.id)};
   }
 
   async function stageAudio(payload) {
@@ -876,6 +941,8 @@
           ? stageAudio(message.payload)
           : message.action === "read-audio-blob"
             ? readAudioBlob(message.payload)
+            : message.action === "read-chat-image"
+              ? readChatImage(message.payload)
             : revokeMessage(message.payload);
       if (result && typeof result.then === "function") {
         result.then((value) => reply({ ...message, ok: true, result: value }))

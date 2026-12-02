@@ -94,8 +94,8 @@ export function parseProbeArgs(args) {
   if (!Number.isInteger(result.durationMs) || result.durationMs < 2000 || result.durationMs > 30000) {
     throw new Error("--duration-ms must be an integer between 2000 and 30000");
   }
-  if (result.mode !== "compile-windows" && (!result.engine || !result.manifest || !result.extension || !["lan-10", "lan-192"].includes(result.variant))) {
-    throw new Error("Required: --engine APP_OR_DIRECTORY --runtime-manifest JSON --extension-source DIRECTORY --variant lan-10|lan-192");
+  if (result.mode !== "compile-windows" && (!result.engine || !result.manifest || !result.extension || !["local-9000"].includes(result.variant))) {
+    throw new Error("Required: --engine APP_OR_DIRECTORY --runtime-manifest JSON --extension-source DIRECTORY --variant local-9000");
   }
   return result;
 }

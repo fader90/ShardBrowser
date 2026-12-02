@@ -45,10 +45,16 @@ if (process.platform === 'win32') {
 }
 const sourceFiles = {};
 const normalizedSourceFiles = {};
+const deletedSourceFiles = [];
 for (const name of sourceNames) {
-  const bytes = await readFile(name);
-  sourceFiles[name] = hash(bytes);
-  normalizedSourceFiles[name] = normalizedHash(bytes);
+  try {
+    const bytes = await readFile(name);
+    sourceFiles[name] = hash(bytes);
+    normalizedSourceFiles[name] = normalizedHash(bytes);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    deletedSourceFiles.push(name);
+  }
 }
 const provenance = {
   commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
@@ -59,6 +65,7 @@ const provenance = {
   binary: { name: path.basename(binary), sha256: hash(await readFile(binary)) },
   source_files: sourceFiles,
   source_files_lf: normalizedSourceFiles,
+  deleted_source_files: deletedSourceFiles.sort(),
   extension_files: await files(extension),
   extension_files_lf: await files(extension, '', true),
   frontend_files: await files('dist'),

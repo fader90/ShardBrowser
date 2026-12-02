@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button, cn } from "@proxyshard/shardx-ui-kit";
 import { Topbar } from "../../shared/ui/Topbar";
@@ -6,7 +6,7 @@ import Badge from "../../shared/ui/Badge";
 import { LockedIcon, StarOutlineIcon, ChevronDownIcon } from "../../shared/icons";
 import { withUtm } from "../../shared/lib/utils";
 import { useT } from "../../shared/i18n";
-import { setLatestNewsBadge, UNREAD_NEWS_COUNT_KEY } from "../../shared/lib/latestNewsBadge";
+import { clearLatestNewsBadge } from "../../shared/lib/latestNewsBadge";
 import data from "./patchlog.json";
 
 /** The log is data, in patchlog.json; this module only draws it. */
@@ -251,21 +251,8 @@ function EntryCard({ entry }: { entry: Entry }): ReactNode {
 export function PatchLogPage() {
   const t = useT();
   const [release, setRelease] = useState<Release>(LATEST);
-  const clearUnreadTimer = useRef<number | null>(null);
-
   useEffect(() => {
-    if (!localStorage.getItem(UNREAD_NEWS_COUNT_KEY)) return;
-    if (clearUnreadTimer.current !== null) {
-      window.clearTimeout(clearUnreadTimer.current);
-      clearUnreadTimer.current = null;
-    }
-    return () => {
-      clearUnreadTimer.current = window.setTimeout(() => {
-        localStorage.removeItem(UNREAD_NEWS_COUNT_KEY);
-        void setLatestNewsBadge(0);
-        clearUnreadTimer.current = null;
-      }, 500);
-    };
+    void clearLatestNewsBadge();
   }, []);
 
   return (

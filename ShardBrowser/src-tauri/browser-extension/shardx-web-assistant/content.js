@@ -5,7 +5,7 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.7.79";
+  const ASSISTANT_VERSION = "1.8.5";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
@@ -16,6 +16,14 @@
   let archivedHistoryBusy = false;
   let archivedHistoryError = "";
   let archivedHistoryRequestKey = "";
+  let archivedHistoryGeneration = 0;
+  let archivedHistoryViewKey = "";
+  let archivedHistoryExpanded = false;
+  let archivedHistoryToolbarFrame = 0;
+  const archivedHistoryAutoAttempts = new Set();
+  const archivedHistoryAutoCheck = {key:"",reason:"",scroller:null,since:0,timer:0};
+  const archivedHistoryCache = new Map();
+  const ARCHIVED_HISTORY_CACHE_MS = 60000;
   var remoteSyncInitialized = false;
   const STORAGE = {
     translationConfig: "shardx.webAssistant.translationConfig",
@@ -43,7 +51,7 @@
     showImportant: true,
     floatingEnabled: true,
   };
-  const DEFAULT_VOICE_SELECTOR = '#main audio, #main video, #main [data-testid="audio"], #main .audio-container audio, #main [aria-label*="播放语音消息"], #main [aria-label*="Play voice message"], #main [aria-label*="语音留言进度滑块"], #main [data-testid*="audio"], #main [data-testid*="ptt"], #main [data-testid*="voice"]';
+  const DEFAULT_VOICE_SELECTOR = '#main audio, #main [data-icon="audio-play"], #main [data-icon="audio-pause"], #main [data-icon="ptt-play"], #main [data-icon="ptt-pause"], #main [data-icon="ptt-file"], #main svg > title, #main [data-testid="audio"], #main .audio-container audio, #main [aria-label*="播放语音消息"], #main [aria-label*="Play voice message"], #main [aria-label*="Reproducir mensaje de voz"], #main [aria-label*="Reproduzir mensagem de voz"], #main [aria-label*="Lire le message vocal"], #main [aria-label*="Sprachnachricht abspielen"], #main [aria-label*="Воспроизвести голосовое сообщение"], #main [aria-label*="تشغيل رسالة صوتية"], #main [aria-label*="语音留言进度滑块"], #main [data-testid*="audio"], #main [data-testid*="ptt"], #main [data-testid*="voice"]';
   const DEFAULT_DOCKER_AI_URL = globalThis.NIUNIU_DEPLOYMENT?.aiUrl || "http://10.0.0.22:8999";
   const DEFAULT_DOCKER_AI_TOKEN = globalThis.NIUNIU_DEPLOYMENT?.token ?? "944dac6d-e9b5-40c0-bb21-2b3bb9975b28";
   const DEFAULT_AI_CONFIG = {
@@ -820,6 +828,7 @@
   const customerSections = new Set();
   const settingsSections = new Set();
   const customerDrafts = new Map();
+  const customerSaveReceipts = new Map();
   let customerQuickController = null;
   let customerSearchController = null;
   let customerSearchCache = null;
@@ -866,23 +875,26 @@
     }
     .shardx-message-action.shardx-incoming-action { color: #4f7ecb !important; background: #edf4ff !important; }
     .shardx-message-action.shardx-outgoing-action { color: #b76b1b !important; background: #fff5df !important; }
-    .shardx-archived-history { display:flex !important; flex-direction:column !important; gap:8px !important; margin:8px 8px 14px !important; padding:2px 0 12px !important; border-bottom:1px solid rgba(80,100,88,.24) !important; font:12px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; }
+    .shardx-archived-history { direction:ltr !important; overflow-anchor:none !important; display:flex !important; flex-direction:column !important; gap:8px !important; margin:8px 8px 14px !important; padding:2px 0 12px !important; border-bottom:1px solid rgba(80,100,88,.24) !important; font:12px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; }
+    .shardx-archived-history[hidden], #shardx-history-toolbar[hidden], #shardx-history-toolbar button[hidden] { display:none !important; }
+    #shardx-history-toolbar { position:fixed; z-index:100; display:flex; align-items:center; flex-wrap:nowrap; width:max-content; overflow-x:auto; overflow-y:hidden; gap:6px; box-sizing:border-box; padding:6px 8px; border:1px solid #c9ddd0; border-radius:10px; background:#f7fcf9; box-shadow:0 2px 8px rgba(20,65,45,.12); color:#355e4a; font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    #shardx-history-toolbar button { flex-shrink:0; white-space:nowrap; min-height:44px !important; padding:6px 10px !important; font-size:12px !important; }
+    #shardx-history-toolbar button:focus-visible { outline:2px solid #168c68; outline-offset:2px; }
+    #shardx-history-toolbar button:disabled { opacity:.55; cursor:default !important; }
+    #shardx-history-toolbar small { flex:1 1 auto; min-width:0; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 2px; font-size:11px; color:#536f60; }
+    #shardx-history-toolbar .shardx-history-toolbar-grip { width:28px; padding:0 !important; border:0 !important; background:transparent !important; color:#587d69 !important; cursor:grab !important; touch-action:none; font-size:20px !important; }
+    #shardx-history-toolbar[data-dragging="true"] .shardx-history-toolbar-grip { cursor:grabbing !important; }
     .shardx-archived-history-label { align-self:center !important; margin:2px 0 4px !important; padding:4px 10px !important; border:1px solid #b9d4c2 !important; border-radius:999px !important; background:#eef9f1 !important; color:#597166 !important; font-size:10px !important; }
     .shardx-archived-history-note { align-self:center !important; color:#74857b !important; font-size:10px !important; }
     .shardx-archived-message { box-sizing:border-box !important; width:fit-content !important; max-width:min(72%,560px) !important; padding:8px 10px !important; border:1px solid #d5e8db !important; border-radius:9px !important; background:#fff !important; color:#263a31 !important; box-shadow:0 1px 2px rgba(0,0,0,.08) !important; white-space:pre-wrap !important; overflow-wrap:anywhere !important; user-select:text !important; }
     .shardx-archived-message[data-direction="outgoing"] { align-self:flex-end !important; border-color:#c7e5bc !important; background:#dff5d4 !important; }
     .shardx-archived-message[data-direction="incoming"] { align-self:flex-start !important; }
+    .shardx-archived-message[data-direction="unknown"] { align-self:center !important; background:#f0f0f0 !important; }
+    .shardx-archived-message-quote, .shardx-archived-message-translation, .shardx-archived-message-attachment, .shardx-archived-message-status { margin-top:5px !important; color:#5f7067 !important; font-size:11px !important; white-space:pre-wrap !important; overflow-wrap:anywhere !important; }
     .shardx-archived-message-meta { display:flex !important; gap:8px !important; margin-bottom:3px !important; color:#7a8980 !important; font-size:10px !important; }
     .shardx-archived-message-body { color:inherit !important; font:inherit !important; white-space:pre-wrap !important; overflow-wrap:anywhere !important; }
     .shardx-archived-history-more { align-self:center !important; min-height:30px !important; padding:5px 10px !important; border:1px solid #91c4a9 !important; border-radius:7px !important; background:#fff !important; color:#176344 !important; font:11px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; cursor:pointer !important; }
     .shardx-archived-history-status { align-self:center !important; color:#74857b !important; font-size:10px !important; }
-    #shardx-archived-history-dock { position:fixed !important; z-index:2147483000 !important; box-sizing:border-box !important; overflow:hidden !important; border:1px solid #b9d4c2 !important; border-radius:10px !important; background:#f7fbf8 !important; box-shadow:0 3px 14px rgba(26,61,43,.14) !important; color:#263a31 !important; font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; }
-    .shardx-archived-history-toggle { display:flex !important; align-items:center !important; justify-content:space-between !important; gap:8px !important; width:100% !important; min-height:38px !important; padding:8px 12px !important; border:0 !important; background:#f2f8f4 !important; color:#176344 !important; text-align:start !important; font:600 13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; cursor:pointer !important; }
-    .shardx-archived-history-toggle:focus-visible { outline:2px solid #168c68 !important; outline-offset:-3px !important; }
-    #shardx-archived-history-body { max-height:var(--shardx-history-height,320px) !important; overflow-y:auto !important; overscroll-behavior:contain !important; scrollbar-gutter:stable !important; background:#efe8df !important; }
-    #shardx-archived-history-body[hidden] { display:none !important; }
-    #shardx-archived-history-dock .shardx-archived-history { margin:0 !important; padding:12px !important; border:0 !important; }
-    .shardx-archived-history-sources { display:flex !important; justify-content:center !important; flex-wrap:wrap !important; gap:5px !important; }
     @media(max-width:600px) { .shardx-archived-message { max-width:88% !important; } }
     .shardx-message-action:hover, .shardx-message-action:focus-visible { background: #e9f8f1 !important; outline: 2px solid #35b789 !important; outline-offset: 1px !important; }
     .shardx-translation {
@@ -951,7 +963,7 @@
     }
     .shardx-voice-result-header { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px !important; margin-bottom: 4px !important; }
     .shardx-voice-result-title { color: #8068c7 !important; font-size: 10px !important; }
-    .shardx-voice-result-body { display: grid !important; gap: 7px !important; white-space: normal !important; }
+    .shardx-voice-result-body { display: grid !important; min-width: 0 !important; gap: 7px !important; white-space: normal !important; }
     .shardx-voice-result [hidden] { display: none !important; }
     .shardx-outgoing-original,
     .shardx-outgoing-translation {
@@ -1021,12 +1033,12 @@
     .shardx-voice-action { display: inline-flex !important; align-items: center !important; justify-content: center !important; vertical-align: middle !important; margin: 0 !important; min-height: 24px !important; padding: 3px 8px !important; border: 1px solid #d4c9f4 !important; border-radius: 7px !important; background: #f2efff !important; color: #6f58b5 !important; font: 700 11px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; cursor: pointer !important; }
     .shardx-voice-action:hover, .shardx-voice-action:focus-visible { background: #e8e1ff !important; color: #56409d !important; outline: 2px solid #8d78d5 !important; outline-offset: 1px !important; }
     .shardx-voice-action:disabled { cursor: wait !important; opacity: .65 !important; }
-    .shardx-voice-result { width: 100% !important; max-width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; margin-top: 6px !important; padding: 7px 8px !important; border: 1px solid #d4c9f4 !important; border-inline-start: 3px solid #8068c7 !important; border-radius: 8px !important; background: #f8f5ff !important; color: #493b78 !important; white-space: pre-wrap !important; font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; }
+    .shardx-voice-result { overflow-wrap: anywhere !important; width: 100% !important; max-width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; margin-top: 6px !important; padding: 7px 8px !important; border: 1px solid #d4c9f4 !important; border-inline-start: 3px solid #8068c7 !important; border-radius: 8px !important; background: #f8f5ff !important; color: #493b78 !important; white-space: pre-wrap !important; font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important; }
     .shardx-voice-result-outgoing { align-self: flex-end !important; margin-inline-start: auto !important; }
     .shardx-voice-result-incoming { align-self: flex-start !important; margin-inline-end: auto !important; }
-    .shardx-voice-message { width: 50% !important; max-width: 50% !important; min-width: 0 !important; box-sizing: border-box !important; }
-    .shardx-voice-message-outgoing { margin-inline-start: auto !important; margin-inline-end: 0 !important; }
-    .shardx-voice-message-incoming { margin-inline-start: 0 !important; margin-inline-end: auto !important; }
+    .shardx-voice-message, [data-shardx-voice-message] { width: 50% !important; max-width: 50% !important; min-width: 0 !important; box-sizing: border-box !important; }
+    .shardx-voice-message-outgoing, [data-shardx-voice-message="out"] { margin-inline-start: auto !important; margin-inline-end: 0 !important; }
+    .shardx-voice-message-incoming, [data-shardx-voice-message="in"] { margin-inline-start: 0 !important; margin-inline-end: auto !important; }
     .shardx-voice-actions-outgoing .shardx-voice-action { border-color: #e1bd7f !important; background: #fff5df !important; color: #80520c !important; }
     .shardx-voice-actions-incoming .shardx-voice-action { border-color: #b9d5ff !important; background: #edf4ff !important; color: #315d96 !important; }
     .shardx-voice-actions-outgoing .shardx-voice-action:hover,
@@ -1317,11 +1329,11 @@
     <div class="tabs" role="tablist">
       <button class="tab active" type="button" data-tab="customer" role="tab" aria-selected="true">${copy.customerManagement}</button>
       <button class="tab" type="button" data-tab="translation" role="tab" aria-selected="false">${copy.translation}</button>
+      <button class="tab" type="button" data-tab="voice" role="tab" aria-selected="false">语音管理</button>
       <button class="tab" type="button" data-tab="ai" role="tab" aria-selected="false">${copy.ai}</button>
       <button class="tab" type="button" data-tab="session" role="tab" aria-selected="false">${copy.session}</button>
-      <button class="tab" type="button" data-tab="voice" role="tab" aria-selected="false">语音管理</button>
     </div>
-    <div class="content"><div class="tab-content" data-content="customer"></div><div class="tab-content hidden" data-content="translation"></div><div class="tab-content hidden" data-content="ai"></div><div class="tab-content hidden" data-content="session"></div><div class="tab-content hidden" data-content="voice"></div></div>
+    <div class="content"><div class="tab-content" data-content="customer"></div><div class="tab-content hidden" data-content="translation"></div><div class="tab-content hidden" data-content="voice"></div><div class="tab-content hidden" data-content="ai"></div><div class="tab-content hidden" data-content="session"></div></div>
   `;
   shadow.appendChild(panel);
   const panelHandle = panel.querySelector(".header");
@@ -1376,18 +1388,22 @@
       .find((element) => cleanConversationTitle(element.getAttribute("title") || element.textContent)) || container;
   }
 
-  function setConversationTitle(element, nativeName, displayName) {
+  function setConversationTitle(element, nativeName, displayName, textElement = element) {
     const native = cleanConversationTitle(nativeName);
     const display = cleanConversationTitle(displayName);
     if (!element || !native || !display) return;
-    if (display === native) {
-      if (element.hasAttribute("data-shardx-native-title")) element.removeAttribute("data-shardx-native-title");
-      if (element.hasAttribute("data-shardx-display-title")) element.removeAttribute("data-shardx-display-title");
-    } else {
-      if (element.getAttribute("data-shardx-native-title") !== native) element.setAttribute("data-shardx-native-title", native);
-      if (element.getAttribute("data-shardx-display-title") !== display) element.setAttribute("data-shardx-display-title", display);
+    // Keep identity metadata on the structural title, while changing only its
+    // text node. Nested tooltip titles are presentation, not customer identity.
+    for (const target of new Set([element, textElement])) {
+      if (display === native) {
+        if (target.hasAttribute("data-shardx-native-title")) target.removeAttribute("data-shardx-native-title");
+        if (target.hasAttribute("data-shardx-display-title")) target.removeAttribute("data-shardx-display-title");
+      } else {
+        if (target.getAttribute("data-shardx-native-title") !== native) target.setAttribute("data-shardx-native-title", native);
+        if (target.getAttribute("data-shardx-display-title") !== display) target.setAttribute("data-shardx-display-title", display);
+      }
     }
-    if (cleanConversationTitle(element.textContent) !== display) element.textContent = display;
+    if (cleanConversationTitle(textElement.textContent) !== display) textElement.textContent = display;
   }
 
   function isPhoneTitle(value) {
@@ -1424,17 +1440,8 @@
   function conversationPhoneForDisplay(conversation, nativeName) {
     const direct = cleanConversationTitle(nativeName);
     if (isPhoneTitle(direct)) return direct;
-    const key = String(conversation?.key || "").replace(/^wa:/, "");
-    const rawMessageId = document.querySelector('#main [data-testid^="conv-msg-"][data-id], #main [data-id^="true_"], #main [data-id^="false_"]')?.getAttribute("data-id") || "";
-    const messageJid = rawMessageId.match(/^(?:true|false)_([^_]+)_/)?.[1] || "";
-    for (const candidate of [key, remoteSync.activeId, messageJid]) {
-      const jid = canonicalSyncJid(candidate);
-      const jidDigits = jid.match(/^(\d+)@c\.us$/)?.[1];
-      if (jidDigits) return `+${jidDigits}`;
-      const keyDigits = String(candidate || "").match(/(?:^|_)(\d{7,})(?:@|_|$)/)?.[1];
-      if (keyDigits) return `+${keyDigits}`;
-    }
-    return "";
+    const phone=conversationPhoneIdentity(conversation,nativeName);
+    return phone ? `+${phone}` : "";
   }
 
   function contactTitleForProfile(profile, nativeName, phone = "") {
@@ -1453,6 +1460,8 @@
       'header [data-testid="conversation-info-header-chat-title"]',
     ];
     let titleElement = titleSelectors.map((selector) => main.querySelector(selector)).find(visibleElement);
+    // Read the structural title, as in 1.7.70. A nested span's title can be a
+    // tooltip rather than the chat name. Resolve its text node only when writing.
     if (!titleElement) {
       const headers = [...main.querySelectorAll("header")].filter(visibleElement);
       const header = headers[headers.length - 1];
@@ -1511,7 +1520,7 @@
   function saveCustomerDisplaySetting(binding, field, checked) {
     if (runtimeState.invalidated || !binding.key || binding.key !== customerConversation().key
       || binding.account !== (remoteSync.enabled ? remoteSync.accountId : "local")
-      || (remoteSync.enabled && !remoteSync.ready)
+      || (remoteSync.enabled && !customerStorageReady())
       || !Object.hasOwn(DEFAULT_CONTACT_DISPLAY_CONFIG, field)) return false;
     const profile = customerProfile();
     profile.displayConfig = { ...contactDisplayConfigForProfile(profile), [field]: Boolean(checked) };
@@ -1529,8 +1538,7 @@
     customerSearchController?.refresh();
     migrateCustomerTagOwnership();
     if (remoteSync.enabled) {
-      queueRemoteChanges();
-      return;
+      return queueRemoteChanges();
     }
     writeJson(STORAGE.tagCatalog, tagCatalog);
     writeJson(STORAGE.deletedTagIds, deletedTagIds);
@@ -1547,6 +1555,7 @@
         [STORAGE.contactDisplayConfig]: contactDisplayConfig,
       }, () => {});
     } catch (_) {}
+    return {ok:true};
   }
 
   function canonicalSyncJid(value) {
@@ -1591,7 +1600,7 @@
     if(!remoteSync.requested)return "未启用";
     if(!remoteSync.configured)return "待配置连接";
     if(!remoteSync.enabled)return "等待连接";
-    if(!remoteSync.ready || !remoteSync.accountId)return "等待识别账号";
+    if(!remoteSync.ready || !remoteSync.accountId)return remoteSync.identityError?"等待识别账号 · "+remoteSync.identityError:"等待识别账号";
     if(remoteSync.busy)return "正在同步";
     if(remoteSync.lastError)return "同步异常 · 待重试";
     const metrics=remoteSync.metrics?.accountId===remoteSync.accountId?remoteSync.metrics:null;
@@ -1626,10 +1635,11 @@
         const result = await extensionRequest({type:"shardx-sync-connect",enabled:panel.querySelector("[data-sync-enabled]").checked,url:panel.querySelector("[data-sync-url]").value,token:panel.querySelector("[data-sync-token]").value},40000);
         if (!result.ok) throw new Error(result.error);
         remoteSync.configured = result.configured === true;
+        remoteSync.historyConnectionEpoch = (remoteSync.historyConnectionEpoch || 0) + 1;
         remoteSync.tokenVerifiedAt = result.enabled && result.configured ? Date.now() : 0;
         remoteSync.metrics = null;
         remoteSync.requested=result.enabled!==false;remoteSync.enabled=remoteSync.requested && result.configured===true; remoteSync.url = result.url || remoteSync.url;
-        remoteSync.ready = false; remoteSync.records = {}; remoteSync.dirty = {}; remoteSync.configVersion = "";
+        remoteSync.customerCacheOwner = ""; remoteSync.ready = false; remoteSync.records = {}; remoteSync.dirty = {}; remoteSync.configVersion = "";
         remoteTranslationConfig = null;
         activateTranslationSource();
     refreshConnectionLights();
@@ -1666,7 +1676,7 @@
 
   function queueRemoteChanges(section) {
     if (["ai","translation","session"].includes(section)) return;
-    if (!remoteSync.enabled || !remoteSync.ready) return;
+    if (!remoteSync.enabled || !customerStorageReady()) return {ok:false,error:"本机资料尚未就绪，请稍后重试。"};
     remoteSync.dirty ||= {};
     const values = {};
     if (section === "session" || section === "backup") values["settings:"+section] = {...chatExporter.settings()[section]};
@@ -1700,63 +1710,95 @@
     const accountId = remoteSync.accountId;
     const serviceUrl = remoteSync.url;
     const changes = Object.values(remoteSync.dirty);
-    extensionRequest({type:"shardx-sync-stage",accountId,changes},90000).then(result=>{
-      if (!remoteSync.enabled || remoteSync.accountId!==accountId || remoteSync.url!==serviceUrl) return;
-      if (!result.ok) throw new Error(result.error);
+    return extensionRequest({type:"shardx-sync-stage",accountId,serviceUrl,changes},90000).then(result=>{
+      if (!remoteSync.enabled || remoteSync.accountId!==accountId || remoteSync.url!==serviceUrl) return {ok:false,error:"账号或服务地址已切换，请重新保存。"};
+      if (!result.ok) throw new Error(result.error || "扩展同步队列未确认保存。");
       clearTimeout(remoteSync.timer);
       remoteSync.timer = setTimeout(()=>runRemoteSync(),200);
-    }).catch(error=>{if(remoteSync.accountId===accountId && remoteSync.url===serviceUrl){remoteSync.status = "待同步资料尚未写入扩展缓存："+error.message;updateSyncStatus();}});
+      return {ok:true,queued:true};
+    }).catch(error=>{
+      if(remoteSync.accountId===accountId && remoteSync.url===serviceUrl){remoteSync.status = "待同步资料尚未写入扩展缓存："+error.message;updateSyncStatus();}
+      return {ok:false,error:error.message};
+    });
   }
 
-
+  async function saveCustomerProfile(binding, values) {
+    const account=remoteSync.enabled?remoteSync.accountId:"local";
+    if (runtimeState.invalidated || !binding?.key || binding.key!==customerConversation().key
+      || binding.account!==account || (remoteSync.enabled && !customerStorageReady())) {
+      throw new Error("账号或客户已切换，未保存；请重新选择客户后重试。");
+    }
+    const item=contactProfiles[binding.key] || (binding.key===currentConversation().key?currentContactProfile():null);
+    if (!item) throw new Error("当前客户资料不存在，请重新选择客户后重试。");
+    const phoneWasProvided=Object.prototype.hasOwnProperty.call(values || {},"phone");
+    const normalizedPhone=phoneWasProvided?normalizePhoneIdentity(values.phone):"";
+    if(phoneWasProvided && String(values.phone || "").trim() && !normalizedPhone)throw new Error("手机号格式无效，请输入 7 至 15 位数字。");
+    const jidPhone=String(binding.key).match(/^wa:(\d+)@(?:c\.us|s\.whatsapp\.net)$/)?.[1];
+    if(normalizedPhone && jidPhone && normalizedPhone!==jidPhone)throw new Error("手机号与当前 WhatsApp 会话不一致，请核对客户。");
+    for (const key of ["note","stage","intent","source","important"]) {
+      if (!Object.prototype.hasOwnProperty.call(values || {},key)) continue;
+      item[key]=key==="important"?Boolean(values[key]):String(values[key] ?? "").trim();
+    }
+    if(phoneWasProvided)item.phone=normalizedPhone;
+    item.updatedAt=Date.now();
+    const result=await persistContactStore();
+    if (result?.ok===false) throw new Error(result.error || "资料尚未写入保存队列。");
+    return item;
+  }
 
   async function refreshSyncIdentity() {
-    const identityVersion=(remoteSync.identityVersion || 0)+1;
-    remoteSync.identityVersion=identityVersion;
-    const main = document.querySelector("#main");
-    const header = main?.querySelector("header");
-    const before = header?.textContent || "";
-    let result;
-    try {result = await callComposeBridge("get-sync-identity");}
-    catch(error){if(remoteSync.identityVersion===identityVersion){remoteSync.ready=false;remoteSync.activeId="";}throw error;}
-    if(remoteSync.identityVersion!==identityVersion)throw new Error("账号识别已更新，请重试同步。");
-    const account = canonicalSyncJid(result.accountId);
-    if (!account) {remoteSync.ready=false;remoteSync.activeId="";throw new Error("尚未识别登录账号，暂停同步。");}
-    if (remoteSync.accountId && account !== remoteSync.accountId) {
-      remoteSync.metrics = null;
-      remoteSync.ready = false; remoteSync.records = {}; remoteSync.dirty = {}; remoteSync.configVersion = "";
-      contactProfiles = {}; contactTags = {};
-      remoteTranslationConfig = null;
-      activateTranslationSource();
-    refreshConnectionLights();
-      aiConfig = {...DEFAULT_AI_CONFIG};
-      scanContactList();
-    }
-    remoteSync.accountId = account;
-    const chats = (result.chats || []).map(item=>({...item,id:canonicalSyncJid(item.id)})).filter(item=>item.id);
-    if (chats.length !== remoteSync.chats.length || chats.some((chat,index)=>chat.id!==remoteSync.chats[index].id || chat.name!==remoteSync.chats[index].name)) remoteSync.chats = chats;
-    remoteSync.activeId = document.querySelector("#main") === main && (header?.textContent || "") === before ? canonicalSyncJid(result.active?.id) : "";
-    // Read the actual title using local mode to avoid depending on the previous binding.
-    const enabled = remoteSync.enabled;
-    remoteSync.enabled = false;
-    const current = currentConversation();
-    remoteSync.enabled = enabled;
-    remoteSync.headerName = current.name;
-    if (!current.key) remoteSync.activeId = "";
-    if (result.active?.name && normalizeContactKeyPart(result.active.name) !== normalizeContactKeyPart(current.name)) remoteSync.activeId = "";
+    if(refreshSyncIdentity.pending)return refreshSyncIdentity.pending;
+    const pending=(async()=>{
+      const main = document.querySelector("#main");
+      const before = nativeTitleText(conversationHeaderTitleElement(main));
+      let result;
+      try {result = await callComposeBridge("get-sync-identity");}
+      catch(error){remoteSync.ready=false;remoteSync.activeId="";remoteSync.identityError=error.message;throw error;}
+      const account = canonicalSyncJid(result.accountId);
+      if (!/^\d+@(c\.us|lid)$/.test(account)) {remoteSync.ready=false;remoteSync.activeId="";remoteSync.identityError="尚未识别登录账号，正在重试";throw new Error("尚未识别登录账号，暂停同步。");}
+      remoteSync.identityError="";
+      if (remoteSync.accountId && account !== remoteSync.accountId) {
+        remoteSync.metrics = null;
+        remoteSync.customerCacheOwner = ""; remoteSync.ready = false; remoteSync.records = {}; remoteSync.dirty = {}; remoteSync.configVersion = "";
+        contactProfiles = {}; contactTags = {};
+        remoteTranslationConfig = null;
+        activateTranslationSource();
+        refreshConnectionLights();
+        aiConfig = {...DEFAULT_AI_CONFIG};
+        scanContactList();
+      }
+      remoteSync.accountId = account;
+      const chats = (result.chats || []).map(item=>({...item,id:canonicalSyncJid(item.id)})).filter(item=>item.id);
+      if (chats.length !== remoteSync.chats.length || chats.some((chat,index)=>chat.id!==remoteSync.chats[index].id || chat.name!==remoteSync.chats[index].name)) remoteSync.chats = chats;
+      remoteSync.activeId = document.querySelector("#main") === main && normalizeContactKeyPart(nativeTitleText(conversationHeaderTitleElement(main))) === normalizeContactKeyPart(before) ? canonicalSyncJid(result.active?.id) : "";
+      // Read the actual title using local mode to avoid depending on the previous binding.
+      const enabled = remoteSync.enabled;
+      remoteSync.enabled = false;
+      const current = currentConversation();
+      remoteSync.enabled = enabled;
+      remoteSync.headerName = current.name;
+      if (!current.key) remoteSync.activeId = "";
+      if (result.active?.name && normalizeContactKeyPart(result.active.name) !== normalizeContactKeyPart(current.name)) remoteSync.activeId = "";
+    })();
+    refreshSyncIdentity.pending=pending;
+    try {return await pending;}
+    finally {if(refreshSyncIdentity.pending===pending)refreshSyncIdentity.pending=null;}
   }
 
-  function applyRemoteSnapshot(result) {
+  function applyRemoteSnapshot(result, localCache = false) {
     if (result.accountId && canonicalSyncJid(result.accountId)!==remoteSync.accountId) return;
-    if (!result.initialized) return;
+    if (!result.initialized && !localCache) return;
     const records = {...result.records};
     for (const [key,change] of Object.entries(remoteSync.dirty || {})) { if (change.deleted) delete records[key]; else records[key] = change.value; }
     remoteSync.records = records;
     remoteSync.metrics = { accountId: remoteSync.accountId, confirmed: result.confirmed || null, uploaded: result.uploaded || 0, pending: result.pending || 0, backupUploaded: result.backup?.uploaded || 0, backupPending: result.backup?.pending || 0, lastSyncedAt: result.lastSyncedAt || 0 };
     const signature = JSON.stringify([remoteSync.accountId, remoteSync.url, records,
       result.effective?.version, result.effective?.config, result.effective?.managed,
-      result.effective?.configured, personalSettings()]);
-    if (remoteSync.ready && applyRemoteSnapshot.signature === signature) return;
+      result.effective?.configured, result.initialized === true, personalSettings()]);
+    if (customerStorageReady() && applyRemoteSnapshot.signature === signature) {
+      remoteSync.ready = result.initialized === true;
+      return;
+    }
     const displayDefaults = normalizeContactDisplayConfig({ ...(records["settings:customer"] || {}), ...(result.effective?.config?.customer || {}) });
     contactProfiles = normalizeContactProfiles(Object.fromEntries(Object.entries(records).filter(([key])=>key.startsWith("contact:")).map(([key,value])=>["wa:"+key.slice(8),value])), displayDefaults);
     contactTags = Object.fromEntries(Object.entries(contactProfiles).map(([key,value])=>[key,value.tagIds]));
@@ -1764,7 +1806,7 @@
     deletedTagIds = normalizeDeletedTagIds(customerSettings.deletedTagIds);
     tagCatalog = normalizeTagCatalog(Object.entries(records).filter(([key])=>key.startsWith("tag:")).map(([key,value])=>({...value,id:key.slice(4)})), deletedTagIds);
     const effective = result.effective;
-    if (effective) {
+    if (effective && result.initialized) {
       for (const key of ["inputSelector","outgoingSelector","voiceSelector"]) {
         if (effective.config?.ai?.[key]) try { document.querySelector(effective.config.ai[key]); } catch { throw new Error("Docker 热配置中的 "+key+" 不是有效选择器；请修正服务端配置。"); }
       }
@@ -1797,7 +1839,9 @@
       chatExporter.applySettings(settings,remoteSync.managed);
     }
     const tagsMigrated=migrateCustomerTagOwnership();
-    remoteSync.ready = true;
+    remoteSync.ready = result.initialized === true;
+    remoteSync.customerCacheOwner = `${remoteSync.url}|${remoteSync.accountId}`;
+    contactStoreModeReady = true;
     customerSearchController?.refresh();
     if(tagsMigrated)queueRemoteChanges();
     activateTranslationSource();
@@ -1806,7 +1850,12 @@
     applyRemoteSnapshot.signature = signature;
     if (!panel.classList.contains("hidden") && !["INPUT","TEXTAREA","SELECT"].includes(shadow.activeElement?.tagName)) {
       const active = panel.querySelector(".tab.active")?.dataset.tab;
-      if (active === "customer") renderCustomerManagement();
+      const editorKey=(remoteSync.enabled?remoteSync.accountId:"local")+"|"+customerConversation().key;
+      // Focus moves to Save before click fires. Replacing a dirty form in that
+      // window removes the button and drops the click, even though input is kept.
+      const editingCustomer=active === "customer" && customerDrafts.has(editorKey)
+        && panel.querySelector('[data-content="customer"]')?.dataset.profileBinding===editorKey;
+      if (active === "customer" && !editingCustomer) renderCustomerManagement();
       else if (active === "translation") renderTranslation();
       else if (active === "ai") renderAi();
     }
@@ -1822,14 +1871,14 @@
       await refreshSyncIdentity();
       owner=remoteSync.accountId;serviceUrl=remoteSync.url;
       if (!remoteSync.ready) {
-        const cached = await extensionRequest({type:"shardx-sync-bootstrap",accountId:owner});
+        const cached = await extensionRequest({type:"shardx-sync-bootstrap",accountId:owner,serviceUrl});
         await refreshSyncIdentity();
         if(!remoteSync.enabled || remoteSync.accountId!==owner || remoteSync.url!==serviceUrl)return;
-        if (cached.ok && cached.initialized) applyRemoteSnapshot(cached);
+        if (cached.ok) applyRemoteSnapshot(cached, true);
       }
       changes = Object.values(remoteSync.dirty || {}); remoteSync.dirty = {};
       const account = remoteSync.accountId;
-      const result = await extensionRequest({type:"shardx-sync-run",accountId:account,changes,choice},90000);
+      const result = await extensionRequest({type:"shardx-sync-run",accountId:account,serviceUrl,changes,choice},90000);
       if (!result.ok) throw new Error(result.error);
       await refreshSyncIdentity();
       if (!remoteSync.enabled || remoteSync.accountId !== account || remoteSync.url!==serviceUrl) return;
@@ -1861,7 +1910,9 @@
       if (remoteSync.enabled) {
         contactProfiles = {}; contactTags = {}; remoteSync.status = "正在读取远程资料…";
         await runRemoteSync();
-        if (!panel.querySelector('[data-content="customer"].hidden')) renderCustomerManagement();
+        const content=panel.querySelector('[data-content="customer"]');
+        const scope=`${remoteSync.accountId}|${customerConversation().key}`;
+        if (!content.hidden && (!content.contains(shadow.activeElement) && !customerDrafts.has(scope))) renderCustomerManagement();
       } else {remoteSync.status=remoteSync.requested?"远程存储默认已开启，请填写 Docker 服务地址和访问令牌并保存连接。":"远程同步已关闭。";updateSyncStatus();if(!panel.querySelector('[data-content="customer"].hidden'))renderCustomerManagement();}
     } catch(error) { remoteSync.status = error.message; }
     finally {
@@ -1911,6 +1962,7 @@
     return {
       name: conversation.name,
       nameKey: normalizeContactKeyPart(conversation.name),
+      phone: conversationPhoneIdentity(conversation),
       note: "",
       stage: CONTACT_STAGES[0],
       source: "",
@@ -1962,6 +2014,8 @@
     }
     profile.name = conversation.name;
     profile.nameKey = normalizeContactKeyPart(conversation.name);
+    const phone=conversationPhoneIdentity(conversation);
+    if(phone && profile.phone!==phone){profile.phone=phone;profile.updatedAt=Date.now();migrated=true;}
     profile.tagIds = [...new Set([...(profile.tagIds || []), ...(contactTags[sourceKey] || []), ...(contactTags[conversation.key] || [])])]
       .filter((id) => tagCatalog.some((tag) => tag.id === id));
     if (sourceKey !== conversation.key) {
@@ -2093,7 +2147,7 @@
   }
 
   function customerSearchScope() {
-    return remoteSync.enabled ? `remote:${remoteSync.accountId}:${Boolean(remoteSync.ready)}` : "local";
+    return remoteSync.enabled ? `remote:${remoteSync.accountId}:${Boolean(customerStorageReady())}` : "local";
   }
 
   function customerSearchKeyForRow(row, name, profileKeys) {
@@ -2125,7 +2179,7 @@
     const chats = new Map((remoteSync.chats || []).map(chat => [`wa:${chat.id}`, chat.name]));
     const byProfile = new WeakMap();
     const entries = [];
-    if (contactStoreModeReady && (!remoteSync.enabled || remoteSync.ready)) {
+    if (contactStoreModeReady && (customerStorageReady())) {
       for (const [key, profile] of Object.entries(contactProfiles)) {
         const nativeName = chats.get(key) || "";
         const phone = normalizePhoneIdentity(profile.phone) || key.match(/^wa:(\d+)@(?:c\.us|s\.whatsapp\.net)$/)?.[1]
@@ -2169,7 +2223,7 @@
       entries.push(entry);
       if (profile) byProfile.set(profile, entry);
     };
-    if (contactStoreModeReady && (!remoteSync.enabled || remoteSync.ready)) {
+    if (contactStoreModeReady && (customerStorageReady())) {
       for (const chat of remoteSync.chats || []) {
         const jid = canonicalSyncJid(chat.id);
         if (jid) addNativeCandidate("wa:" + jid, chat.name || "");
@@ -2240,7 +2294,7 @@
   }
 
   function selectSavedCustomer(key) {
-    if ((!contactProfiles[key] && !customerSearchIndex().byKey.has(key)) || (remoteSync.enabled && !remoteSync.ready)) return false;
+    if ((!contactProfiles[key] && !customerSearchIndex().byKey.has(key)) || (remoteSync.enabled && !customerStorageReady())) return false;
     customerSelection = {key, account:remoteSync.enabled ? remoteSync.accountId : "local"};
     customerSections.add("profile");
     return true;
@@ -2350,7 +2404,7 @@
       clearTimeout(timer);
       if (scope !== customerSearchScope()) { scope = customerSearchScope(); input.value = ""; rendered = ""; customerSearchCache = null; results.replaceChildren(); }
       clear.hidden = !input.value;
-      if (!input.value.trim() || !contactStoreModeReady || (remoteSync.enabled && !remoteSync.ready)) { close(); return; }
+      if (!input.value.trim() || !contactStoreModeReady || (remoteSync.enabled && !customerStorageReady())) { close(); return; }
       const matches = searchSavedCustomers(input.value, exact);
       const html = matches.slice(0, limit).map(entry => `<button type="button" class="result" data-key="${escapeHtml(entry.key)}"><strong>${escapeHtml(entry.profile?.name || entry.displayName || entry.nativeName || entry.phone || entry.key)}</strong><small>${entry.phone ? escapeHtml(`+${entry.phone}`) + " · " : ""}${escapeHtml(entry.profile?.stage || "WhatsApp会话")}</small>${entry.field ? `<small>${escapeHtml(entry.field.label)}：<mark>${escapeHtml(entry.field.value)}</mark></small>` : ""}</button>`).join("")
         + (matches.length > limit ? '<button type="button" data-more>显示更多客户</button>' : "");
@@ -2568,7 +2622,7 @@
       if (!title || !name) continue;
       const profile = contactProfileForRow(row, name);
       contactLayoutStyle(row, "display", contactMatchesFilter(profile, name, true) ? null : "none");
-      setConversationTitle(titleElement, name, contactTitleForProfile(profile, name, contactPhoneForRow(row, name)));
+      setConversationTitle(titleElement, name, contactTitleForProfile(profile, name));
       let meta = row.querySelector("[data-shardx-contact-meta]");
       let avatarMeta = row.querySelector("[data-shardx-contact-avatar-meta]");
       const markup = contactMetaMarkup(profile, "content");
@@ -2640,10 +2694,15 @@
     if (remoteSync.enabled) {
       const rawMessageId = main.querySelector('[data-testid^="conv-msg-"][data-id], [data-id^="true_"], [data-id^="false_"]')?.getAttribute("data-id") || "";
       const messageJid = canonicalSyncJid(rawMessageId.match(/^(?:true|false)_([^_]+)_/)?.[1]);
-      const duplicated = remoteSync.chats.filter(chat=>normalizeContactKeyPart(chat.name)===normalizeContactKeyPart(name)).length > 1;
-      const bound = remoteSync.ready && remoteSync.activeId && remoteSync.headerName === name
-        && (!messageJid || messageJid === remoteSync.activeId) && (!duplicated || messageJid === remoteSync.activeId);
-      return { name, key: bound ? "wa:" + remoteSync.activeId : "" };
+      const matchingChats = remoteSync.chats.filter(chat => normalizeContactKeyPart(chat.name) === normalizeContactKeyPart(name));
+      const uniqueNameJid = matchingChats.length === 1 ? canonicalSyncJid(matchingChats[0].id) : "";
+      const activeId = canonicalSyncJid(remoteSync.activeId);
+      const headerMatches = normalizeContactKeyPart(remoteSync.headerName) === normalizeContactKeyPart(name);
+      const resolvedJid = messageJid || (headerMatches ? activeId : "") || uniqueNameJid;
+      const bound = remoteSync.accountId && resolvedJid
+        && (!activeId || resolvedJid === activeId)
+        && (!messageJid || !activeId || messageJid === activeId);
+      return { name, key: bound ? "wa:" + resolvedJid : "" };
     }
     const header = titleElement?.closest("header, [data-testid=conversation-panel-header], [data-testid=conversation-header]");
     const identity = cleanConversationTitle(
@@ -2661,10 +2720,20 @@
   function renderConversationHeaderTitle(conversation = currentConversation()) {
     const titleElement = conversationHeaderTitleElement();
     const nativeName = nativeTitleText(titleElement) || conversation?.name;
-    if (!titleElement || !conversation?.key || !nativeName) return;
-    const profile = profileForKey(conversation.key, nativeName);
-    const phone = conversationPhoneForDisplay(conversation, nativeName);
-    setConversationTitle(titleElement, nativeName, contactTitleForProfile(profile, nativeName, phone));
+    if (!titleElement || !nativeName || (!conversation?.key && !remoteSync.enabled)) return;
+    let profile = profileForKey(conversation?.key || "", nativeName);
+    let resolvedConversation = conversation || {name:nativeName, key:""};
+    if (!profile && remoteSync.enabled) {
+      const jid = canonicalSyncJid(remoteSync.activeId)
+        || remoteSync.chats.filter(chat => normalizeContactKeyPart(chat.name) === normalizeContactKeyPart(nativeName)).map(chat => canonicalSyncJid(chat.id)).filter(Boolean)[0];
+      if (jid) {
+        resolvedConversation = {...conversation, key:`wa:${jid}`};
+        profile = profileForKey(resolvedConversation.key, nativeName);
+      }
+    }
+    const phone = conversationPhoneForDisplay(resolvedConversation, nativeName);
+    const textElement = [...titleElement.querySelectorAll('[dir="auto"]')].find(visibleElement) || titleTextElement(titleElement);
+    setConversationTitle(titleElement, nativeName, contactTitleForProfile(profile, nativeName, phone), textElement);
   }
 
   function currentTranslationOverrides() {
@@ -2780,7 +2849,9 @@
   function renderCustomerResults() {
     const target=panel.querySelector("[data-customer-results]");
     if (!target) return;
-    const matches=searchSavedCustomers(contactFilter.query, contactFilter.exact, contactFilter.tagId);
+    // The global search includes native chats with no customer profile. This
+    // library renders saved profiles only; null entries must not abort editor binding.
+    const matches=searchSavedCustomers(contactFilter.query, contactFilter.exact, contactFilter.tagId).filter(({profile})=>profile);
     const count=panel.querySelector("[data-customer-total]");if(count)count.textContent=`${Object.keys(contactProfiles).length} 位`;
     const selectedKey=customerConversation().key;
     const markup=`<p class="hint" role="status">匹配 ${matches.length} 位 · 显示 ${Math.min(matches.length,customerResultLimit)} 位。点击展开对应客户资料。</p><div class="customer-results">${matches.slice(0,customerResultLimit).map(({key,profile,phone,field})=>`<button type="button" class="customer-result" data-customer-key="${escapeHtml(key)}" aria-current="${selectedKey===key}"><strong>${escapeHtml(profile.name || phone || key)}</strong><small>${phone ? escapeHtml(`+${phone}`)+" · " : ""}${escapeHtml(profile.stage || "")} · ${escapeHtml(profile.intent || "")} · ${profile.tagIds?.length || 0} 个标签</small>${field?`<small>${escapeHtml(field.label)}：<mark>${escapeHtml(field.value)}</mark></small>`:""}</button>`).join("")}</div>${matches.length>customerResultLimit?'<button type="button" class="button secondary" data-more-customers>显示更多客户</button>':""}`;
@@ -2831,7 +2902,7 @@
   }
 
   function moveTagCatalog(id, direction, targetId = "") {
-    if (runtimeState.invalidated || (remoteSync.enabled && !remoteSync.ready)) return;
+    if (runtimeState.invalidated || (remoteSync.enabled && !customerStorageReady())) return;
     const key=customerConversation().key,owned=customerTagCatalog(key);
     const index = owned.findIndex((tag) => tag.id === id);
     const offset = direction === "up" ? -1 : direction === "down" ? 1 : 0;
@@ -2890,6 +2961,8 @@
     const intentOptions = CONTACT_INTENTS.map((intent) => `<option value="${escapeHtml(intent)}" class="${contactStatusClass("intent", intent)}" ${profile.intent === intent ? "selected" : ""}>${escapeHtml(intent)}</option>`).join("");
     return customerSection("profile","客户资料",`
       <section class="settings-card">
+        <div data-profile-availability hidden><p class="hint" role="status" data-profile-unavailable-reason></p><button type="button" class="button secondary" data-open-customer-section="connection">查看同步连接</button></div>
+        <label class="label">客户手机号<input data-profile-field="phone" type="tel" inputmode="tel" autocomplete="tel" value="${escapeHtml(profile.phone ? `+${profile.phone}` : "")}" maxlength="32" placeholder="例如 +52 55 1234 5678" /></label>
         <label class="label">${copy.note}<textarea data-profile-field="note" rows="3" maxlength="1000" placeholder="${copy.notePlaceholder}">${escapeHtml(profile.note)}</textarea></label>
         <div class="translation-language-grid">
           <label class="label">${copy.stage}<select class="customer-status-select ${contactStatusClass("stage", profile.stage)}" data-profile-field="stage">${stageOptions}</select></label>
@@ -2897,11 +2970,11 @@
         </div>
         <label class="label">${copy.source}<input data-profile-field="source" value="${escapeHtml(profile.source)}" maxlength="120" placeholder="${copy.sourcePlaceholder}" /></label>
         <label class="check-row"><input type="checkbox" data-profile-field="important" ${profile.important ? "checked" : ""} />${copy.important}</label>
+        <div class="status" data-status="profile" role="status" aria-live="polite"></div>
         <div class="row end"><button class="button primary save-contact-profile" type="button">${copy.saveProfile}</button></div>
         <p class="hint">${remoteSync.enabled ? "资料按登录账号和联系人永久保存到 Docker；离线修改写入扩展待同步队列。" : copy.profileStorageHint}</p>
         <div class="direction-card"><span>${copy.contactStats}</span><span class="muted">${copy.lastContact}：${formatContactTime(profile.lastContactAt)} · ${copy.messageCount}：${profile.messageCount}</span></div>
-        <div class="status" data-status="profile"></div>
-      </section>`,"备注 · 阶段 · 来源");
+      </section>`,"手机号 · 备注 · 阶段 · 来源");
   }
 
   function contactDisplayConfigForm(profile) {
@@ -2931,7 +3004,18 @@
     return `<details class="customer-section" data-customer-section="${key}" ${customerSections.has(key)?"open":""}><summary><span>${title}</span><small>${noteHtml?note:escapeHtml(note)}</small></summary><div class="customer-section-body">${body}</div></details>`;
   }
 
+  function customerStorageReady() {
+    return !remoteSync.enabled || Boolean(remoteSync.accountId && (remoteSync.ready
+      || remoteSync.customerCacheOwner === `${remoteSync.url}|${remoteSync.accountId}`));
+  }
 
+  function customerEditorUnavailableReason(binding) {
+    if(runtimeState.invalidated)return "扩展连接已失效，请刷新 WhatsApp。";
+    if(remoteSync.enabled && !remoteSync.accountId)return "正在识别 WhatsApp 登录账号，请稍候。";
+    if(!customerStorageReady())return "正在读取本机客户资料，请稍候。";
+    if(!binding?.key)return "尚未识别当前客户，请先打开客户会话，正在自动重试。";
+    return "";
+  }
 
   function currentCustomerIdentity() {
     const conversation=currentConversation();
@@ -2947,9 +3031,9 @@
     return true;
   }
 
-  function applyCustomerQuickChange(binding, change) {
+  function applyCustomerQuickChange(binding, change, onPersist) {
     const current=currentCustomerIdentity();
-    if(runtimeState.invalidated || !binding.key || current.key!==binding.key || current.account!==binding.account || (remoteSync.enabled && !remoteSync.ready))return false;
+    if(runtimeState.invalidated || !binding.key || current.key!==binding.key || current.account!==binding.account || (remoteSync.enabled && !customerStorageReady()))return false;
     if(change.type==="tag" && !customerTagCatalog(binding.key).some(tag=>tag.id===change.id))return false;
     if(change.type==="stage" && !CONTACT_STAGES.includes(change.value))return false;
     if(change.type==="create-tag" && (!String(change.name || "").trim() || !/^#[0-9a-f]{6}$/i.test(change.color || "")))return false;
@@ -2971,7 +3055,10 @@
       profile.tagIds=[...new Set([...(profile.tagIds || []),tag.id])];contactTags[binding.key]=profile.tagIds;
     } else if(change.type==="delete-tag")removeCustomTag(change.id,binding.key);
     else for(const key of ["note","source","intent"])profile[key]=change.value[key].trim();
-    profile.updatedAt=Date.now();persistContactStore();scanContactList();
+    profile.updatedAt=Date.now();
+    const saved=persistContactStore();
+    if(onPersist)Promise.resolve(saved).then(result=>onPersist(result || {ok:true})).catch(error=>onPersist({ok:false,error:error.message}));
+    scanContactList();
     return true;
   }
 
@@ -3017,7 +3104,8 @@
     function renderPopover() {
       const binding=currentCustomerIdentity(),profile=contactProfiles[binding.key] || defaultContactProfile(binding);
       const draft=draftFor(binding),form={...profile,...draft.profile};
-      const disabled=!binding.key || (remoteSync.enabled && !remoteSync.ready) || runtimeState.invalidated;
+      const unavailable=customerEditorUnavailableReason(binding);
+      const disabled=!!unavailable;
       const lock=disabled?"disabled":"";
       popover.innerHTML=`<div class="row"><strong>${escapeHtml(binding.name || "请先打开客户会话")}</strong><button type="button" class="icon-button" data-quick-close aria-label="关闭客户快捷工具">×</button></div>
         <p class="hint">仅设置当前打开的客户 · 标签、阶段与重点即时保存</p>
@@ -3038,7 +3126,7 @@
           <button type="button" class="button primary" data-quick-save ${lock}>保存当前客户资料</button>
         </div></details>
         <div class="row"><button type="button" class="button secondary" data-quick-profile ${lock}>完整客户资料</button><button type="button" class="button secondary" data-quick-manage ${lock}>完整标签管理</button></div>
-        <div role="status" class="customer-quick-status">${disabled?"尚未识别客户或远程身份未就绪，暂不可修改。":"资料填写后点击保存；沿用客户管理的存储与同步设置。"}</div>`;
+        <div role="status" class="customer-quick-status">${disabled?escapeHtml(unavailable):"资料填写后点击保存；沿用客户管理的存储与同步设置。"}</div>`;
       popover.querySelector("[data-quick-close]").addEventListener("click",()=>close(true));
       popover.querySelectorAll("[data-quick-section]").forEach(details=>details.addEventListener("toggle",()=>{if(details.isConnected){if(details.open)openSections.add(details.dataset.quickSection);else openSections.delete(details.dataset.quickSection);placePopover();}}));
       popover.querySelector("[data-quick-name]").addEventListener("input",event=>draft.name=event.target.value);
@@ -3047,14 +3135,18 @@
       popover.querySelectorAll("[data-quick-swatch]").forEach(button=>button.addEventListener("click",()=>updateColor(button.dataset.quickSwatch)));
       popover.querySelectorAll("[data-quick-field]").forEach(field=>{const remember=()=>{(draft.profile ||= {})[field.dataset.quickField]=field.value;if(field.dataset.quickField==="intent")field.className=`customer-status-select ${contactStatusClass("intent",field.value)}`;};field.addEventListener("input",remember);field.addEventListener("change",remember);});
       const apply=change=>{
-        if(!applyCustomerQuickChange(binding,change)){
+        if(!applyCustomerQuickChange(binding,change,result=>{
+          const current=currentCustomerIdentity();
+          if(!opened || current.account!==binding.account || current.key!==binding.key)return;
+          popover.querySelector('[role="status"]').textContent=result.ok===false?"本机保存失败："+(result.error || "请重试"):remoteSync.enabled?"已保存到本机，等待远程同步。":"已保存。";
+        })){
           renderPopover();popover.querySelector('[role="status"]').textContent="客户或账号已切换，未修改原客户，请重新操作。";return false;
         }
         if(change.type==="profile")delete draft.profile;
         if(change.type==="create-tag")draft.name="";
         if(!panel.classList.contains("hidden") && !panel.querySelector('[data-content="customer"].hidden'))renderCustomerManagement();
         signature="";refresh();
-        popover.querySelector('[role="status"]').textContent=remoteSync.enabled?"已写入待同步队列。":"已保存。";
+        popover.querySelector('[role="status"]').textContent="正在保存到本机…";
         return true;
       };
       const createTag=()=>{
@@ -3089,7 +3181,7 @@
       if(!visible){close();return;}
       // Closed popovers render fresh on open; avoid serializing the tag catalog on idle ticks.
       if(!opened){signature="";return;}
-      const next=JSON.stringify([binding,remoteSync.ready,profile?.tagIds,profile?.stage,profile?.important,profile?.note,profile?.source,profile?.intent,profile?.displayConfig,tagCatalog]);
+      const next=JSON.stringify([binding,customerStorageReady(),profile?.tagIds,profile?.stage,profile?.important,profile?.note,profile?.source,profile?.intent,profile?.displayConfig,tagCatalog]);
       if(next!==signature){signature=next;if(opened)renderPopover();}
     }
     toggle.addEventListener("click",event=>{
@@ -3147,6 +3239,29 @@
       <div class="customer-actions"><button type="button" class="button primary" data-open-customer-section="tags">设置标签</button><button type="button" class="button secondary" data-open-customer-section="profile">编辑资料</button><button type="button" class="button secondary" data-locate-customer>定位联系人</button>${customerSelection.key?'<button type="button" class="button secondary" data-follow-current>返回当前聊天客户</button>':""}</div>
       <p class="customer-footnote">${customerSelection.key?"此处资料绑定所选客户，不会改变当前聊天。":"标签绑定当前客户，切换聊天后自动跟随。"}</p>
     </section>`;
+  }
+
+  function refreshCustomerProfileViews(binding) {
+    const account=remoteSync.enabled?remoteSync.accountId:"local";
+    if(binding.account!==account || binding.key!==customerConversation().key)return;
+    const profile=contactProfiles[binding.key];
+    if(!profile)return;
+    const overview=panel.querySelector(".customer-overview");
+    if(overview) {
+      const desired=document.createElement("div");
+      desired.innerHTML=customerOverview(profile);
+      for(const selector of [".customer-name",".customer-summary",".tag-cloud"]) {
+        const current=overview.querySelector(selector),next=desired.querySelector(selector);
+        if(current && next && current.innerHTML!==next.innerHTML)current.innerHTML=next.innerHTML;
+      }
+      const note=overview.querySelector(".customer-note-preview");
+      if(!profile.note)note?.remove();
+      else if(note)note.textContent=profile.note;
+      else overview.insertBefore(desired.querySelector(".customer-note-preview"),overview.querySelector(".tag-cloud"));
+    }
+    customerQuickController?.refresh();
+    renderCustomerResults();
+    scanContactList();
   }
 
   function customerManagementForm(profile, formProfile = profile) {
@@ -3226,7 +3341,7 @@
       if(result.routingChanged){
         await Promise.all([loadAiConfig(),loadTranslationServiceConfig()]);
         const connection=await extensionRequest({type:"shardx-sync-status"});
-        if(connection.ok && connection.url!==remoteSync.url){remoteSync.url=connection.url;remoteSync.ready=false;remoteSync.records={};remoteSync.configured=connection.configured;remoteSync.enabled=connection.enabled && connection.configured;remoteSync.configVersion="";remoteSync.managed={};activateTranslationSource();runRemoteSync();}
+        if(connection.ok && connection.url!==remoteSync.url){remoteSync.url=connection.url;remoteSync.customerCacheOwner="";remoteSync.ready=false;remoteSync.records={};remoteSync.configured=connection.configured;remoteSync.enabled=connection.enabled && connection.configured;remoteSync.configVersion="";remoteSync.managed={};activateTranslationSource();runRemoteSync();}
       }
       if(aiConfig.requestMode === "docker" && result.aiDefaults){
         const previous=JSON.stringify(aiConfig);
@@ -3569,12 +3684,22 @@
     const profile = customerProfile();
     const boundCustomer=customerConversation().key, boundAccount=remoteSync.enabled?remoteSync.accountId:"local";
     const draftKey=`${boundAccount}|${boundCustomer}`;
+    const receiptKey=`${remoteSync.enabled?remoteSync.url:"local"}|${draftKey}`;
     const editorValid=()=>{
-      const valid=!!boundCustomer && boundCustomer===customerConversation().key && boundAccount===(remoteSync.enabled?remoteSync.accountId:"local") && (!remoteSync.enabled || remoteSync.ready);
+      const valid=!!boundCustomer && boundCustomer===customerConversation().key && boundAccount===(remoteSync.enabled?remoteSync.accountId:"local") && (customerStorageReady());
       if(!valid)panel.querySelector('[data-status="profile"]').textContent="账号或客户已切换，请重新选择客户后保存；未写入其他客户。";
       return valid;
     };
-    panel.querySelector('[data-content="customer"]').innerHTML = customerManagementForm(profile,{...profile,...customerDrafts.get(draftKey)});
+    const customerContent=panel.querySelector('[data-content="customer"]');
+    let profileSavePending = false;
+    customerContent.innerHTML = customerManagementForm(profile,{...profile,...customerDrafts.get(draftKey)});
+    customerContent.dataset.profileBinding=draftKey;
+    const receipt=customerSaveReceipts.get(receiptKey);
+    if(receipt && !customerDrafts.has(draftKey)
+      && Object.entries(receipt.values).every(([key,value])=>profile[key]===value)) {
+      customerContent.querySelector('[data-status="profile"]').textContent=receipt.text;
+      customerContent.querySelector(".save-contact-profile").textContent=receipt.label;
+    } else customerSaveReceipts.delete(receiptKey);
     panel.querySelectorAll("[data-customer-section]").forEach(details=>details.addEventListener("toggle",()=>{
       if(!details.isConnected)return;
       if(details.open)customerSections.add(details.dataset.customerSection);else customerSections.delete(details.dataset.customerSection);
@@ -3591,12 +3716,67 @@
         draft[field.dataset.profileField]=field.type==="checkbox"?field.checked:field.value;
         if(field.dataset.profileField==="stage"||field.dataset.profileField==="intent")field.className=`customer-status-select ${contactStatusClass(field.dataset.profileField,field.value)}`;
         customerDrafts.set(draftKey,draft);
+        customerSaveReceipts.delete(receiptKey);
+        if(!profileSavePending) {
+          customerContent.querySelector(".save-contact-profile").textContent=copy.saveProfile;
+          customerContent.querySelector('[data-status="profile"]').textContent="有未保存的修改。";
+        }
         if(customerDrafts.size>50)customerDrafts.delete(customerDrafts.keys().next().value);
       };
       field.addEventListener("input",remember);field.addEventListener("change",remember);
     });
+    panel.querySelector(".save-contact-profile")?.addEventListener("click", async (event) => {
+      if(profileSavePending || !editorValid())return;
+      if (!customerConversation().key) return;
+      const button=event.currentTarget;
+      const status=customerContent.querySelector('[data-status="profile"]');
+      const fields=[...customerContent.querySelectorAll("[data-profile-field]")];
+      const values={};
+      fields.forEach((field) => {
+        const key = field.dataset.profileField;
+        values[key] = field.type === "checkbox" ? field.checked : field.value.trim();
+      });
+      customerDrafts.set(draftKey,{...values});
+      customerSaveReceipts.delete(receiptKey);
+      profileSavePending=true;
+      button.disabled=true;
+      button.textContent="保存中…";
+      // Keep the 1.7.70 editing behavior: queue latency must not lock the form.
+      // Only the captured values belong to this save; later input remains a draft.
+      const currentValues=()=>Object.fromEntries(fields.map(field=>[field.dataset.profileField,field.type==="checkbox"?field.checked:field.value.trim()]));
+      status.textContent=remoteSync.enabled?"正在写入扩展同步队列…":"正在保存客户资料…";
+      try {
+        await saveCustomerProfile({key:boundCustomer,account:boundAccount},values);
+        const changed=JSON.stringify(currentValues())!==JSON.stringify(values);
+        if (!changed) customerDrafts.delete(draftKey);
+        if(boundCustomer!==customerConversation().key || boundAccount!==(remoteSync.enabled?remoteSync.accountId:"local"))return;
+        refreshCustomerProfileViews({key:boundCustomer,account:boundAccount});
+        button.textContent=changed?copy.saveProfile:remoteSync.enabled?"已保存到本机":copy.saved;
+        // Preserve the live inputs, focus and newer draft instead of replacing
+        // the form when the asynchronous acknowledgement arrives.
+        status.textContent=changed?"本次资料已保存；继续输入的修改尚未保存。":remoteSync.enabled?"已保存到本机，等待远程同步。":copy.saved;
+        if(!changed) {
+          const profile=contactProfiles[boundCustomer];
+          customerSaveReceipts.set(receiptKey,{values:Object.fromEntries(Object.keys(values).map(key=>[key,profile[key]])),text:status.textContent,label:button.textContent});
+          if(customerSaveReceipts.size>50)customerSaveReceipts.delete(customerSaveReceipts.keys().next().value);
+        }
+      } catch(error) {
+        if (customerContent.isConnected && customerContent.dataset.profileBinding===draftKey) {
+          customerDrafts.set(draftKey,currentValues());
+          status.textContent="保存失败："+error.message;
+          button.textContent="保存失败，重试";
+        }
+      } finally {
+        profileSavePending=false;
+        button.disabled=false;
+      }
+    });
     bindRemoteSyncForm();
-    if (!customerConversation().key) panel.querySelectorAll("[data-profile-field],.save-contact-profile,[data-tag-id],[data-contact-display-field]").forEach(element => { element.disabled = true; });
+    const unavailable=customerEditorUnavailableReason({key:boundCustomer});
+    const availability=customerContent.querySelector("[data-profile-availability]");
+    availability.hidden=!unavailable;
+    availability.querySelector("[data-profile-unavailable-reason]").textContent=unavailable;
+    if (unavailable) panel.querySelectorAll("[data-profile-field],.save-contact-profile,[data-tag-id],[data-contact-display-field]").forEach(element => { element.disabled = true; });
     renderCustomerResults();
     panel.querySelector("[data-follow-current]")?.addEventListener("click",()=>{customerSelection={key:"",account:""};renderCustomerManagement();});
     panel.querySelector("[data-locate-customer]")?.addEventListener("click",()=>{
@@ -3752,24 +3932,9 @@
       const tagStatus = panel.querySelector('[data-status="tags"]');
       if (tagStatus) tagStatus.textContent = copy.saved;
     });
-    panel.querySelector(".save-contact-profile")?.addEventListener("click", () => {
-      if(!editorValid())return;
-      if (!customerConversation().key) return;
-      const item = customerProfile();
-      panel.querySelectorAll("[data-profile-field]").forEach((field) => {
-        const key = field.dataset.profileField;
-        item[key] = field.type === "checkbox" ? field.checked : field.value.trim();
-      });
-      item.updatedAt = Date.now();
-      customerDrafts.delete(draftKey);
-      persistContactStore();
-      scanContactList();
-      renderCustomerManagement();
-      panel.querySelector('[data-status="profile"]').textContent = copy.saved;
-    });
     panel.querySelectorAll("[data-contact-display-field]").forEach((field) => {
       const managed = false;
-      field.disabled = !boundCustomer || runtimeState.invalidated || (remoteSync.enabled && !remoteSync.ready) || managed;
+      field.disabled = !boundCustomer || runtimeState.invalidated || (remoteSync.enabled && !customerStorageReady()) || managed;
       if (managed) field.title="由 Docker 热配置管理";
       field.addEventListener("change", () => {
         if (!saveCustomerDisplaySetting({ key: boundCustomer, account: boundAccount }, field.dataset.contactDisplayField, field.checked)) { renderCustomerManagement(); return; }
@@ -4389,6 +4554,8 @@
       return {accountId:remoteSync.accountId,chatId,name:currentConversation().name};
     },
     remoteRequest:extensionRequest,
+    imageBackupScope:()=>remoteSync.url,
+    captureChatImage:(messageId,attachment)=>callComposeBridge("read-chat-image",{messageId,url:attachment.url},20000),
     settingsChanged:section=>queueRemoteChanges(section),
   });
   globalThis.ShardXChatExporter.startFloating(chatExporter.floatingRequest);
@@ -4402,6 +4569,7 @@
     if (voiceWorkspace.parentElement !== container) container.appendChild(voiceWorkspace);
     voiceWorkspace.classList.toggle("voice-quick-workspace", compact);
     voiceManager.render(voiceWorkspace);
+    voiceManager.setCompact(compact);
   }
 
   function createVoiceQuickTools() {
@@ -4642,6 +4810,7 @@
 
   function voiceMessageRoot(node) {
     return node?.closest?.('[data-testid="msg-container"]')
+      || node?.closest?.('[data-id^="true_"], [data-id^="false_"]')
       || node?.closest?.('.copyable-text')
       || node?.closest?.('[data-id]')
       || node?.closest?.('[role="row"]')
@@ -4889,9 +5058,15 @@
     }
   }
 
+  function isVoiceIconTitle(node) {
+    return node?.matches?.("svg > title") && /^(?:ic-play-arrow-filled|ic-pause-filled|ic-pause)$/.test(String(node.textContent || "").trim());
+  }
+
   function voicePlayerContainer(root) {
     const microphone = root.querySelector('[data-icon="ptt-file"], [data-testid="ptt-file"]');
-    const play = root.querySelector('[aria-label="播放语音消息"], [aria-label="Play voice message"], [data-testid="ptt-play"], audio');
+    const playNode = root.querySelector('[data-icon="audio-play"], [data-icon="audio-pause"], [data-icon="ptt-play"], [data-icon="ptt-pause"], [aria-label*="播放语音消息"], [aria-label*="Play voice message"], [aria-label*="Reproducir mensaje de voz"], [aria-label*="Reproduzir mensagem de voz"], [aria-label*="Lire le message vocal"], [aria-label*="Sprachnachricht abspielen"], [aria-label*="Воспроизвести голосовое сообщение"], [aria-label*="تشغيل رسالة صوتية"], [data-testid="ptt-play"], [data-testid="ptt-pause"], audio')
+      || [...root.querySelectorAll("svg > title")].find(isVoiceIconTitle);
+    const play = playNode?.closest('button, [role="button"]') || playNode;
     if (microphone && play) {
       for (let parent = microphone.parentElement; parent && root.contains(parent); parent = parent.parentElement) {
         if (parent.contains(play)) return parent;
@@ -4902,8 +5077,12 @@
 
   function addVoiceAction(sourceNode) {
     if (!aiConfig.voiceEnabled) return;
+    if (sourceNode?.closest?.('[data-testid="quoted-message"], [data-testid="quoted-message-container"], .quoted-message, .quoted-mention, .shardx-voice-result, .shardx-ai-result, .shardx-archived-history')) return;
     const root = voiceMessageRoot(sourceNode);
-    if (!(root instanceof HTMLElement) || root.closest("header, footer, #shardx-web-assistant")) return;
+    if (!(root instanceof HTMLElement) || !root.closest("#main") || root.closest('header, footer, [contenteditable="true"], #shardx-web-assistant')) return;
+    // WhatsApp rewrites className on hover; this marker keeps layout independent of it.
+    const direction = messageDirection(root);
+    if (root.getAttribute("data-shardx-voice-message") !== direction) root.setAttribute("data-shardx-voice-message", direction);
     if (!root.classList.contains("shardx-voice-message")) root.classList.add("shardx-voice-message");
     updateVoiceDirectionStyle(root, root, "shardx-voice-message");
     root.querySelectorAll(":scope > .shardx-voice-result").forEach((result) => {
@@ -4929,7 +5108,9 @@
     button.textContent = "语音译";
     button.title = `翻译语音为${languageLabel(aiConfig.targetLanguage)}`;
     button.setAttribute("aria-label", button.title);
-    button.addEventListener("click", () => translateVoiceMessage(sourceNode, button));
+    // WhatsApp can replace the original play icon without replacing this row.
+    // Resolve audio from the current message, not a detached discovery node.
+    button.addEventListener("click", () => translateVoiceMessage(root, button));
     actionRow.appendChild(button);
     const player = voicePlayerContainer(root);
     (player || root.querySelector(".message-in, .message-out") || root).appendChild(actionRow);
@@ -4940,7 +5121,10 @@
   function scanVoiceMessages() {
     if (!aiConfig.voiceEnabled) {
       document.querySelectorAll(".shardx-voice-action").forEach((el) => el.remove());
-      document.querySelectorAll(".shardx-voice-message").forEach((el) => el.classList.remove("shardx-voice-message", "shardx-voice-message-incoming", "shardx-voice-message-outgoing"));
+      document.querySelectorAll(".shardx-voice-message, [data-shardx-voice-message]").forEach((el) => {
+        el.removeAttribute("data-shardx-voice-message");
+        el.classList.remove("shardx-voice-message", "shardx-voice-message-incoming", "shardx-voice-message-outgoing");
+      });
       return;
     }
     const candidates = new Set();
@@ -4949,11 +5133,18 @@
     };
     const selector = aiConfig.voiceSelector || DEFAULT_AI_CONFIG.voiceSelector;
     collect(selector);
-    // WhatsApp currently renders voice notes with a custom player: the stable
-    // node is the play button/progress slider, not an <audio> element.
-    collect('#main [aria-label*="播放语音消息"], #main [aria-label*="Play voice message"], #main [aria-label*="语音留言进度滑块"], #main [data-testid*="audio"], #main [data-testid*="ptt"], #main [data-testid*="voice"]');
-    collect("audio, video");
-    candidates.forEach(addVoiceAction);
+    // Stable player icons survive locale/fingerprint changes and work before
+    // playback creates an <audio>. Keep this fallback even for saved selectors.
+    if (selector !== DEFAULT_VOICE_SELECTOR) collect(DEFAULT_VOICE_SELECTOR);
+    const roots = new Set();
+    for (const node of candidates) {
+      if (node.matches?.("svg > title") && !isVoiceIconTitle(node)) continue;
+      if (node.closest('[data-testid="quoted-message"], [data-testid="quoted-message-container"], .quoted-message, .quoted-mention, .shardx-voice-result, .shardx-ai-result, .shardx-archived-history')) continue;
+      const root = voiceMessageRoot(node);
+      if (!root || roots.has(root)) continue;
+      roots.add(root);
+      addVoiceAction(node);
+    }
   }
 
   function aiContextForMessage(node, currentText) {
@@ -6158,42 +6349,153 @@
         && (style.overflowY === "auto" || style.overflowY === "scroll");
     };
     const preferred = main.querySelector('[data-testid="conversation-panel-messages"]');
-    if (preferred && isScrollableMessagePane(preferred)) return preferred;
-    return [main, ...main.querySelectorAll("*")]
-      .filter(isScrollableMessagePane)
-      .sort((a, b) => a.clientHeight - b.clientHeight)[0] || null;
+    if (preferred && ["auto","scroll"].includes(getComputedStyle(preferred).overflowY)) return preferred;
+    const candidates=[main, ...main.querySelectorAll("*")];
+    return candidates.filter(isScrollableMessagePane).sort((a,b)=>a.clientHeight-b.clientHeight)[0]
+      || candidates.filter(node=>!["footer","header"].includes(node.tagName?.toLowerCase()) && !node.closest("footer, header, .shardx-archived-history, #shardx-web-assistant") && ["auto","scroll"].includes(getComputedStyle(node).overflowY) && node.clientHeight>=100 && node.getBoundingClientRect().width>=main.getBoundingClientRect().width*.6).sort((a,b)=>a.clientHeight-b.clientHeight)[0] || null;
+  }
+
+  function archivedMessageKey(message) {
+    return String(message.id || "").replace(/@s\.whatsapp\.net(?=_|$)/g,"@c.us");
+  }
+
+  function orderedArchivedMessages(messages) {
+    const unique=new Map();
+    for(const message of messages){if(!message || typeof message!=="object")continue;const key=archivedMessageKey(message);if(key)unique.set(key,message);}
+    // Keep the server's stable paging order when a timestamp has no unambiguous date.
+    const stamp=message=>{
+      const value=String(message.time || "").trim();
+      if(/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(value)){const time=Date.parse(value);return Number.isFinite(time)?time:null;}
+      const match=value.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\s*,\s*(\d{1,2})\/(\d{1,2})\/(\d{4})$/i);
+      if(!match || !match[4])return null;
+      let hour=Number(match[1]);if(hour<1 || hour>12)return null;hour=hour%12+(/pm/i.test(match[4])?12:0);
+      const month=Number(match[5]),day=Number(match[6]),year=Number(match[7]);
+      if(hour>23 || Number(match[2])>59 || Number(match[3]||0)>59 || month<1 || month>12 || day<1 || day>31)return null;
+      return Date.UTC(year,month-1,day,hour,Number(match[2]),Number(match[3]||0));
+    };
+    const rows=[...unique.values()];
+    // Local displayed dates have no timezone; never compare them to absolute ISO dates.
+    const basis=message=>/^\d{4}-\d{2}-\d{2}T/.test(String(message.time || "").trim())?"absolute":"displayed";
+    if(rows.every(message=>stamp(message)!==null && basis(message)===basis(rows[0])))rows.sort((a,b)=>stamp(a)-stamp(b));
+    return rows;
   }
 
   function archivedMessageNode(message) {
-    const article=document.createElement("article");
-    article.className="shardx-archived-message";
-    const direction=message.direction==="outgoing"?"outgoing":"incoming";
+    const article=document.createElement("article");article.className="shardx-archived-message";
+    article.dataset.messageId=archivedMessageKey(message);
+    const direction=["outgoing","incoming"].includes(message.direction)?message.direction:"unknown";
     article.dataset.direction=direction;
     const meta=document.createElement("div");meta.className="shardx-archived-message-meta";
-    const sender=document.createElement("span");sender.textContent=direction==="outgoing"?"我方":"对方";
-    const time=document.createElement("span");time.textContent=String(message.time || "");
-    meta.append(sender,time);
-    const body=document.createElement("div");body.className="shardx-archived-message-body";
-    const text=String(message.text || message.originalText || message.translationText || "[该备份仅包含消息元数据]");
-    body.textContent=text;
-    article.append(meta,body);
+    const sender=document.createElement("span");sender.textContent=direction==="outgoing"?"我方":direction==="incoming"?"对方":"方向未记录";
+    if(message.sender)sender.title=String(message.sender);
+    const time=document.createElement("span");time.textContent=String(message.time || "时间未记录");meta.append(sender,time);article.append(meta);
+    const add=(className,text)=>{const node=document.createElement("div");node.className=className;node.textContent=text;article.append(node);};
+    if(message.quote)add("shardx-archived-message-quote","引用："+message.quote);
+    const text=message.text || message.originalText;
+    if(text)add("shardx-archived-message-body",String(text));
+    const translated=new Set();
+    for(const item of [{text:message.translationText,label:"译文"},...(Array.isArray(message.translations)?message.translations:[])]){
+      if(!item?.text || item.text===text || translated.has(item.text))continue;translated.add(item.text);add("shardx-archived-message-translation",`${item.label || "译文"}：${item.text}`);
+    }
+    for(const item of Array.isArray(message.attachments)?message.attachments:[]){
+      const label={image:"图片/贴纸",audio:"语音",video:"视频",file:"文件"}[item.type] || "附件";
+      const row=document.createElement("div");row.className="shardx-archived-message-attachment";row.textContent=`[${label}] ${item.name || ""}`;
+      try{const url=new URL(item.url);if(["https:","http:"].includes(url.protocol)){const link=document.createElement("a");link.href=url.href;link.target="_blank";link.rel="noopener noreferrer";link.textContent="打开已备份链接";row.append(" · ",link);}else row.append(" · 原附件未存入备份");}catch{row.append(" · 原附件未存入备份");}
+      article.append(row);
+    }
+    if(!text && !translated.size && !message.attachments?.length)add("shardx-archived-message-body","[该备份仅包含消息元数据]");
+    if(message.isRevoked)add("shardx-archived-message-status","消息已撤回 · 显示服务端保留的内容");
+    else if(message.status)add("shardx-archived-message-status",String(message.status));
     return article;
+  }
+
+  function archivedHistoryContextKey(conversation=currentConversation()) {
+    if(!remoteSync.enabled || !remoteSync.ready || !remoteSync.accountId || !conversation.key)return "";
+    return JSON.stringify([remoteSync.url,remoteSync.accountId,remoteSync.historyConnectionEpoch || 0,conversation.key,conversationPhoneIdentity(conversation)]);
+  }
+
+  function updateArchivedHistoryView() {
+    const conversation=currentConversation(),key=archivedHistoryContextKey(conversation);
+    if(key!==archivedHistoryViewKey){
+      document.querySelectorAll("#main .shardx-archived-history").forEach(node=>node.remove());
+      archivedHistoryViewKey=key;archivedHistoryExpanded=false;archivedHistoryGeneration++;
+      archivedHistoryBusy=false;archivedHistory=null;archivedHistoryError="";archivedHistoryRequestKey="";archivedIdentityKey="";
+      archivedConversationKey=conversation.key;archivedAccountKey=remoteSync.accountId;
+    }
+    maybeOpenArchivedHistory(conversation,key);
+    renderArchivedHistory();
+  }
+
+  function cancelArchivedHistoryAutoCheck() {
+    clearTimeout(archivedHistoryAutoCheck.timer);
+    Object.assign(archivedHistoryAutoCheck,{key:"",reason:"",scroller:null,since:0,timer:0});
+  }
+
+  function archivedHistoryAutoReason(conversation) {
+    if(!/^wa:\d+@(c\.us|lid)$/.test(conversation.key) || !conversationPhoneIdentity(conversation) || document.hidden || navigator.onLine===false)return "";
+    const main=document.querySelector("#main"),scroller=conversationMessageScroller();
+    if(!main || !scroller || !findComposer() || main.querySelector('[aria-busy="true"], [role="progressbar"], [data-testid="conversation-panel-loading"], [data-testid="conversation-loading"], [data-testid="loading-messages"]'))return "";
+    // Empty text on stickers, audio, images or revoked/system messages is not evidence.
+    const native=[...scroller.querySelectorAll('[data-testid="msg-container"], [data-id^="true_"], [data-id^="false_"]')].filter(node=>!node.closest('.shardx-archived-history'));
+    if(native.some(node=>/^[（(]?未备份正文或正文为空[）)]?$/.test(messageText(node).trim())))return "placeholder";
+    return native.length===0?"empty":"";
+  }
+
+  function maybeOpenArchivedHistory(conversation,key) {
+    if(!key || archivedHistoryExpanded || archivedHistoryAutoAttempts.has(key)){cancelArchivedHistoryAutoCheck();return;}
+    const reason=archivedHistoryAutoReason(conversation),scroller=conversationMessageScroller();
+    if(!reason){cancelArchivedHistoryAutoCheck();return;}
+    if(archivedHistoryAutoCheck.key!==key || archivedHistoryAutoCheck.reason!==reason || archivedHistoryAutoCheck.scroller!==scroller){
+      cancelArchivedHistoryAutoCheck();Object.assign(archivedHistoryAutoCheck,{key,reason,scroller,since:Date.now()});
+    }
+    const remaining=(reason==="empty"?3000:1000)-(Date.now()-archivedHistoryAutoCheck.since);
+    if(remaining>0){
+      if(!archivedHistoryAutoCheck.timer)archivedHistoryAutoCheck.timer=window.setTimeout(()=>{archivedHistoryAutoCheck.timer=0;updateArchivedHistoryView();},remaining);
+      return;
+    }
+    setArchivedHistoryExpanded(true);
+  }
+
+  function setArchivedHistoryExpanded(expanded) {
+    if(!archivedHistoryViewKey || archivedHistoryViewKey!==archivedHistoryContextKey())return;
+    archivedHistoryAutoAttempts.add(archivedHistoryViewKey);
+    if(archivedHistoryAutoAttempts.size>256)archivedHistoryAutoAttempts.delete(archivedHistoryAutoAttempts.values().next().value);
+    cancelArchivedHistoryAutoCheck();
+    archivedHistoryExpanded=expanded;
+    if(!expanded){archivedHistoryGeneration++;archivedHistoryBusy=false;renderArchivedHistory();return;}
+    // Reopening checks the bounded cache's TTL; periodic sync never changes its key.
+    archivedIdentityKey="";
+    void loadArchivedHistoryPage(false);
+  }
+
+  function archivedHistoryLiveIds() {
+    const live=new Set();
+    if(archivedHistory?.accountId===remoteSync.accountId){
+      const saved=new Set((archivedHistory.messages || []).map(archivedMessageKey));
+      for(const node of conversationMessageScroller()?.querySelectorAll('[data-testid="msg-container"]') || []){
+        const id=archivedMessageKey({id:node.closest('[data-id]')?.getAttribute("data-id")});
+        if(id && saved.has(id))live.add(id);
+      }
+    }
+    return live;
   }
 
   function paintArchivedHistory(container) {
     const view=container.shardxHistoryView;
-    if(view?.history===archivedHistory && view.busy===archivedHistoryBusy && view.error===archivedHistoryError && view.identity===archivedIdentityKey)return;
-    container.shardxHistoryView={history:archivedHistory,busy:archivedHistoryBusy,error:archivedHistoryError,identity:archivedIdentityKey};
+    if(!archivedHistoryExpanded){container.hidden=true;return;}
+    container.hidden=false;
+    // Only suppress an identical live message from the SAME backup account.
+    const live=archivedHistoryLiveIds();
+    const signature=[...live].sort().join("|");
+    if(view?.expanded===true && view.history===archivedHistory && view.busy===archivedHistoryBusy && view.error===archivedHistoryError && view.identity===archivedIdentityKey && view.live===signature)return;
+    container.shardxHistoryView={expanded:true,history:archivedHistory,busy:archivedHistoryBusy,error:archivedHistoryError,identity:archivedIdentityKey,live:signature};
     container.replaceChildren();
-    const label=document.createElement("div");label.className="shardx-archived-history-label";
-    label.textContent="封号前历史对话 · 服务端备份 · 只读";
-    const note=document.createElement("div");note.className="shardx-archived-history-note";
-    note.textContent="按完整客户手机号精确匹配；未识别手机号时仅匹配原会话 ID。";
-    container.append(label,note);
+    const label=document.createElement("div");label.className="shardx-archived-history-label";label.textContent="历史对话 · 服务端备份 · 只读";
+    const note=document.createElement("div");note.className="shardx-archived-history-note";note.textContent="历史备份与下方当前聊天分开展示，不合并为同一时间线。";container.append(label,note);
     const history=archivedHistory;
+    const actions=document.createElement("div");actions.className="shardx-archived-history-sources";
     if(history?.sources?.length>1){
       const identity=archivedIdentityKey;
-      const sources=document.createElement("div");sources.className="shardx-archived-history-sources";
       for(const source of history.sources){
         const button=document.createElement("button");button.type="button";button.className="shardx-archived-history-more";
         button.textContent=`${source.accountId===remoteSync.accountId?"当前账号":"历史账号"} ${source.accountId.replace(/@.*$/,"")} · ${source.messageCount} 条`;
@@ -6203,129 +6505,170 @@
           if(identity!==archivedIdentityKey || archivedHistoryBusy || currentConversation().key!==archivedConversationKey)return;
           archivedHistory={accountId:source.accountId,chatId:source.chatId,name:source.name,sources:history.sources,messages:[],cursor:0,hasMore:true,total:Number(source.messageCount)||0,matched:true};
           archivedHistoryRequestKey="";void loadArchivedHistoryPage(false);
-        });sources.append(button);
-      }container.append(sources);
+        });actions.append(button);
+      }
     }
-    for(const message of history?.messages || [])container.append(archivedMessageNode(message));
-    if(archivedHistoryBusy){const status=document.createElement("div");status.className="shardx-archived-history-status";status.textContent="正在读取封号前历史消息…";container.append(status);}
-    else if(archivedHistoryError){const status=document.createElement("div");status.className="shardx-archived-history-status";status.textContent=`历史消息读取失败：${archivedHistoryError}`;container.append(status);}
-    if(archivedHistoryError){const retry=document.createElement("button");retry.type="button";retry.className="shardx-archived-history-more";retry.textContent="重试读取历史";retry.addEventListener("click",()=>{archivedHistory=null;archivedHistoryError="";void loadArchivedHistoryPage(false);});container.append(retry);}
-    else if(history?.hasMore){
-      const button=document.createElement("button");button.type="button";button.className="shardx-archived-history-more";button.textContent="加载更早对话";
-      button.addEventListener("click",()=>{void loadArchivedHistoryPage(true);});container.append(button);
+    if(actions.childElementCount)container.append(actions);
+    let overlap=0;
+    for(const message of history?.messages || []){if(live.has(archivedMessageKey(message))){overlap++;continue;}container.append(archivedMessageNode(message));}
+    const status=document.createElement("div");status.className="shardx-archived-history-status";status.setAttribute("role","status");
+    status.textContent=archivedHistoryBusy?"正在读取历史消息…":archivedHistoryError?`历史消息读取失败：${archivedHistoryError}`:history && !history.matched?"该客户暂无可用历史备份":overlap?`另有 ${overlap} 条已在下方当前聊天中显示`:"—— 当前网页聊天 ——";container.append(status);
+    if(archivedHistoryError){const retry=document.createElement("button");retry.type="button";retry.className="shardx-archived-history-more";retry.textContent="重试读取历史";retry.addEventListener("click",()=>{void loadArchivedHistoryPage(Boolean(history?.messages?.length),true);});container.append(retry);}
+  }
+
+  function archivedHistoryToolbarSummary() {
+    if(archivedHistoryExpanded){
+      if(archivedHistoryBusy)return "正在读取历史备份…";
+      if(archivedHistoryError)return "读取失败，可点击刷新重试";
+      if(archivedHistory && !archivedHistory.matched)return "该客户暂无可用历史备份";
+      return `已加载 ${archivedHistory?.messages?.length || 0} 条历史 · 当前聊天仍可正常使用`;
     }
+    if(archivedHistoryAutoCheck.reason==="empty")return "当前会话暂无消息 · 稳定3秒后尝试备份";
+    if(archivedHistoryAutoCheck.reason==="placeholder")return "发现空正文占位 · 正在确认";
+    return "当前已有消息或历史已收起 · 按需查看备份";
+  }
+
+  function positionArchivedHistoryToolbar() {
+    archivedHistoryToolbarFrame=0;
+    const toolbar=document.getElementById("shardx-history-toolbar"),main=document.querySelector("#main"),composer=findComposer();
+    if(!toolbar || toolbar.hidden || !main || !composer)return;
+    const bounds=main.getBoundingClientRect();
+    const width=toolbar.shardxHasPosition?innerWidth-16:Math.min(innerWidth-16,bounds.width-24);
+    if(width<160){toolbar.hidden=true;return;}
+    if(toolbar.style.maxWidth!==`${width}px`)toolbar.style.maxWidth=`${width}px`;
+    if(toolbar.shardxHasPosition){toolbar.shardxDrag?.keepInViewport();return;}
+    const header=main.querySelector(":scope > header, [data-testid=conversation-panel-header], [data-testid=conversation-header]") || main.querySelector("header");
+    const left=Math.max(8,Math.min(bounds.left+12,innerWidth-toolbar.offsetWidth-8));
+    const top=Math.max(8,Math.min((header?.getBoundingClientRect().bottom ?? bounds.top)+8,innerHeight-toolbar.offsetHeight-8));
+    for(const [key,value] of [["left",`${left}px`],["top",`${top}px`]])if(toolbar.style[key]!==value)toolbar.style[key]=value;
+  }
+
+  function scheduleArchivedHistoryToolbarPosition() {
+    if(!archivedHistoryToolbarFrame)archivedHistoryToolbarFrame=requestAnimationFrame(positionArchivedHistoryToolbar);
+  }
+
+  function renderArchivedHistoryToolbar() {
+    let toolbar=document.getElementById("shardx-history-toolbar");
+    const current=archivedHistoryContextKey(),composer=findComposer();
+    if(!current || current!==archivedHistoryViewKey || !composer){if(toolbar)toolbar.hidden=true;return;}
+    if(!toolbar){
+      toolbar=document.createElement("div");toolbar.id="shardx-history-toolbar";toolbar.setAttribute("role","group");toolbar.setAttribute("aria-label","历史备份操作");
+      const grip=document.createElement("button");grip.type="button";grip.className="shardx-history-toolbar-grip";grip.textContent="⠿";
+      grip.setAttribute("aria-label","拖动历史备份操作条");grip.title="按住拖动，或聚焦后使用方向键移动；位置自动保存";toolbar.append(grip);
+      for(const [action,label] of [["toggle","查看历史备份"],["refresh","刷新历史"],["older","加载更早对话"],["locate","定位历史"]]){
+        const button=document.createElement("button");button.type="button";button.className="shardx-archived-history-more";button.dataset.historyAction=action;button.textContent=label;toolbar.append(button);
+      }
+      const status=document.createElement("small");status.dataset.historySummary="";status.setAttribute("role","status");toolbar.append(status);
+      toolbar.addEventListener("click",event=>{
+        const action=event.target.closest("[data-history-action]")?.dataset.historyAction;
+        if(!action || toolbar.dataset.context!==archivedHistoryContextKey())return;
+        if(action==="toggle")setArchivedHistoryExpanded(!archivedHistoryExpanded);
+        else if(action==="refresh" && !archivedHistoryBusy)void loadArchivedHistoryPage(false,true);
+        else if(action==="older" && !archivedHistoryBusy)void loadArchivedHistoryPage(true);
+        else if(action==="locate")conversationMessageScroller()?.querySelector(".shardx-archived-history")?.scrollIntoView({block:"start",behavior:"instant"});
+      });
+      document.body.append(toolbar);
+      toolbar.shardxDrag=globalThis.ShardXFloatingTools.installDrag({
+        element:toolbar,handle:grip,key:"shardx.historyToolbar.position.v1",
+        onMove:()=>{toolbar.shardxHasPosition=true;},
+        onError:()=>{grip.title="位置保存失败，请重新拖动";},
+      });
+      if(typeof ResizeObserver!=="undefined"){
+        toolbar.shardxResizeObserver=new ResizeObserver(scheduleArchivedHistoryToolbarPosition);toolbar.shardxResizeObserver.observe(toolbar);
+      }
+    }
+    toolbar.hidden=false;toolbar.dataset.context=current;
+    const toggle=toolbar.querySelector('[data-history-action="toggle"]'),label=archivedHistoryExpanded?"收起历史备份":"查看历史备份";
+    if(toggle.textContent!==label)toggle.textContent=label;toggle.setAttribute("aria-expanded",String(archivedHistoryExpanded));
+    for(const action of ["refresh","older","locate"]){
+      const button=toolbar.querySelector(`[data-history-action="${action}"]`);
+      button.hidden=!archivedHistoryExpanded || action==="older" && !archivedHistory?.hasMore;
+      button.disabled=action!=="locate" && archivedHistoryBusy;
+    }
+    const summary=toolbar.querySelector("[data-history-summary]"),text=archivedHistoryToolbarSummary();if(summary.textContent!==text){summary.textContent=text;summary.title=text;}
+    const main=document.querySelector("#main");
+    if(toolbar.shardxMain!==main){
+      if(toolbar.shardxMain)toolbar.shardxResizeObserver?.unobserve(toolbar.shardxMain);
+      toolbar.shardxMain=main;if(main)toolbar.shardxResizeObserver?.observe(main);
+    }
+    const anchor=main?.querySelector("header") || main;
+    if(toolbar.shardxAnchor!==anchor){
+      if(toolbar.shardxAnchor)toolbar.shardxResizeObserver?.unobserve(toolbar.shardxAnchor);
+      toolbar.shardxAnchor=anchor;if(anchor)toolbar.shardxResizeObserver?.observe(anchor);
+    }
+    scheduleArchivedHistoryToolbarPosition();
   }
 
   function renderArchivedHistory() {
-    const scroller=conversationMessageScroller();
-    let dock=document.getElementById("shardx-archived-history-dock");
-    const conversation=currentConversation();
-    if(!scroller || (!archivedHistory?.matched && !archivedHistoryBusy && !archivedHistoryError) || archivedConversationKey!==conversation.key || archivedAccountKey!==remoteSync.accountId || !remoteSync.enabled || !remoteSync.ready){dock?.remove();return;}
-    const binding=`${remoteSync.url || ""}|${archivedAccountKey}|${archivedConversationKey}|${archivedIdentityKey}`;
-    if(dock && dock.dataset.binding!==binding){dock.remove();dock=null;}
-    if(!dock){
-      dock=document.createElement("section");dock.id="shardx-archived-history-dock";dock.dataset.binding=binding;
-      dock.setAttribute("aria-label","客户历史聊天");
-      const toggle=document.createElement("button");toggle.type="button";toggle.className="shardx-archived-history-toggle";
-      toggle.setAttribute("aria-expanded","false");toggle.setAttribute("aria-controls","shardx-archived-history-body");
-      const label=document.createElement("span");label.className="shardx-archived-history-toggle-label";
-      const action=document.createElement("span");action.className="shardx-archived-history-toggle-action";action.textContent="展开 ▴";
-      toggle.append(label,action);
-      const body=document.createElement("div");body.id="shardx-archived-history-body";body.hidden=true;
-      body.setAttribute("role","region");body.setAttribute("aria-label","封号前历史消息，只读");body.tabIndex=0;
-      const container=document.createElement("section");container.className="shardx-archived-history";body.append(container);
-      dock.append(toggle,body);
-      const bound=dock;
-      toggle.addEventListener("click",()=>{
-        if(!bound.isConnected || bound.dataset.binding!==binding || currentConversation().key!==archivedConversationKey)return;
-        const opening=body.hidden;body.hidden=!opening;toggle.setAttribute("aria-expanded",String(opening));action.textContent=opening?"收起 ▾":"展开 ▴";
-        if(opening && !bound.dataset.opened){body.scrollTop=body.scrollHeight;bound.dataset.opened="true";}
-        positionArchivedHistoryDock();
-      });
-      dock.addEventListener("keydown",event=>{
-        if(event.key!=="Escape" || body.hidden)return;
-        event.preventDefault();event.stopPropagation();body.hidden=true;toggle.setAttribute("aria-expanded","false");action.textContent="展开 ▴";toggle.focus({preventScroll:true});
-      });
-      document.body.append(dock);
-    }
-    const container=dock.querySelector(".shardx-archived-history");
-    const body=dock.querySelector("#shardx-archived-history-body");
-    const previousHeight=body.scrollHeight,previousTop=body.scrollTop;
-    const prior=container.shardxHistoryView?.history;
+    if(!remoteSync.enabled || !remoteSync.ready){archivedHistoryCache.clear();archivedHistoryGeneration++;archivedHistoryBusy=false;archivedHistory=null;archivedIdentityKey="";}
+    renderArchivedHistoryToolbar();
+    const scroller=conversationMessageScroller();if(!scroller)return;
+    let container=scroller.querySelector(":scope > .shardx-archived-history");const conversation=currentConversation();
+    if(archivedConversationKey!==conversation.key || archivedAccountKey!==remoteSync.accountId || !remoteSync.enabled || !remoteSync.ready){container?.remove();return;}
+    if(container && !archivedHistoryExpanded){container.hidden=true;return;}
+    if(container)container.hidden=false;
+    const view=container?.shardxHistoryView;
+    if(container?.isConnected && scroller.firstElementChild===container && ((!archivedHistoryExpanded && view?.expanded===false && view.context===archivedHistoryViewKey) || (archivedHistoryExpanded && view?.expanded===true && view.history===archivedHistory && view.busy===archivedHistoryBusy && view.error===archivedHistoryError && view.identity===archivedIdentityKey && (archivedHistory?.accountId!==remoteSync.accountId || view.live===[...archivedHistoryLiveIds()].sort().join("|")))))return;
+    // Anchor the first visible message (historical or native), not total scrollHeight.
+    // This also works while the user reads in the middle of a long current conversation.
+    const top=scroller.getBoundingClientRect().top;
+    const nodes=[...scroller.querySelectorAll('.shardx-archived-message, [data-testid="msg-container"]')];
+    const anchor=nodes.find(node=>node.getBoundingClientRect().bottom>top);
+    const anchorId=anchor?.dataset.messageId,anchorY=anchor?.getBoundingClientRect().top;
+    if(!container){container=document.createElement("section");container.className="shardx-archived-history";container.setAttribute("aria-label","封号前服务端聊天备份");}
     paintArchivedHistory(container);
-    if(!body.hidden && prior!==archivedHistory){
-      const previousFirst=prior?.messages?.[0]?.id;
-      const currentMessages=archivedHistory?.messages || [];
-      const prepended=previousFirst && currentMessages[0]?.id!==previousFirst && currentMessages.some(item=>item.id===previousFirst);
-      body.scrollTop=prepended?previousTop+body.scrollHeight-previousHeight:prior?.messages?.length?previousTop:body.scrollHeight;
-    }
-    const status=archivedHistoryError?"读取失败":archivedHistoryBusy?"读取中…":`${Number(archivedHistory?.total) || archivedHistory?.messages?.length || 0} 条备份`;
-    const text=`历史聊天 · ${status}`;
-    const label=dock.querySelector(".shardx-archived-history-toggle-label");if(label.textContent!==text)label.textContent=text;
-    positionArchivedHistoryDock();
+    if(scroller.firstElementChild!==container)scroller.prepend(container);
+    const restored=anchor?.isConnected?anchor:anchorId?[...container.querySelectorAll('.shardx-archived-message')].find(node=>node.dataset.messageId===anchorId):null;
+    if(restored && Number.isFinite(anchorY)){const delta=restored.getBoundingClientRect().top-anchorY;if(Math.abs(delta)>.5)scroller.scrollTop+=delta;}
   }
 
-  function positionArchivedHistoryDock() {
-    const dock=document.getElementById("shardx-archived-history-dock");
-    if(!dock)return;
-    const main=document.querySelector("#main"),scroller=conversationMessageScroller();
-    if(!main || !scroller){dock.remove();return;}
-    const rect=scroller.getBoundingClientRect(),footer=main.querySelector("footer")?.getBoundingClientRect();
-    const viewportHeight=window.visualViewport?.height || window.innerHeight;
-    const viewportWidth=window.visualViewport?.width || window.innerWidth;
-    const edge=Math.max(0,Math.min(footer?.top ?? rect.bottom,viewportHeight));
-    const left=Math.max(8,rect.left+10),right=Math.min(viewportWidth-8,rect.right-10);
-    dock.style.visibility=right-left<100 || edge<85?"hidden":"visible";
-    dock.style.left=`${left}px`;dock.style.width=`${Math.max(0,right-left)}px`;dock.style.bottom=`${Math.max(0,viewportHeight-edge)+6}px`;
-    const top=main.querySelector("header")?.getBoundingClientRect().bottom ?? rect.top;
-    dock.style.setProperty("--shardx-history-height",`${Math.max(0,Math.min(420,viewportHeight*.5,edge-Math.max(0,top)-56))}px`);
-  }
-
-  async function loadArchivedHistoryPage(older=false) {
+  async function loadArchivedHistoryPage(older=false,force=false) {
     const conversation=currentConversation();
-    if(archivedHistoryBusy || !remoteSync.enabled || !remoteSync.ready || !conversation.key)return;
-    let chatId="";
-    try{chatId=canonicalSyncJid(conversation.key.replace(/^wa:/,""));}catch{return;}
-    const phoneIdentity=conversationPhoneIdentity(conversation);
-    const currentAccount=remoteSync.accountId;
-    const serviceUrl=remoteSync.url;
-    const requestCurrent=()=>remoteSync.enabled && remoteSync.ready && remoteSync.url===serviceUrl
-      && currentConversation().key===conversation.key && remoteSync.accountId===currentAccount
-      && conversationPhoneIdentity(currentConversation())===phoneIdentity;
-    const identityKey=`${serviceUrl}|${currentAccount}|${phoneIdentity ? "phone:"+phoneIdentity : "jid:"+chatId}`;
+    if(!remoteSync.enabled || !remoteSync.ready || !conversation.key){archivedHistoryCache.clear();return;}
+    let chatId="";try{chatId=canonicalSyncJid(conversation.key.replace(/^wa:/,""));}catch{return;}
+    const phoneIdentity=conversationPhoneIdentity(conversation),currentAccount=remoteSync.accountId,serviceUrl=remoteSync.url,connectionEpoch=remoteSync.historyConnectionEpoch || 0;
+    const identityKey=`${serviceUrl}|${currentAccount}|${connectionEpoch}|${phoneIdentity ? "phone:"+phoneIdentity : "jid:"+chatId}`;
     if(identityKey!==archivedIdentityKey){
-      archivedAccountKey=currentAccount;archivedIdentityKey=identityKey;archivedHistory=null;archivedHistoryError="";archivedHistoryRequestKey="";
+      archivedHistoryGeneration++;archivedHistoryBusy=false;archivedAccountKey=currentAccount;archivedIdentityKey=identityKey;
+      const cached=archivedHistoryCache.get(identityKey);
+      archivedHistory=cached && Date.now()-cached.time<ARCHIVED_HISTORY_CACHE_MS?cached.history:null;archivedHistoryError="";archivedHistoryRequestKey=archivedHistory?identityKey:"";
     }
     archivedConversationKey=conversation.key;
-    if(!older && archivedHistoryRequestKey===identityKey && (archivedHistory || archivedHistoryError)){renderArchivedHistory();return;}
+    if(archivedHistoryBusy)return;
+    if(!older && !force && archivedHistoryRequestKey===identityKey && (archivedHistory || archivedHistoryError)){renderArchivedHistory();return;}
     if(older && (!archivedHistory?.matched || !archivedHistory.hasMore))return;
-    archivedHistoryRequestKey=identityKey;
-    archivedHistoryBusy=true;archivedHistoryError="";renderArchivedHistory();
+    let history=force && !older?null:archivedHistory;
+    const generation=++archivedHistoryGeneration;
+    const requestCurrent=()=>generation===archivedHistoryGeneration && remoteSync.enabled && remoteSync.ready && remoteSync.url===serviceUrl
+      && currentConversation().key===conversation.key && remoteSync.accountId===currentAccount && (remoteSync.historyConnectionEpoch || 0)===connectionEpoch && conversationPhoneIdentity(currentConversation())===phoneIdentity;
+    archivedHistoryRequestKey=identityKey;archivedHistoryBusy=true;archivedHistoryError="";renderArchivedHistory();
     try{
-      if(!archivedHistory){
-        const matched=await extensionRequest({type:"shardx-backup-match",accountId:currentAccount,query:phoneIdentity || chatId,limit:50},45000);
-        if(!matched?.ok)throw new Error(matched?.error || "无法匹配当前客户的历史会话");
-        if(!requestCurrent())return;
-        const sources=(matched.matches || []).filter(item=>item.chatId?.replace(/@s\.whatsapp\.net$/,"@c.us")===chatId
-          || (phoneIdentity && normalizePhoneIdentity(item.phone)===phoneIdentity));
-        const oldSources=sources.filter(item=>item.accountId!==currentAccount);
-        const candidates=oldSources.length?oldSources:sources;
-        let exact=candidates.find(item=>item.chatId===chatId)
-          || candidates.find(item=>item.chatId.replace(/@s\.whatsapp\.net$/,"@c.us")==chatId);
-        exact ||= phoneIdentity && candidates.find(item=>normalizePhoneIdentity(item.phone)===phoneIdentity);
+      let firstPage=null;
+      if(!history){
+        const matched=await extensionRequest({type:"shardx-backup-match",accountId:currentAccount,serviceUrl,query:phoneIdentity || chatId,limit:50,includeMessages:true,preferredChatId:chatId},35000);
+        if(!requestCurrent())return;if(!matched?.ok)throw new Error(matched?.error || "无法匹配当前客户的历史会话");
+        const sources=(matched.matches || []).filter(item=>typeof item.accountId==="string" && typeof item.chatId==="string" && (item.chatId.replace(/@s\.whatsapp\.net$/,"@c.us")===chatId || (phoneIdentity && normalizePhoneIdentity(item.phone)===phoneIdentity)));
+        const oldSources=sources.filter(item=>item.accountId!==currentAccount),candidates=oldSources.length?oldSources:sources;
+        const exact=candidates.find(item=>item.chatId.replace(/@s\.whatsapp\.net$/,"@c.us")===chatId) || (phoneIdentity && candidates.find(item=>normalizePhoneIdentity(item.phone)===phoneIdentity));
         if(!exact){archivedHistory={chatId,messages:[],hasMore:false,total:0,matched:false};return;}
-        if(!requestCurrent())return;
-        archivedHistory={accountId:exact.accountId,chatId:exact.chatId,name:exact.name,sources,messages:[],cursor:0,hasMore:true,total:Number(exact.messageCount)||0,matched:true};
+        history={accountId:exact.accountId,chatId:exact.chatId,name:exact.name,sources,messages:[],cursor:0,hasMore:true,total:Number(exact.messageCount)||0,matched:true};
+        if(matched.history?.accountId===exact.accountId && matched.history.chatId===exact.chatId && Array.isArray(matched.history.messages))firstPage={ok:true,...matched.history};
       }
-      if(!archivedHistory.accountId || !archivedHistory.hasMore)return;
-      const result=await extensionRequest({type:"shardx-backup-read",accountId:archivedHistory.accountId,chatId:archivedHistory.chatId,after:older?archivedHistory.cursor:0,latest:true},90000);
-      if(!result?.ok)throw new Error(result?.error || "服务端读取失败");
-      if(!requestCurrent())return;
-      const prior=archivedHistory.messages || [];
-      const incoming=result.messages || [];
-      archivedHistory={...archivedHistory,messages:older?[...incoming,...prior]:incoming,cursor:result.cursor,hasMore:result.hasMore===true,total:result.total ?? archivedHistory.total};
+      if(!history.accountId || !history.hasMore)return;
+      const selected=history;
+      const result=firstPage || await extensionRequest({type:"shardx-backup-read",accountId:selected.accountId,serviceUrl,chatId:selected.chatId,after:older?selected.cursor:0,latest:true},35000);
+      if(!requestCurrent())return;if(!result?.ok)throw new Error(result?.error || "服务端读取失败");
+      const prior=selected.messages || [],incoming=Array.isArray(result.messages)?result.messages:[];
+      archivedHistory={...selected,messages:orderedArchivedMessages(older?[...incoming,...prior]:incoming),cursor:result.cursor,hasMore:result.hasMore===true,total:result.total ?? selected.total};
+      if(older && result.hasMore===true && result.cursor===selected.cursor)throw new Error("服务端分页游标未前进，请刷新历史后重试");
     }catch(error){if(requestCurrent())archivedHistoryError=String(error?.message || "请求失败").slice(0,180);}
-    finally{archivedHistoryBusy=false;renderArchivedHistory();if(!requestCurrent())scheduleScan(0);}
+    finally{
+      if(requestCurrent()){
+        archivedHistoryBusy=false;
+        if(archivedHistory && !archivedHistoryError && archivedHistory.messages.length<=1000){archivedHistoryCache.delete(identityKey);archivedHistoryCache.set(identityKey,{history:archivedHistory,time:Date.now()});while(archivedHistoryCache.size>12)archivedHistoryCache.delete(archivedHistoryCache.keys().next().value);}
+        renderArchivedHistory();
+      }
+    }
   }
 
   function scrollConversationUp(messageCount) {
@@ -6533,13 +6876,16 @@
     if (state?.panel) state.panel.hidden = !visible;
   }
 
-  async function replaceComposerText(composer, text) {
-    if (!composer.isConnected || findComposer() !== composer) throw new Error("会话已变化，已停止替换草稿。");
+  async function replaceComposerText(composer, text, stillCurrent = () => true) {
+    if (!composer.isConnected || findComposer() !== composer || !stillCurrent()) throw new Error("会话已变化，已停止替换草稿。");
     let bridgeUpdated = false;
     if (typeof callComposeBridge === "function") {
       const activeChat = await callComposeBridge("get-active-chat");
       if (!activeChat?.active || !activeChat.id) {
         throw new Error("当前 WhatsApp 会话尚未就绪，原文未发送。");
+      }
+      if (!composer.isConnected || findComposer() !== composer || !stillCurrent()) {
+        throw new Error("会话或草稿已变化，已停止替换草稿。");
       }
       await callComposeBridge("set-compose-text", {
         text,
@@ -6599,15 +6945,46 @@
     });
   }
 
+  function isComposerSendButton(button, composer) {
+    const root = composer.closest("footer") || composer.closest("#main");
+    if (!root?.contains(button) || host.contains(button)) return false;
+    if (button.disabled || button.getAttribute("aria-disabled") === "true") return false;
+    if (button.matches('[data-testid="send"], [data-testid="compose-btn-send"], [data-icon="send"]')) return true;
+    if (button.querySelector('[data-icon="send"], [data-icon="send-filled"], [data-icon="wds-ic-send-filled"]')) return true;
+    if ([...button.querySelectorAll("svg title")].some(title => /^(?:ic-send-filled|wds-ic-send-filled|send)$/.test(title.textContent.trim()))) return true;
+    return /^(?:Send(?: message)?|发送(?:消息)?|傳送(?:訊息)?|Enviar(?: mensaje| mensagem)?|Envoyer|Senden|Invia|送信|보내기|Отправить|إرسال)$/i
+      .test(button.getAttribute("aria-label") || "");
+  }
+
   function findSendButton(composer) {
-    const root = composer.closest("#main") || document;
-    const candidates = [
-      ...root.querySelectorAll('[data-testid="send"], [data-testid="compose-btn-send"], [aria-label="Send"], [aria-label="发送"], [data-icon="send"]'),
-    ];
-    return candidates.filter((button) => {
-      const rect = button.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0 && !host.contains(button) && !button.disabled;
-    }).map((button) => button.closest("button, [role='button']") || button).pop() || null;
+    const root = composer.closest("footer") || composer.closest("#main");
+    if (!root) return null;
+    return [...root.querySelectorAll("button, [role='button'], [data-testid='send'], [data-icon='send']")]
+      .find(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && isComposerSendButton(button, composer);
+      }) || null;
+  }
+
+  function waitForSendButton(composer, timeoutMs = 1500) {
+    const immediate = findSendButton(composer);
+    if (immediate) return Promise.resolve(immediate);
+    return new Promise((resolve) => {
+      const deadline = Date.now() + timeoutMs;
+      const check = () => {
+        if (!composer.isConnected || findComposer() !== composer) {
+          resolve(null);
+          return;
+        }
+        const button = findSendButton(composer);
+        if (button || Date.now() >= deadline) {
+          resolve(button || null);
+          return;
+        }
+        setTimeout(check, 50);
+      };
+      check();
+    });
   }
 
   function composerStatus(composer, text, failed = false) {
@@ -6902,6 +7279,9 @@
     const requestKey = stableTranslationCacheKey(source, target, original);
     const sameTranslation = () => translationConfig.outgoingSource === source && translationConfig.outgoingTarget === target
       && stableTranslationCacheKey(source, target, original) === requestKey;
+    const sameDraft = (text) => composer.isConnected && findComposer() === composer
+      && currentConversation().key === conversationKey && composerText(composer) === text
+      && translationEnabled("translateOnSend") && sameTranslation();
     sendingComposers.add(composer);
     const previewState = composerInputStates.get(composer);
     if (previewState) clearTimeout(previewState.timer);
@@ -6910,17 +7290,19 @@
       const translationStartedAt = performance.now();
       const readyPreview = previewState?.sourceText === original && previewState.firstTranslationKey === requestKey
         ? previewState.firstText : "";
-      const translated = readyPreview || await fetchTranslation(original, target, source);
+      const translated = String(readyPreview || await fetchTranslation(original, target, source) || "").trim();
       const translationDurationMs = Math.round(performance.now() - translationStartedAt);
-      if (!composer.isConnected || findComposer() !== composer
-          || currentConversation().key !== conversationKey || composerText(composer) !== original || !sameTranslation()) {
+      if (!sameDraft(original)) {
         composerStatus(composer, "会话或草稿已变化，已停止发送。", true);
         return;
       }
+      if (!translated || !translationResultMatchesTarget(translated, target)) {
+        throw new Error(`译文未达到${languageLabel(target)}要求，原文未发送。`);
+      }
       const composerStartedAt = performance.now();
-      await replaceComposerText(composer, translated);
+      await replaceComposerText(composer, translated, () => sameDraft(original));
       const composerDurationMs = Math.round(performance.now() - composerStartedAt);
-      if (currentConversation().key !== conversationKey || composerText(composer) !== translated.trim() || !sameTranslation()) {
+      if (!sameDraft(translated)) {
         throw new Error("会话或草稿已变化，已停止发送。");
       }
       if (!translationResultMatchesTarget(composerText(composer), translationConfig.outgoingTarget)) {
@@ -6928,16 +7310,29 @@
       }
       assertExtensionConnected();
       composerStatus(composer, `已译成${languageLabel(translationConfig.outgoingTarget)}，正在发送。`);
-      const sendButton = findSendButton(composer);
+      const sendButton = await waitForSendButton(composer);
       if (!sendButton) {
-        composerStatus(composer, "译文已放入输入框，请检查后手动发送。", true);
+        composerStatus(composer, "发送按钮暂未就绪，译文已保留；请按回车或点击发送重试。", true);
         return;
       }
+      if (!sameDraft(translated) || !sendButton.isConnected || !isComposerSendButton(sendButton, composer)) {
+        throw new Error("会话、草稿或发送按钮已变化，已停止发送。");
+      }
+      assertExtensionConnected();
       allowNextSendClick.add(composer);
+      allowNextSendClick.add(sendButton);
       rememberOutgoingOriginal(conversationKey, translated.trim(), original);
-      try { sendButton.click(); } finally { allowNextSendClick.delete(composer); }
+      try { sendButton.click(); } finally {
+        allowNextSendClick.delete(composer);
+        allowNextSendClick.delete(sendButton);
+      }
       const seconds = (value) => `${(value / 1000).toFixed(2)} 秒`;
-      composerStatus(composer, `译文已提交发送 · 翻译 ${seconds(translationDurationMs)} · 输入框更新 ${seconds(composerDurationMs)}`);
+      const cleared = await waitForComposerText(composer, "", 3000);
+      if (currentConversation().key === conversationKey && findComposer() === composer) {
+        composerStatus(composer, cleared
+          ? `译文已交给 WhatsApp · 翻译 ${seconds(translationDurationMs)} · 输入框更新 ${seconds(composerDurationMs)}`
+          : "尚未确认 WhatsApp 接收，未自动重发；请检查聊天记录和保留的译文。", !cleared);
+      }
     } catch (error) {
       composerStatus(composer, error.message || copy.translateFailed, true);
     } finally {
@@ -6945,42 +7340,54 @@
     }
   }
 
-  document.addEventListener("click", (event) => {
-    const button = event.target?.closest?.('[data-testid="send"], [data-testid="compose-btn-send"], [aria-label="Send"], [aria-label="发送"], [data-icon="send"]');
-    if (!button || host.contains(button)) return;
-    const composer = findComposer();
-    if (!composer) return;
-    if (allowNextSendClick.has(composer)) {
-      allowNextSendClick.delete(composer);
-      return;
-    }
-    if (sendingComposers.has(composer)) {
+  function installComposerSendGuards() {
+    const interceptPointer = (event) => {
+      if (event.button > 0) return;
+      const composer = findComposer();
+      const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+      const button = target?.closest?.("button, [role='button'], [data-testid='send'], [data-icon='send']");
+      if (!composer || !button || !isComposerSendButton(button, composer)) return;
+      if (allowNextSendClick.has(composer) || allowNextSendClick.has(button)) return;
+      if (!sendingComposers.has(composer)
+        && !(translationEnabled("translateOnSend") && shouldTranslateDraft(composerText(composer)))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      return;
-    }
-    if (translationEnabled("translateOnSend") && shouldTranslateDraft(composerText(composer))) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      translateOutgoingAndSend(composer);
-    }
-  }, true);
+      // Pressing/holding/dragging away must not send. Only release-click commits.
+      if (event.type === "click" && !sendingComposers.has(composer)) void translateOutgoingAndSend(composer);
+    };
 
-  document.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
-    const composer = event.target?.closest?.('[contenteditable="true"], textarea');
-    if (!composer || composer !== findComposer()) return;
-    if (sendingComposers.has(composer)) {
+    const interceptEnter = (event) => {
+      if (event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      const composer = findComposer();
+      if (!composer) return;
+      const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+      const button = target?.closest?.("button, [role='button'], [data-testid='send'], [data-icon='send']");
+      const onSendButton = button && isComposerSendButton(button, composer);
+      if (!(event.key === "Enter" && (target?.closest?.('[contenteditable="true"], textarea') === composer || onSendButton)
+        || event.key === " " && onSendButton)) return;
+      if (!sendingComposers.has(composer)
+        && !(translationEnabled("translateOnSend") && shouldTranslateDraft(composerText(composer)))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      return;
+      if (event.type === "keydown" && !event.repeat && !sendingComposers.has(composer)) {
+        void translateOutgoingAndSend(composer);
+      }
+    };
+    const intercept = event => {
+      if (event.type === "keydown" || event.type === "keypress") interceptEnter(event);
+      else interceptPointer(event);
+    };
+    if (globalThis.ShardXComposerSendGuard) {
+      globalThis.ShardXComposerSendGuard.connect(intercept);
+    } else {
+      // Supports an already-open page during a live development repair.
+      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "keydown", "keypress"]) {
+        window.addEventListener(type, intercept, { capture: true, passive: false });
+      }
     }
-    if (!translationEnabled("translateOnSend")) return;
-    if (!shouldTranslateDraft(composerText(composer))) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    if (!event.repeat) translateOutgoingAndSend(composer);
-  }, true);
+  }
+
+  installComposerSendGuards();
 
   function updateAutoTranslationConversation(conversationKey) {
     if (conversationKey !== autoTranslationConversationKey) {
@@ -7094,8 +7501,7 @@
     if (conversationChanged) {
       lastConversationKey = conversationKey;
     }
-    if (remoteSync.enabled && remoteSync.ready && conversationKey) void loadArchivedHistoryPage(false);
-    else renderArchivedHistory();
+    updateArchivedHistoryView();
     updateCurrentContactStats(messages, conversationChanged);
     scanContactList();
     const autoIncoming = translationEnabled("autoIncoming");
@@ -7151,6 +7557,7 @@
       else {
         if (scopes.has("contacts")) scanContactList();
         if (scopes.has("composer")) scanComposerInputControls();
+        if (scopes.has("voice")) scanVoiceMessages();
       }
     }, document.hidden ? Math.max(1000, delay) : delay);
   }
@@ -7167,7 +7574,7 @@
     if (!(node instanceof Element)) return false;
     // Native rows/columns also carry layout classes. They must still report
     // new messages, title changes and drafts; only injected UI is excluded.
-    return Boolean(node.closest("#shardx-web-assistant, #shardx-customer-search, #shardx-translation-floating-clock, #shardx-quick-scroll-controls, #shardx-archived-history-dock, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status, .shardx-archived-history"));
+    return Boolean(node.closest("#shardx-web-assistant, #shardx-customer-search, #shardx-translation-floating-clock, #shardx-quick-scroll-controls, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status, .shardx-archived-history, #shardx-history-toolbar"));
   }
 
   function isAssistantMutation(record) {
@@ -7182,6 +7589,7 @@
     const target = record.target instanceof Element ? record.target : record.target.parentElement;
     if (record.type === "attributes") {
       if (target?.closest('#pane-side, [data-testid="chat-list"]')) scheduleContactScan();
+      else if (["data-id", "data-icon", "data-testid", "aria-label", "src"].includes(record.attributeName) && target?.closest('#main') && !target.closest('footer, header, [contenteditable="true"]')) scheduleScan(80, "voice");
       return;
     }
     if (target?.closest('#pane-side, [data-testid="chat-list"]')) scheduleContactScan();
@@ -7214,14 +7622,19 @@
       characterData: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["class", "data-id"],
+      attributeFilter: ["class", "data-id", "data-icon", "data-testid", "aria-label", "src"],
     }));
+    // Login/app-shell swaps can replace #main while the old root is observed.
+    // Watch only direct parent changes, not every mutation across the page.
+    for (const root of roots) {
+      if (root.parentElement) bootstrapObserver.observe(root.parentElement, { childList: true });
+    }
+    scheduleScan(0);
   }
 
   observeWhatsAppRoots();
   window.addEventListener("resize", scheduleQuickScrollControls, { passive: true });
-  window.addEventListener("resize", positionArchivedHistoryDock, { passive: true });
-  window.visualViewport?.addEventListener("resize",positionArchivedHistoryDock,{passive:true});
+  window.addEventListener("resize", scheduleArchivedHistoryToolbarPosition, { passive: true });
   // Let WhatsApp finish mounting its chat shell before the first full message scan.
   scheduleScan(250);
   hydrateContactStore();

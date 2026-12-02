@@ -25,15 +25,20 @@
     const pane = document.querySelector("#pane-side") || document.querySelector("#side");
     const titleCount = globalThis.ShardXUnreadCount.titleUnreadCount(document.title);
     countSource = pane ? (titleCount ? "title+sidebar" : "sidebar") : (titleCount ? "title" : "unavailable");
-    if (!pane) return titleCount || null;
+    // WhatsApp's title is the canonical unread-chat total, including rows
+    // outside its virtualized list. Never parse whole chat rows/phone numbers.
+    if (titleCount > 0) return titleCount;
+    if (!pane) return null;
 
-    const markers = [...pane.querySelectorAll('[aria-label*="unread" i], [aria-label*="未读"], [data-testid*="unread" i]')]
+    const markers = [...pane.querySelectorAll('[data-testid="icon-unread-count"], [data-testid="unread-count"], [aria-label*="unread" i], [aria-label*="未读"]')]
+      .filter(marker => marker.childElementCount === 0 && !marker.matches(rowSelector))
       .map(marker => {
         const label = `${marker.getAttribute("aria-label") || ""} ${marker.textContent || ""}`.trim();
         return { row: marker.closest(rowSelector) || marker, label, visible: visible(marker) };
       });
     // WhatsApp virtualizes the sidebar: off-screen chats may not have DOM rows.
-    return Math.max(titleCount, globalThis.ShardXUnreadCount.countUnreadMarkers(markers));
+    // Count chats, not the phone/message/date digits of an accessible row.
+    return new Set(markers.filter(marker => marker.visible).map(marker => marker.row)).size;
   }
 
   function report() {
@@ -87,12 +92,15 @@
         characterData: true,
         childList: true,
         subtree: true,
+        attributeFilter: ["aria-label", "data-testid"],
       });
       report();
     }
   }
 
   observePane();
+  const title = document.querySelector("title");
+  if (title) new MutationObserver(scheduleReport).observe(title, { childList: true, characterData: true, subtree: true });
   setInterval(() => {
     observePane();
     report();

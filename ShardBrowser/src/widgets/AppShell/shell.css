@@ -1,6 +1,6 @@
 /* One frame for every launcher page. Colors remain linked to the UI kit theme. */
 .app-shell {
-  --shell-rail: 80px;
+  --shell-rail: 148px;
   display: grid;
   grid-template-columns: var(--shell-rail) minmax(0, 1fr);
   height: 100dvh;
@@ -8,31 +8,41 @@
   overflow: hidden;
   background: var(--bg-weak-50);
   color: var(--text-strong-950);
+  font-family: var(--font-sans);
 }
 .app-shell.is-navigation-hidden { grid-template-columns: minmax(0, 1fr); }
 .app-shell-body { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .app-shell-header {
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
   flex: 0 0 48px; min-width: 0; padding: 0 24px;
-  border-bottom: 1px solid var(--stroke-soft-200); background: var(--bg-white-0);
+  border-bottom: 1px solid var(--stroke-soft-200);
+  background: color-mix(in srgb, var(--bg-white-0) 92%, transparent);
+  -webkit-backdrop-filter: saturate(160%) blur(14px);
+  backdrop-filter: saturate(160%) blur(14px);
 }
+.app-shell-header > .app-license-status { margin-inline-start: auto; }
 .app-location { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 11px; color: var(--text-sub-600); white-space: nowrap; }
 .app-location strong { font-weight: 500; color: var(--text-strong-950); overflow: hidden; text-overflow: ellipsis; }
-.app-preview { border: 1px solid var(--stroke-soft-200); border-radius: 5px; padding: 2px 6px; font-size: 10px; color: var(--text-sub-600); }
-.app-sidebar { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--stroke-soft-200); background: var(--bg-white-0); }
+.app-preview { border: 1px solid var(--stroke-soft-200); border-radius: 999px; padding: 3px 8px; font-size: 10px; color: var(--text-sub-600); }
+.app-sidebar {
+  display: flex; flex-direction: column; min-height: 0;
+  border-right: 1px solid var(--stroke-soft-200);
+  background: color-mix(in srgb, var(--bg-white-0) 52%, var(--bg-weak-50));
+}
 .app-sidebar button { color: inherit; font: inherit; cursor: pointer; }
-.app-brand { display: flex; flex: 0 0 66px; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; background: transparent; }
-.app-brand span { font-size: 11px; font-weight: 650; letter-spacing: -.02em; }
+.app-brand { display: flex; flex: 0 0 60px; align-items: center; justify-content: flex-start; gap: 9px; padding: 0 16px; border: 0; background: transparent; }
+.app-brand span { font-size: 13px; font-weight: 650; letter-spacing: -.02em; }
 .app-navigation { flex: 1; min-height: 0; overflow-y: auto; padding: 0 7px 6px; scrollbar-width: thin; }
 .app-nav-group { display: grid; gap: 3px; padding: 8px 0; }
 .app-nav-group + .app-nav-group { border-top: 1px solid var(--stroke-soft-200); }
-.app-navigation .app-nav-item { position: relative; display: flex; align-items: center; flex-direction: column; justify-content: center; gap: 5px; width: 100%; min-height: 52px; border: 0; border-radius: 8px; padding: 7px 3px; background: transparent; color: var(--text-sub-600); }
-.app-nav-item > span:last-child { font-size: 10px; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
+.app-navigation .app-nav-item { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 9px; width: 100%; min-height: 36px; border: 0; border-radius: 7px; padding: 7px 10px; background: transparent; color: var(--text-sub-600); }
+.app-nav-item > span:first-child { flex: 0 0 auto; display: flex; }
+.app-nav-item > span:last-child { font-size: 12px; line-height: 1.3; text-align: start; overflow-wrap: anywhere; }
 .app-navigation .app-nav-item:hover, .app-brand:hover, .app-theme-switch:hover { background: var(--bg-weak-50); color: var(--text-strong-950); }
-.app-navigation .app-nav-item.is-active { color: var(--color-primary-base); background: var(--color-primary-alpha-10); }
-.app-nav-item.is-active::before { content: ""; position: absolute; left: -7px; width: 3px; height: 20px; border-radius: 0 3px 3px 0; background: var(--color-primary-base); }
+.app-navigation .app-nav-item.is-active { color: var(--text-strong-950); background: var(--color-primary-alpha-10); font-weight: 600; }
+.app-nav-item.is-active > span:first-child { color: var(--color-primary-base); }
 .app-sidebar-footer { display: flex; flex-shrink: 0; flex-direction: column; align-items: center; gap: 5px; padding: 8px 0 10px; border-top: 1px solid var(--stroke-soft-200); }
-.app-theme-switch { display: grid; place-items: center; width: 36px; height: 32px; border: 1px solid var(--stroke-soft-200); border-radius: 7px; background: transparent; }
+.app-theme-switch { display: grid; place-items: center; width: 36px; height: 32px; border: 1px solid var(--stroke-soft-200); border-radius: 10px; background: var(--bg-weak-50); }
 .app-version { font-size: 9px; font-variant-numeric: tabular-nums; color: var(--text-sub-600); }
 .app-license-status { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; font-size: 11px; color: var(--text-sub-600); white-space: nowrap; }
 .app-status-dot { flex: 0 0 6px; height: 6px; border-radius: 50%; background: var(--text-soft-400); }
@@ -45,7 +55,7 @@
 .app-license-notice button { flex-shrink: 0; border: 0; border-radius: 5px; padding: 5px 8px; background: var(--color-primary-alpha-10); color: var(--color-primary-base); font: inherit; cursor: pointer; }
 .app-main { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
 .app-main-workspace { overflow: hidden; }
-.app-page { padding: 24px; }
+.app-page { padding: clamp(20px, 2.2vw, 30px); }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 16px 20px; margin-bottom: 20px; }
 .page-heading { flex: 1 1 180px; min-width: 0; }
 .page-heading h1 { margin: 0; font-size: 20px; line-height: 1.5; font-weight: 600; letter-spacing: -.025em; }
@@ -53,16 +63,24 @@
 .page-header-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; max-width: 100%; }
 .page-search { width: 200px; max-width: 100%; }
 .page-header-extra { flex-basis: 100%; min-width: 0; }
-.app-shell :focus-visible { outline: 2px solid var(--color-primary-base); outline-offset: 3px; }
+.app-shell :focus-visible { outline: 2px solid var(--color-primary-base); outline-offset: 3px; border-radius: 6px; }
 .app-main:focus { outline: none; }
 .app-skip { position: fixed; top: -100px; left: 90px; z-index: 10001; background: var(--bg-white-0); color: var(--text-strong-950); padding: 12px; border: 1px solid var(--color-primary-base); border-radius: 6px; }
 .app-skip:focus { top: 34px; }
+.app-page :is(button, input, select, textarea, [role="combobox"]) { font-family: inherit; }
+.app-page :is(input, select, textarea, [role="combobox"]) {
+  border-color: var(--stroke-soft-200);
+}
 @media (max-width: 1200px) {
   .app-license-connection { display: none; }
   .page-header-actions { justify-content: flex-start; }
 }
 @media (max-width: 900px) {
   .app-shell { --shell-rail: 72px; }
+  .app-brand { flex-direction: column; justify-content: center; gap: 3px; padding: 0; }
+  .app-brand span { font-size: 11px; }
+  .app-navigation .app-nav-item { flex-direction: column; justify-content: center; gap: 5px; min-height: 52px; padding: 7px 3px; }
+  .app-nav-item > span:last-child { font-size: 10px; text-align: center; }
   .app-shell-header { padding: 0 16px; }
   .app-license-expiry, .app-preview { display: none; }
   .app-page { padding: 20px 16px; }
@@ -71,4 +89,18 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .app-nav-item, .app-theme-switch { transition: color 120ms, background-color 120ms; }
+}
+
+.app-titlebar-license { position: absolute; right: 14px; max-width: calc(50vw - 150px); min-width: 0; overflow: hidden; }
+.titlebar-custom .app-titlebar-license { right: 150px; max-width: calc(50vw - 245px); }
+.app-titlebar-license .app-license-status { font-size: 10px; gap: 6px; }
+.app-titlebar-license .app-license-state { max-width: 90px; }
+@media (max-width: 1100px) {
+  .app-titlebar-license .app-license-expiry, .app-titlebar-license .app-license-connection { display: none; }
+}
+@media (max-width: 800px) {
+  .app-titlebar-name { transform: translateX(-50px); }
+  .app-titlebar-license { max-width: 190px; }
+  .titlebar-custom .app-titlebar-name { transform: translateX(-80px); }
+  .titlebar-custom .app-titlebar-license { max-width: 130px; }
 }

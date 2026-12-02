@@ -9,7 +9,7 @@ export type WorkspaceLayout = {
 };
 
 export const defaultWorkspaceLayout: WorkspaceLayout = {
-  accounts: true, inspector: true, header: true, footer: true, navigation: true,
+  accounts: true, inspector: false, header: false, footer: false, navigation: true,
   accountWidth: 252, inspectorWidth: 300,
 };
 

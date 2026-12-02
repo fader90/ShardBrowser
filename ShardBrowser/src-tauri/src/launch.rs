@@ -17,6 +17,25 @@ const LAUNCH_GEO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5
 const LAUNCH_UDP_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const LAUNCH_DIRECT_UDP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_background_args(embedded: bool) -> &'static [&'static str] {
+    if embedded {
+        &["--disable-backgrounding-occluded-windows"]
+    } else {
+        &["--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows"]
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn embedded_windows_profiles_use_background_budgets_without_changing_standalone_windows() {
+    assert_eq!(windows_background_args(true), &["--disable-backgrounding-occluded-windows"]);
+    assert_eq!(windows_background_args(false).len(), 3);
+    assert!(windows_background_args(false).contains(&"--disable-background-timer-throttling"));
+    assert!(windows_background_args(false).contains(&"--disable-renderer-backgrounding"));
+}
+
 #[derive(Default)]
 struct AutoGeoResult {
     lookup_attempted: bool,
@@ -27,13 +46,7 @@ async fn geo_check_for_launch(
     proxy_opt: Option<&proxy::ProxyEntry>,
     chained_proxy: Option<&str>,
 ) -> Result<proxy::GeoInfo> {
-    let lookup = async {
-        if let Some(chained_proxy) = chained_proxy {
-            proxy::geo_check_through_local_proxy(chained_proxy, None).await
-        } else {
-            proxy::geo_check_via(proxy_opt, None).await
-        }
-    };
+    let lookup = proxy::geo_check_for_launch(proxy_opt, chained_proxy);
     tokio::time::timeout(LAUNCH_GEO_TIMEOUT, lookup)
         .await
         .map_err(|_| anyhow::anyhow!("geo lookup exceeded the 5s launch budget"))?
@@ -43,6 +56,29 @@ async fn probe_udp_for_launch(entry: &proxy::ProxyEntry) -> Result<u128> {
     tokio::time::timeout(LAUNCH_UDP_PROBE_TIMEOUT, proxy::probe_udp(entry))
         .await
         .map_err(|_| anyhow::anyhow!("UDP relay probe exceeded the 5s launch budget"))?
+}
+
+#[derive(Default)]
+struct FailedRouteProbes(std::collections::HashMap<String, std::time::Instant>);
+impl FailedRouteProbes {
+    fn recent(&self, key: &str) -> bool {
+        self.0.get(key).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(30))
+    }
+    fn record(&mut self, key: String) {
+        self.0.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(30));
+        if self.0.len() >= 64 { self.0.clear(); }
+        self.0.insert(key, std::time::Instant::now());
+    }
+}
+fn failed_route_probes() -> &'static std::sync::Mutex<FailedRouteProbes> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<FailedRouteProbes>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+fn route_probe_key(upstream: &crate::licensing::ProxyRoute, bound: Option<&proxy::ProxyEntry>) -> String {
+    use sha2::{Digest, Sha256};
+    // No raw proxy credentials are stored or logged by this cache.
+    format!("{:x}", Sha256::digest(format!("{}\n{:?}\n{}", upstream.primary, upstream.pre_proxy,
+        bound.and_then(|entry| serde_json::to_string(entry).ok()).unwrap_or_default())))
 }
 
 async fn can_send_udp_for_launch() -> bool {
@@ -63,7 +99,7 @@ pub struct LaunchOutcome {
 /// every niuniu profile. Installed bundles use Tauri's resource directory;
 /// portable executables extract their compile-time copy on first use.
 fn built_in_extension_name_is_supported(name: Option<&str>) -> bool {
-    matches!(name, Some("niuniu" | "niuniu · 192.168.9.22"))
+    matches!(name, Some("niuniu" | "niuniu · 本地9000"))
 }
 
 fn embedded_extension_version() -> Result<String> {
@@ -192,20 +228,21 @@ pub(crate) fn stage_notification_bridge(
     let manifest = EMBEDDED_NOTIFICATION_BRIDGE
         .get_file("manifest.json")
         .context("built-in notification bridge is missing its manifest")?;
-    let manifest: serde_json::Value = serde_json::from_slice(manifest.contents())
+    let mut manifest: serde_json::Value = serde_json::from_slice(manifest.contents())
         .context("built-in notification bridge manifest is invalid")?;
     let version = manifest
         .get("version")
         .and_then(|value| value.as_str())
-        .context("built-in notification bridge has no version")?;
+        .context("built-in notification bridge has no version")?.to_owned();
     ensure!(
         !version.is_empty(),
         "built-in notification bridge has an empty version"
     );
     let path = user_data_dir.join("ShardXWhatsAppNotificationBridge");
-    if path.exists() {
-        std::fs::remove_dir_all(&path).context("replace profile WhatsApp notification bridge")?;
-    }
+    // Chromium can restart a registered MV3 worker using its previous script
+    // URL before it refreshes an unpacked manifest. Keep content-addressed
+    // scripts and their imports available; requests read the current
+    // connection.json, so retained workers never need the previous token.
     std::fs::create_dir_all(&path)
         .context("create profile WhatsApp notification bridge")?;
     for file in EMBEDDED_NOTIFICATION_BRIDGE.files() {
@@ -228,8 +265,44 @@ pub(crate) fn stage_notification_bridge(
         format!("globalThis.SHARDX_NOTIFICATION_SETTINGS = Object.freeze({settings});\n"),
     )
     .context("write notification bridge settings")?;
+    // Unlike cached importScripts, fetch(cache:no-store) reads the new launch
+    // port/token even when Chromium retained the extension's script cache.
+    std::fs::write(path.join("connection.json"), serde_json::to_vec(&settings)?)
+        .context("write live notification bridge connection")?;
     std::fs::write(path.join("bundle-version.txt"), format!("{version}\n"))
         .context("write notification bridge version marker")?;
+    // Unpacked MV3 worker registrations survive browser restarts. Keep their
+    // entrypoint stable when only the ephemeral delivery port/token changes;
+    // rotating that URL can strand the previous registration. The worker
+    // fetches connection.json for each delivery instead of using cached secrets.
+    // Only platform policy belongs in its content-addressed import.
+    use sha2::{Digest, Sha256};
+    let worker_settings = serde_json::json!({
+        "systemNotifications": cfg!(target_os = "windows"),
+    });
+    let settings_bytes = format!(
+        "globalThis.SHARDX_NOTIFICATION_SETTINGS = Object.freeze({worker_settings});\n"
+    ).into_bytes();
+    let settings_name = format!("settings-{:x}.js", Sha256::digest(&settings_bytes));
+    std::fs::write(path.join(&settings_name), settings_bytes)?;
+    let background = std::fs::read_to_string(path.join("background.js"))?
+        .replace("importScripts(\"settings.js\")", &format!("importScripts(\"{settings_name}\")"));
+    let background_name = format!("background-{:x}.js", Sha256::digest(background.as_bytes()));
+    std::fs::write(path.join(&background_name), background)?;
+    manifest["background"]["service_worker"] = serde_json::json!(background_name);
+    for script in manifest["content_scripts"].as_array_mut().into_iter().flatten() {
+        for entry in script["js"].as_array_mut().into_iter().flatten() {
+            let name = entry.as_str().context("invalid notification content script")?;
+            let bytes = std::fs::read(path.join(name))?;
+            let stem = Path::new(name).file_stem().and_then(|value| value.to_str())
+                .context("invalid notification content script name")?;
+            let hashed = format!("{stem}-{:x}.js", Sha256::digest(&bytes));
+            std::fs::write(path.join(&hashed), bytes)?;
+            *entry = serde_json::json!(hashed);
+        }
+    }
+    std::fs::write(path.join("manifest.json"), serde_json::to_vec_pretty(&manifest)?)
+        .context("write cache-addressed notification bridge manifest")?;
     Ok(path)
 }
 
@@ -255,9 +328,9 @@ mod embedded_extension_tests {
     }
 
     #[test]
-    fn built_in_extension_names_accept_formal_and_lan_variants_only() {
+    fn built_in_extension_names_accept_formal_and_local_only() {
         assert!(built_in_extension_name_is_supported(Some("niuniu")));
-        assert!(built_in_extension_name_is_supported(Some("niuniu · 192.168.9.22")));
+        assert!(built_in_extension_name_is_supported(Some("niuniu · 本地9000")));
         for name in [None, Some(""), Some("other"), Some("niuniu · unexpected")] {
             assert!(!built_in_extension_name_is_supported(name));
         }
@@ -331,7 +404,16 @@ mod embedded_extension_tests {
         assert!(settings.contains("\"profileId\":\"profile-a\""));
         assert!(settings.contains("runtime-token-12345678901234567890"));
         assert_eq!(manifest["name"], "niuniu 浏览器提醒");
-        assert_eq!(manifest["version"], "1.2.1");
+        assert_eq!(manifest["version"], "1.2.2");
+        let worker = manifest["background"]["service_worker"].as_str().unwrap();
+        assert!(worker.starts_with("background-") && path.join(worker).is_file());
+        let background = std::fs::read_to_string(path.join(worker)).unwrap();
+        assert!(background.contains("importScripts(\"settings-"));
+        assert!(background.contains("connection.json"));
+        for name in manifest["content_scripts"][0]["js"].as_array().unwrap() {
+            let name = name.as_str().unwrap();
+            assert!(name.contains('-') && path.join(name).is_file());
+        }
         for permission in ["notifications", "tabs"] {
             assert!(manifest["permissions"].as_array().unwrap().iter()
                 .any(|value| value == permission));
@@ -347,13 +429,27 @@ mod embedded_extension_tests {
         for file in ["diagnostics.html", "diagnostics.js", "diagnostics.css"] {
             assert!(path.join(file).is_file(), "missing diagnostic asset: {file}");
         }
+        let first_worker = worker.to_owned();
+        let first_settings = background.split("importScripts(\"").nth(1).unwrap()
+            .split('"').next().unwrap().to_owned();
+        stage_notification_bridge(&temp.0, "profile-a", 41235, "a-fresh-runtime-token").unwrap();
+        let next: serde_json::Value = serde_json::from_slice(&std::fs::read(path.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(next["background"]["service_worker"], first_worker,
+            "rotating delivery credentials must not rotate the MV3 registration");
+        assert!(path.join(&first_worker).is_file(),
+            "Chromium may restart the previously registered MV3 worker after relaunch");
+        assert!(path.join(first_settings).is_file(),
+            "the registered worker must retain its imported settings script");
+        let connection: serde_json::Value = serde_json::from_slice(&std::fs::read(path.join("connection.json")).unwrap()).unwrap();
+        assert_eq!(connection["port"], 41235);
+        assert_eq!(connection["token"], "a-fresh-runtime-token");
         assert_eq!(
             manifest["description"],
             "Shows WhatsApp Web unread message counts on the browser icon."
         );
         assert!(!manifest["name"].as_str().unwrap().contains("ShardX"));
         assert!(!manifest["description"].as_str().unwrap().contains("ShardX"));
-        assert_eq!(manifest["background"]["service_worker"], "background.js");
+        assert!(manifest["background"]["service_worker"].as_str().unwrap().starts_with("background-"));
         assert!(manifest["host_permissions"]
             .as_array()
             .unwrap()
@@ -417,7 +513,7 @@ pub(crate) async fn launch_profile_native(
     bus_token: &str,
     native: &crate::native_host::SpawnConfig,
 ) -> Result<LaunchOutcome> {
-    launch_profile_internal(profile_id, true, true, None, bus_port, bus_token, Some(native)).await
+    launch_profile_internal(profile_id, true, native.headless(), None, bus_port, bus_token, Some(native)).await
 }
 
 async fn launch_profile_internal(
@@ -458,12 +554,15 @@ async fn launch_profile_internal(
 
     let upstream = crate::licensing::next_upstream_proxy()?;
     let mut proxy_shutdown = None;
+    let mut chain_proxy = None;
     let phase_started = std::time::Instant::now();
     let browser_proxy = if let Some(upstream) = upstream.clone() {
         let relay = crate::proxy_engine::ProxyEngine::start(upstream, bound_proxy.clone()).await?;
-        let address = relay.address;
+        let entry = relay.browser_proxy();
+        let address = entry.to_proxy_server_arg();
+        chain_proxy = Some(entry);
         proxy_shutdown = Some(relay.into_shutdown());
-        Some(format!("http://{address}"))
+        Some(address)
     } else {
         bound_proxy.as_ref().map(proxy::ProxyEntry::to_proxy_server_arg)
     };
@@ -481,13 +580,38 @@ async fn launch_profile_internal(
     // Chrome only emits a small set of platform-version shapes. Correct
     // profiles imported from older templates before passing them to the engine.
     crate::settle_platform_version(&mut raw);
+    if let Some(version) = crate::runtime::engine_version() {
+        if crate::runtime::align_browser_version(&mut raw, &version) {
+            eprintln!("[launcher] aligned launch profile browser version with installed engine {version}");
+        }
+    }
 
     // These network checks are independent. Running them together prevents a
     // slow SOCKS UDP relay probe from serially delaying auto-location lookup.
     let udp_check = async {
         let started = std::time::Instant::now();
-        let result = if upstream.is_some() {
-            false
+        let result = if let Some(p) = chain_proxy.as_ref() {
+            // Verify the entire configured chain through its SOCKS5 inbound.
+            // Never bypass it or enable UDP on an unverified upstream route.
+            let key = upstream.as_ref().map(|upstream| route_probe_key(upstream, bound_proxy.as_ref()));
+            let recently_failed = key.as_ref().is_some_and(|key|
+                failed_route_probes().lock().unwrap_or_else(|e| e.into_inner()).recent(key));
+            let probe = if recently_failed {
+                Err(anyhow::anyhow!("same route failed UDP verification within 30s; remains disabled"))
+            } else { probe_udp_for_launch(p).await };
+            match probe {
+                Ok(ms) => {
+                    eprintln!("[launcher] UDP relay verified through global proxy chain ({ms} ms)");
+                    true
+                }
+                Err(error) => {
+                    eprintln!("[launcher] global proxy chain UDP relay unverified: {error}");
+                    if !recently_failed {
+                        if let Some(key) = key { failed_route_probes().lock().unwrap_or_else(|e| e.into_inner()).record(key); }
+                    }
+                    false
+                }
+            }
         } else if let Some(p) = bound_proxy.as_ref() {
             if matches!(p.kind, proxy::ProxyKind::Socks5) {
                 match probe_udp_for_launch(p).await {
@@ -593,7 +717,10 @@ async fn launch_profile_internal(
         }
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    if let Some(c) = color.as_deref() {
+    {
+        // The approved A brand is also the default browser Dock/taskbar icon;
+        // do not fall back to the engine bundle's previous artwork for "auto".
+        let c = color.as_deref().unwrap_or("#1478F5");
         match crate::runtime::runtime_dir()
             .and_then(|dir| {
                 #[cfg(target_os = "windows")]
@@ -620,17 +747,15 @@ async fn launch_profile_internal(
         cmd.arg(format!("--shardx-profile-pill-color={c}"));
     }
     cmd.arg("--no-first-run");
-    // Keep WhatsApp's tab title and renderer reporting live for profiles whose
-    // browser windows are minimized or occluded by other windows.
+    // Embedded child windows need the occlusion workaround, but hidden
+    // profiles can use Chromium's normal timer budget. The native HWND host
+    // separately retains its renderer-priority workaround for embedded views.
+    // WebSocket traffic and the notification observer still run in background.
+    // Preserve the established standalone-window policy.
     #[cfg(target_os = "windows")]
-    cmd.args([
-        "--disable-background-timer-throttling",
-        "--disable-renderer-backgrounding",
-        "--disable-backgrounding-occluded-windows",
-    ]);
+    cmd.args(windows_background_args(native.is_some()));
 
-    // Extensions from the library. Chromium loads only what
-    // --disable-extensions-except allows, so the two lists have to match.
+    // Load the profile's library extensions and built-in workspace helpers.
     let mut ext_paths: Vec<String> = stored
         .meta
         .extensions
@@ -653,6 +778,9 @@ async fn launch_profile_internal(
     } else {
         None
     };
+    if let Some(native) = native {
+        ext_paths.push(native.stage_extension()?.display().to_string());
+    }
     eprintln!(
         "[launcher] loading {} extension(s); built-in path: {}",
         ext_paths.len(),
@@ -660,7 +788,11 @@ async fn launch_profile_internal(
     );
     if !ext_paths.is_empty() {
         let joined = ext_paths.join(",");
-        cmd.arg(format!("--disable-extensions-except={joined}"));
+        // The single-window browser exposes Chrome's real extension manager.
+        // An allowlist silently disables extensions installed through that UI.
+        if native.is_none() {
+            cmd.arg(format!("--disable-extensions-except={joined}"));
+        }
         cmd.arg(format!("--load-extension={joined}"));
     }
 
@@ -924,7 +1056,7 @@ async fn launch_profile_internal(
 const CDP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 // Keep the existing Docker subnet and the independent LAN service direct.
 // Only the explicit LAN host is added; public traffic keeps the configured proxy.
-const LOCAL_BROWSER_PROXY_BYPASS_LIST: &str = "10.0.0.0/24;192.168.9.22;localhost;127.0.0.1;[::1]";
+const LOCAL_BROWSER_PROXY_BYPASS_LIST: &str = "10.0.0.0/24;localhost;127.0.0.1;[::1]";
 
 fn browser_proxy_args(proxy_server: &str) -> [String; 2] {
     [
@@ -967,7 +1099,7 @@ async fn read_devtools_endpoint(udd: &Path) -> Option<process::CdpInfo> {
     None
 }
 
-/// Resolve "auto" sentinels in profile JSON; with proxy: live → cached → country tag → host warn.
+/// Resolve "auto" sentinels using the effective network route, then cached geo.
 async fn resolve_auto_fields(
     cfg: &mut serde_json::Map<String, serde_json::Value>,
     proxy_opt: Option<&proxy::ProxyEntry>,
@@ -1077,17 +1209,6 @@ async fn resolve_auto_fields(
         },
     }};
 
-    let host_warn = || {
-        if routed_through_proxy {
-            crate::notify_warning(
-                "无法获取代理位置。若此配置的时区设为“自动”，将回退为 Asia/Shanghai（不会使用本机时区）。请重测代理，或手动设置时区。 / \
-                 Proxy location unavailable. If this profile's timezone is set to Auto, \
-                 it falls back to Asia/Shanghai, not this computer's timezone. Retest \
-                 the proxy or set the timezone manually.",
-            );
-        }
-    };
-
     let geo_ip = geo
         .as_ref()
         .map(|g| g.ip.trim().to_string())
@@ -1111,7 +1232,9 @@ async fn resolve_auto_fields(
             (tz, locale, lat, lng)
         }
         None => {
-            host_warn();
+            if let Some(key) = proxy_geo_warning(routed_through_proxy, want_tz_auto, want_lang_auto, want_geo_auto) {
+                crate::notify_warning(key);
+            }
             if routed_through_proxy {
                 // A profile behind a proxy must never answer with this
                 // computer's clock. Before, the Windows branch had no way to
@@ -1209,6 +1332,13 @@ fn needs_webrtc_geo_lookup(needs_public_ip: bool, auto_geo_attempted: bool) -> b
     needs_public_ip && !auto_geo_attempted
 }
 
+fn proxy_geo_warning(routed_through_proxy: bool, timezone_auto: bool, language_auto: bool, geolocation_auto: bool) -> Option<&'static str> {
+    if !routed_through_proxy { return None; }
+    if timezone_auto { Some("launcherWarning.proxyAutoTimezoneFallback") }
+    else if language_auto || geolocation_auto { Some("launcherWarning.proxyLocationFallback") }
+    else { None }
+}
+
 fn resolve_geo_timezone(timezone: &str, country_code: &str, routed_through_proxy: bool) -> String {
     if !timezone.is_empty() {
         return timezone.to_string();
@@ -1229,7 +1359,7 @@ mod timezone_tests {
     fn browser_proxy_keeps_local_docker_subnet_direct() {
         let args = browser_proxy_args("http://127.0.0.1:12345");
         assert_eq!(args[0], "--proxy-server=http://127.0.0.1:12345");
-        assert_eq!(args[1], "--proxy-bypass-list=10.0.0.0/24;192.168.9.22;localhost;127.0.0.1;[::1]");
+        assert_eq!(args[1], "--proxy-bypass-list=10.0.0.0/24;localhost;127.0.0.1;[::1]");
     }
 
     #[test]
@@ -1239,7 +1369,6 @@ mod timezone_tests {
             assert_eq!(args[0], format!("--proxy-server={proxy}"));
             let bypass = args[1].strip_prefix("--proxy-bypass-list=").unwrap();
             let hosts: Vec<_> = bypass.split(';').collect();
-            assert!(hosts.contains(&"192.168.9.22"));
             assert!(hosts.contains(&"10.0.0.0/24"));
             assert!(!hosts.contains(&"*"));
             assert!(!hosts.contains(&"192.168.0.0/16"));
@@ -1262,6 +1391,16 @@ mod timezone_tests {
         assert_eq!(resolve_geo_timezone("", "ZZ", true), "Asia/Shanghai");
         assert_eq!(resolve_geo_timezone("Europe/Paris", "", true), "Europe/Paris");
         assert_eq!(resolve_geo_timezone("", "ZZ", false), "UTC");
+    }
+
+    #[test]
+    fn proxy_geo_warning_describes_only_fields_that_actually_fall_back() {
+        assert_eq!(proxy_geo_warning(true, true, false, false), Some("launcherWarning.proxyAutoTimezoneFallback"));
+        assert_eq!(proxy_geo_warning(true, false, true, true), Some("launcherWarning.proxyLocationFallback"));
+        assert_eq!(proxy_geo_warning(true, false, false, true), Some("launcherWarning.proxyLocationFallback"));
+        assert_eq!(proxy_geo_warning(true, false, true, false), Some("launcherWarning.proxyLocationFallback"));
+        assert_eq!(proxy_geo_warning(true, false, false, false), None);
+        assert_eq!(proxy_geo_warning(false, true, true, true), None);
     }
 
     #[test]
@@ -1463,3 +1602,21 @@ fn host_locale() -> Option<String> {
 #[cfg(test)]
 #[path = "launch/widevine_tests.rs"]
 mod widevine_tests;
+
+#[cfg(test)]
+mod failed_route_probe_tests {
+    use super::*;
+    #[test]
+    fn negative_udp_cache_is_short_lived_and_route_scoped() {
+        let route = crate::licensing::ProxyRoute { primary: "socks5://one:1080".into(), pre_proxy: None };
+        let key = route_probe_key(&route, None);
+        let mut cache = FailedRouteProbes::default();
+        assert!(!cache.recent(&key));
+        cache.record(key.clone());
+        assert!(cache.recent(&key));
+        let changed = crate::licensing::ProxyRoute { primary: "socks5://two:1080".into(), pre_proxy: None };
+        assert!(!cache.recent(&route_probe_key(&changed, None)));
+        cache.0.insert(key.clone(), std::time::Instant::now() - std::time::Duration::from_secs(31));
+        assert!(!cache.recent(&key));
+    }
+}

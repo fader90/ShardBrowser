@@ -1,0 +1,25 @@
+.browser-information { color:var(--text-strong-950,#22242a); font-size:12px; min-width:0; }
+.browser-information>header { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:14px 0; }
+.browser-information h3 { margin:0; font-size:13px; font-weight:650; }
+.browser-information h4 { margin:0 0 8px; font-size:11px; color:var(--text-sub-600,#777982); font-weight:500; }
+.browser-information button { border:1px solid var(--stroke-soft-200,#d4d5dc); border-radius:7px; padding:5px 8px; background:var(--bg-white-0,#fff); color:#007aff; font:inherit; font-size:11px; cursor:pointer; }
+.browser-information button:disabled { opacity:.5; cursor:default; }
+.browser-information button:focus-visible { outline:3px solid #007aff66; outline-offset:2px; }
+.browser-information p { margin:5px 0; line-height:1.6; }
+.browser-info-block { padding:16px 0; border-top:1px solid var(--stroke-soft-200,#d4d5dc); overflow-wrap:anywhere; }
+.browser-info-block strong { font-size:13px; display:block; }
+.browser-information small { display:block; margin-top:5px; font-size:10px; color:var(--text-sub-600,#777982); overflow-wrap:anywhere; }
+.browser-information dl { margin:0; display:grid; gap:9px; }
+.browser-information dl>div { display:grid; gap:3px; min-width:0; }
+.browser-information dt { color:var(--text-sub-600,#777982); font-size:10px; }
+.browser-information dd { margin:0; overflow-wrap:anywhere; line-height:1.5; user-select:text; }
+.browser-information summary { cursor:pointer; font-weight:600; margin-bottom:10px; }
+.browser-info-account { border:1px solid var(--stroke-soft-200,#d4d5dc); border-radius:10px; padding:10px; margin-top:8px; }
+.browser-info-account>div { display:flex; flex-wrap:wrap; gap:6px; margin-top:9px; }
+.browser-info-account output { display:block; margin-top:6px; font:600 18px ui-monospace,monospace; letter-spacing:3px; }
+.browser-information.is-overview { margin-top:24px; padding:8px 20px 20px; border:1px solid var(--stroke-soft-200,#d4d5dc); border-radius:16px; background:var(--bg-white-0,#fff); }
+.browser-info-profile { grid-template-columns:repeat(3,minmax(0,1fr)); padding-bottom:18px; }
+.is-overview .browser-info-block dl { grid-template-columns:repeat(2,minmax(0,1fr)); }
+@media(max-width:950px) { .browser-info-profile,.is-overview .browser-info-block dl { grid-template-columns:1fr; } }
+
+.ws-inspector > .browser-information { padding:0 16px; }

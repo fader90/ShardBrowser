@@ -1,5 +1,1 @@
-<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <rect x="16" y="16" width="480" height="480" rx="112" fill="#5B51F5"/>
-  <path d="M156 350V174M156 246C156 205 185 174 226 174C267 174 296 205 296 246V350" stroke="white" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="368" cy="350" r="24" fill="#BDB8FF"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><title>Niu-MōuMōu</title><desc id="niu-moumou-bull-a">Approved bull mark A</desc><rect x="16" y="16" width="480" height="480" rx="112" fill="#1478F5"/><g fill="#fff"><path d="M164 199C105 199 74 157 77 102c23 29 43 44 80 46l22 39Zm184 0c59 0 90-42 87-97-23 29-43 44-80 46l-22 39Z"/><path d="M158 176c29-27 167-27 196 0l-21 121c-6 47-40 80-77 80s-71-33-77-80Z"/></g><path d="m189 221 32 11m102-11-32 11" fill="none" stroke="#1478F5" stroke-width="15" stroke-linecap="round"/><rect x="191" y="281" width="130" height="87" rx="42" fill="#B9D9FF"/><path d="M231 318v7m50-7v7" stroke="#1478F5" stroke-width="13" stroke-linecap="round"/></svg>

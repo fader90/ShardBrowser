@@ -1,4 +1,3 @@
-import { Metric } from "../../shared/ui/Metric";
 import { useProfile, useRunningCount } from "../../entities/profile";
 import { useT } from "../../shared/i18n";
 
@@ -10,11 +9,11 @@ export function BrowsersMetrics() {
   const runningCount = useRunningCount();
 
   return (
-    <div className="grid grid-cols-4 gap-[10px] mb-4">
-      <Metric label={t("browsersMetrics.profiles")} value={String(profileCount)} accent />
-      <Metric label={t("browsersMetrics.running")} value={String(runningCount)} pulse={runningCount > 0} />
-      <Metric label={t("browsersMetrics.proxies")} value={String(proxyCount)} />
-      <Metric label={t("browsersMetrics.fingerprints")} value={String(fingerprintCount)} />
-    </div>
+    <dl className="profile-metrics">
+      <div><dt>{t("browsersMetrics.profiles")}</dt><dd>{profileCount}</dd></div>
+      <div><dt>{t("browsersMetrics.running")}</dt><dd className={runningCount ? "is-running" : ""}>{runningCount > 0 && <span aria-hidden="true" />}{runningCount}</dd></div>
+      <div><dt>{t("browsersMetrics.proxies")}</dt><dd>{proxyCount}</dd></div>
+      <div><dt>{t("browsersMetrics.fingerprints")}</dt><dd>{fingerprintCount}</dd></div>
+    </dl>
   );
 }

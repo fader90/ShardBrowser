@@ -41,7 +41,7 @@ export async function configureBuildCache({
   }
   for (const directory of [root, source]) {
     const manifest = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"));
-    if (manifest.name !== "niuniu-launcher") throw new Error(`Unexpected source project: ${directory}`);
+    if (!["niuniu-launcher", "niu-moumou"].includes(manifest.name)) throw new Error(`Unexpected source project: ${directory}`);
     await readFile(path.join(directory, "src-tauri/Cargo.toml"));
   }
   const sourceTarget = path.join(source, "src-tauri/target");

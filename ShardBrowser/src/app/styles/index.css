@@ -10,9 +10,48 @@
 /* Generate Tailwind utilities used inside the kit's prebuilt components. */
 @source "../../../node_modules/@proxyshard/shardx-ui-kit/dist";
 
-/* Titlebar height — shared CSS var, not a design token. */
+/* Shared application design tokens: native SF typography and Apple system
+   surfaces/accent, applied through the UI kit's semantic token layer. */
 :root {
   --titlebar-h: 30px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+  --color-primary-base: #007aff;
+  --color-primary-darker: #0062cc;
+  --color-primary-dark: #004b99;
+  --color-primary-alpha-24: rgb(0 122 255 / 24%);
+  --color-primary-alpha-16: rgb(0 122 255 / 16%);
+  --color-primary-alpha-10: rgb(0 122 255 / 10%);
+  --color-blue-feature: #007aff;
+  --color-blue-feature-dark: #0062cc;
+
+  --bg-sub-300: #d1d1d6;
+  --bg-soft-200: #e5e5ea;
+  --bg-weak-50: #f5f5f7;
+  --bg-white-0: #ffffff;
+  --text-strong-950: #1d1d1f;
+  --text-sub-600: #6e6e73;
+  --text-soft-400: #86868b;
+  --stroke-soft-200: #d2d2d7;
+}
+
+[data-theme="dark"] {
+  --color-primary-base: #0a84ff;
+  --color-primary-darker: #409cff;
+  --color-primary-dark: #66b3ff;
+  --color-primary-alpha-24: rgb(10 132 255 / 28%);
+  --color-primary-alpha-16: rgb(10 132 255 / 20%);
+  --color-primary-alpha-10: rgb(10 132 255 / 14%);
+  --color-blue-feature: #0a84ff;
+  --color-blue-feature-dark: #409cff;
+
+  --bg-sub-300: #48484a;
+  --bg-soft-200: #3a3a3c;
+  --bg-weak-50: #1c1c1e;
+  --bg-white-0: #2c2c2e;
+  --text-strong-950: #f5f5f7;
+  --text-sub-600: #a1a1a6;
+  --text-soft-400: #86868b;
+  --stroke-soft-200: #38383a;
 }
 
 @layer base {
@@ -34,11 +73,11 @@
     -webkit-font-smoothing: antialiased;
   }
 
-  html {
-    color-scheme: dark;
-  }
   :root[data-theme="light"] {
     color-scheme: light;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
   }
 
   @media (min-width: 1700px) {

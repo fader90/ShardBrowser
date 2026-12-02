@@ -1,6 +1,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { HOST_OS } from "../../shared/lib/utils";
+import { LicenseStatus } from "../LicenseStatus/LicenseStatus";
 import { useT } from "../../shared/i18n";
+import { ShardMini } from "../../shared/icons";
 
 export function TitleBar() {
   const t = useT();
@@ -10,10 +12,11 @@ export function TitleBar() {
       style={{ height: "var(--titlebar-h)" }}
       data-tauri-drag-region
     >
-      <span className="pointer-events-none flex items-center gap-1.5 text-label-xs tracking-[0.4px] text-text-soft-400">
-        <span className="grid size-4 place-items-center rounded-4 bg-primary-base text-[10px] font-bold text-white" aria-hidden="true">n</span>
+      <span className="app-titlebar-name pointer-events-none flex items-center gap-1.5 text-label-xs tracking-[0.4px] text-text-soft-400">
+        <ShardMini />
         {t("titleBar.appName")}
       </span>
+      <div className="app-titlebar-license"><LicenseStatus /></div>
       {/* Custom min/max/close on Win/Linux (macOS uses native traffic lights). */}
       {HOST_OS !== "macOS" && (
         <div className="absolute right-0 top-0 flex h-full">

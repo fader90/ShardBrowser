@@ -83,8 +83,32 @@ fn relative_path(value: &str) -> Result<&Path> {
     Ok(path)
 }
 
+// Revalidate the entire inventory every time; reuse only the digest of the
+// same unchanged inode. ctime catches in-place writes even if mtime is restored.
+// Non-Unix platforms retain full hashing until equivalent change metadata exists.
+#[cfg(unix)]
+#[derive(Clone, PartialEq, Eq)]
+struct FileIdentity { device: u64, inode: u64, size: u64, mode: u32, mtime: (i64, i64), ctime: (i64, i64) }
+#[cfg(unix)]
+fn file_identity(metadata: &fs::Metadata) -> FileIdentity {
+    use std::os::unix::fs::MetadataExt;
+    FileIdentity { device: metadata.dev(), inode: metadata.ino(), size: metadata.len(), mode: metadata.mode(),
+        mtime: (metadata.mtime(), metadata.mtime_nsec()), ctime: (metadata.ctime(), metadata.ctime_nsec()) }
+}
+#[cfg(unix)]
+fn digest_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, (FileIdentity, String)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (FileIdentity, String)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
 fn file_hash(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path)?;
+    #[cfg(unix)]
+    let identity = file_identity(&file.metadata()?);
+    #[cfg(unix)]
+    if let Some((known, digest)) = digest_cache().lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        if known == &identity { return Ok(digest.clone()); }
+    }
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
@@ -94,7 +118,16 @@ fn file_hash(path: &Path) -> Result<String> {
         }
         hash.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    let digest = format!("{:x}", hash.finalize());
+    #[cfg(unix)]
+    {
+        ensure!(file_identity(&file.metadata()?) == identity && file_identity(&fs::metadata(path)?) == identity,
+            "locked engine changed while hashing");
+        let mut cache = digest_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 2048 { cache.clear(); }
+        cache.insert(path.into(), (identity, digest.clone()));
+    }
+    Ok(digest)
 }
 
 fn inventory(root: &Path) -> Result<BTreeMap<String, Entry>> {
@@ -264,6 +297,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_digest_revalidates_changed_inode_ctime_size_and_contents() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("engine/browser");
+        let original = file_hash(&path).unwrap();
+        assert_eq!(file_hash(&path).unwrap(), original);
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, b"changed engine!!!").unwrap();
+        fs::File::open(&path).unwrap().set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+        assert_ne!(file_hash(&path).unwrap(), original);
+        assert!(verify(&fixture.0.join("ENGINE-LOCK.json"), "macos", "aarch64").is_err());
     }
 
     #[test]

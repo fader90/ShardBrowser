@@ -296,10 +296,12 @@ impl Tracker {
             return Err(());
         }
         let previous = entry.unread_count;
-        entry.notification_session.as_mut().ok_or(())?
-            .publish(unread, unread > previous).map_err(|error| {
-                eprintln!("[launcher] browser notification delivery failed: {error:#}");
-            })?;
+        if unread != previous {
+            entry.notification_session.as_mut().ok_or(())?
+                .publish(unread, unread > previous).map_err(|error| {
+                    eprintln!("[launcher] browser notification delivery failed: {error:#}");
+                })?;
+        }
         entry.unread_count = unread;
         Ok(Some((entry.pid, previous)))
     }
@@ -313,6 +315,7 @@ impl Tracker {
                 cdp: e.cdp.clone(),
                 uptime_ms: e.started_at.elapsed().as_millis() as u64,
                 upstream_proxy: e.proxy_shutdown.is_some(),
+                unread_count: e.unread_count,
             })
             .collect()
     }
@@ -327,10 +330,18 @@ impl Tracker {
     pub async fn kill(&self, profile_id: &str) -> Result<bool> {
         let killer = {
             let g = self.inner.lock().unwrap();
-            g.get(profile_id).map(|e| e.killer.clone())
+            g.get(profile_id).map(|e| (e.pid, e.killer.clone()))
         };
-        if let Some(k) = killer {
-            let _ = k.send(()).await;
+        if let Some((pid, k)) = killer {
+            let _ = k.try_send(());
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                loop {
+                    let running = self.inner.lock().unwrap_or_else(|e| e.into_inner())
+                        .get(profile_id).is_some_and(|entry| entry.pid == pid);
+                    if !running { break; }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.map_err(|_| anyhow::anyhow!("Browser is still flushing profile data; stop has not completed"))?;
             Ok(true)
         } else {
             Ok(false)
@@ -353,6 +364,8 @@ pub struct RunningProfile {
     /// "1h 23m" / "12m 30s" / "45s".
     pub uptime_ms: u64,
     pub upstream_proxy: bool,
+    /// Latest authenticated notification-bridge count for this live session.
+    pub unread_count: u32,
 }
 
 #[cfg(test)]
@@ -512,14 +525,29 @@ mod tests {
         let session = crate::browser_notifications::Session::prepare(&root, token.clone()).unwrap();
         tracker.track(id.clone(), child, false, None, Some(session));
 
+        assert_eq!(tracker.running()[0].unread_count, 0);
         assert!(tracker.update_unread(&id, "wrong-token", 3).is_err());
+        assert_eq!(tracker.running()[0].unread_count, 0);
         assert_eq!(tracker.update_unread(&id, &token, 3).unwrap().map(|(_, old)| old), Some(0));
+        let serialized = serde_json::to_value(tracker.running()).unwrap();
+        assert_eq!(serialized[0]["profile_id"], id);
+        assert_eq!(serialized[0]["unread_count"], 3);
+        assert!(!serialized.to_string().contains(&token));
         assert_eq!(tracker.update_unread(&id, &token, 3).unwrap().map(|(_, old)| old), Some(3));
         assert_eq!(tracker.update_unread(&id, &token, 1).unwrap().map(|(_, old)| old), Some(3));
+        assert_eq!(tracker.running()[0].unread_count, 1);
+        assert!(tracker.update_unread(&id, &token, 10000).is_err());
+        assert_eq!(tracker.running()[0].unread_count, 1);
+        tracker.update_unread(&id, &token, 0).unwrap();
+        assert_eq!(tracker.running()[0].unread_count, 0);
+        tracker.update_unread(&id, &token, 9999).unwrap();
+        assert_eq!(tracker.running()[0].unread_count, 9999);
         tracker.kill(&id).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(12), async {
             while tracker.is_running(&id) { tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
         }).await.unwrap();
+        assert!(tracker.running().is_empty());
+        assert!(tracker.update_unread(&id, &token, 7).is_err());
     }
 
     #[test]

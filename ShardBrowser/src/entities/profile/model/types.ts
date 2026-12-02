@@ -1,3 +1,5 @@
+import type { PlatformAccount } from "./accounts";
+
 export type NoiseMode = "real" | "auto";
 export type WebRtcMode = "auto" | "tcp_only" | "block";
 export type GeoMode = "auto" | "manual";
@@ -49,6 +51,10 @@ export type ProfileForm = {
   /// Cookies file picked in the editor, imported once the profile exists.
   /// Editor state, not part of the fingerprint — `toStored` does not write it.
   cookies_file: string;
+  cookies_text: string;
+  cookies_website: string;
+  accounts: PlatformAccount[];
+  startup_urls: string;
 
   gpu_preset_id: string;
   user_agent: string;

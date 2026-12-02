@@ -26,7 +26,12 @@ npm.cmd ci --prefer-offline --no-audit --no-fund
 if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
 
 $version = (Get-Content (Join-Path $repoRoot 'package.json') -Raw | ConvertFrom-Json).version
-$targetDir = Join-Path $repoRoot "src-tauri/target/$rustTarget/release"
+$cargoTargetDir = if ($env:CARGO_TARGET_DIR) {
+  [System.IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)
+} else {
+  Join-Path $repoRoot 'src-tauri/target'
+}
+$targetDir = Join-Path $cargoTargetDir "$rustTarget/release"
 $binary = Join-Path $targetDir 'niuniu.exe'
 npx.cmd tauri build --target $rustTarget --no-bundle
 if ($LASTEXITCODE -ne 0) { throw 'Tauri Windows x64 build failed.' }
@@ -47,14 +52,15 @@ if (-not $runtimeDir) { throw "VC 14.3 x64 runtime files were not found under $r
 $outputDir = if ($env:SHARDX_WINDOWS_OUTPUT_DIR) {
   [System.IO.Path]::GetFullPath($env:SHARDX_WINDOWS_OUTPUT_DIR)
 } else {
-  [System.IO.Path]::GetFullPath((Join-Path $repoRoot '../artifacts/archive/current/packages/desktop/windows'))
+  [System.IO.Path]::GetFullPath((Join-Path $repoRoot "../artifacts/current/packages/windows/$version"))
 }
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("niuniu-win-local-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
 
 try {
-  $exeName = "niuniu-$version-windows-x64.exe"
+  $prefix = if ($env:SHARDX_PACKAGE_PREFIX) { $env:SHARDX_PACKAGE_PREFIX } else { 'niuniu' }
+  $exeName = "$prefix-$version-windows-x64.exe"
   Copy-Item $binary (Join-Path $stage $exeName)
   Get-ChildItem $runtimeDir -File | Where-Object { $_.Extension -in @('.dll', '.manifest') } |
     Copy-Item -Destination $stage
@@ -63,7 +69,7 @@ try {
   if (-not ($runtimeDlls.Name -contains 'msvcp140.dll') -or -not ($runtimeDlls.Name -contains 'vcruntime140.dll')) {
     throw 'The selected Visual C++ runtime does not include msvcp140.dll and vcruntime140.dll.'
   }
-  $webViewLoader = Join-Path $repoRoot 'src-tauri/target/x86_64-pc-windows-msvc/release/WebView2Loader.dll'
+  $webViewLoader = Join-Path $targetDir 'WebView2Loader.dll'
   if (-not (Test-Path $webViewLoader)) {
     $crateRoot = Join-Path $env:USERPROFILE '.cargo/registry/src'
     $loader = Get-ChildItem $crateRoot -Recurse -File -Filter WebView2Loader.dll |
@@ -89,14 +95,18 @@ try {
   node scripts/build-provenance.mjs (Join-Path $stage $exeName) $provenance
   if ($LASTEXITCODE -ne 0) { throw 'Could not generate Windows build provenance.' }
   Remove-Item Env:NIUNIU_VC_RUNTIME_DIR
+  if ($env:SHARDX_NATIVE_ENGINE_LOCK) {
+    node scripts/bundle-native-engine.mjs $env:SHARDX_NATIVE_ENGINE_LOCK $stage
+    if ($LASTEXITCODE -ne 0) { throw 'Could not bundle the locked Windows browser engine.' }
+  }
 
-  $checksumLines = Get-ChildItem $stage -File |
+  $checksumLines = Get-ChildItem $stage -Recurse -File |
     Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
     Sort-Object Name |
-    ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() )  $($_.Name)" }
+    ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() )  $($_.FullName.Substring($stage.Length + 1).Replace('\', '/'))" }
   Set-Content -Path (Join-Path $stage 'SHA256SUMS.txt') -Value $checksumLines -Encoding ascii
 
-  $zipName = "niuniu-$version-windows-x64.zip"
+  $zipName = "$prefix-$version-windows-x64.zip"
   $zipPath = Join-Path $stage $zipName
   Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Fastest
   Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -110,8 +120,8 @@ try {
     $archive.Dispose()
   }
 
-  foreach ($file in Get-ChildItem $stage -File | Where-Object { $_.Name -ne $zipName }) {
-    Copy-Item $file.FullName (Join-Path $outputDir $file.Name) -Force
+  foreach ($file in Get-ChildItem $stage | Where-Object { $_.Name -ne $zipName }) {
+    Copy-Item $file.FullName (Join-Path $outputDir $file.Name) -Recurse -Force
   }
   Copy-Item $zipPath (Join-Path $outputDir $zipName) -Force
   Get-FileHash (Join-Path $outputDir $exeName) -Algorithm SHA256 |

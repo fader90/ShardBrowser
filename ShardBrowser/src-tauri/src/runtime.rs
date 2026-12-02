@@ -249,6 +249,54 @@ pub fn engine_version() -> Option<String> {
     effective_installed_version(&load_manifest())
 }
 
+/// Align the launch copy with the engine actually being run. The installer
+/// migration is not sufficient for profiles imported after a pinned install.
+/// Keep OS, hardware, custom fields and the persisted profile unchanged.
+pub(crate) fn align_browser_version(
+    config: &mut serde_json::Map<String, serde_json::Value>,
+    version: &str,
+) -> bool {
+    let parts: Vec<_> = version.split('.').collect();
+    if parts.len() != 4 || parts.iter().any(|part| {
+        part.is_empty() || !part.bytes().all(|c| c.is_ascii_digit()) || part.parse::<u32>().is_err()
+    }) {
+        return false;
+    }
+    let mut changed = false;
+    if let Some(nav) = config.get_mut("navigator").and_then(|v| v.as_object_mut()) {
+        if let Some(ua) = nav.get("user_agent").and_then(|v| v.as_str()) {
+            if let Some(index) = ua.find("Chrome/") {
+                let rest = &ua[index + 7..];
+                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                let old: Vec<_> = rest[..end].split('.').collect();
+                if old.len() == 4 && old.iter().all(|part| {
+                    !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit())
+                }) {
+                    let aligned = format!("{}Chrome/{}.0.0.0{}", &ua[..index], parts[0], &rest[end..]);
+                    if aligned != ua {
+                        nav.insert("user_agent".into(), serde_json::json!(aligned));
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(hints) = config.get_mut("client_hints").and_then(|v| v.as_object_mut()) {
+        for (key, value) in [
+            ("brand_version", serde_json::json!(parts[0])),
+            ("brand_full_version", serde_json::json!(version)),
+            ("chrome_build", serde_json::json!(parts[2].parse::<u32>().unwrap())),
+            ("chrome_patch", serde_json::json!(parts[3].parse::<u32>().unwrap())),
+        ] {
+            if hints.get(key) != Some(&value) {
+                hints.insert(key.into(), value);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 fn effective_installed_version(local: &Manifest) -> Option<String> {
     local
         .installed_chromium_version

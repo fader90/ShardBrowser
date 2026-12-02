@@ -1,6 +1,7 @@
 // niuniu desktop browser launcher — Tauri backend.
 
 mod api;
+mod accounts;
 mod automation;
 mod backup;
 mod bookmarks;
@@ -273,20 +274,13 @@ fn host_ram_gb() -> Option<u32> {
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        // 0x08000000 = CREATE_NO_WINDOW — suppress the brief console flash a GUI
-        // app gets when shelling out to a console-subsystem binary.
-        let out = std::process::Command::new("wmic")
-            .args(["ComputerSystem", "get", "TotalPhysicalMemory"])
-            .creation_flags(0x08000000)
-            .output()
-            .ok()?;
-        let txt = String::from_utf8_lossy(&out.stdout);
-        let bytes: u64 = txt
-            .lines()
-            .filter_map(|l| l.trim().parse::<u64>().ok())
-            .next()?;
-        return Some((bytes / (1024 * 1024 * 1024)) as u32);
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // Query the OS directly; workspace polling must not spawn a WMIC
+        // subprocess, and machines without WMIC still need an accurate limit.
+        let mut memory: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        memory.dwLength = std::mem::size_of_val(&memory) as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut memory) } == 0 { return None; }
+        return Some((memory.ullTotalPhys / (1024 * 1024 * 1024)) as u32);
     }
     #[allow(unreachable_code)]
     None
@@ -531,6 +525,17 @@ pub fn save_profile_core(
 
     let mut stored: profile::StoredProfile =
         serde_json::from_value(payload).map_err(|e| e.to_string())?;
+    if is_new && stored.meta.color.as_deref().is_none_or(str::is_empty) {
+        const COLORS: [&str; 12] = ["#2FCB80","#12B76A","#0BA5EC","#3B82F6","#724FFF","#9E5BFF",
+            "#E040C8","#EC4899","#F04438","#F97316","#EAB308","#84CC16"];
+        let existing = profile::list_all().unwrap_or_default();
+        let counts: Vec<usize> = COLORS.iter().map(|color|
+            existing.iter().filter(|profile| profile.color.as_deref() == Some(*color)).count()).collect();
+        let min = counts.iter().min().copied().unwrap_or(0);
+        let pool: Vec<_> = COLORS.iter().zip(counts).filter_map(|(color, count)| (count == min).then_some(*color)).collect();
+        let random = uuid::Uuid::new_v4().as_u128() as usize;
+        stored.meta.color = Some(pool[random % pool.len()].to_owned());
+    }
     profile::save_raw(&mut stored).map_err(|e| e.to_string())?;
     let name = stored
         .config
@@ -945,7 +950,7 @@ async fn automation_fleet_window(app: tauri::AppHandle) {
         "fleet",
         WebviewUrl::App("index.html#/?fleet=1".into()),
     )
-    .title("niuniu Fleet")
+    .title("Niu-MōuMōu Fleet")
     .inner_size(460.0, 420.0)
     .min_inner_size(360.0, 240.0)
     .always_on_top(true)
@@ -1108,6 +1113,7 @@ fn workspace_info() -> Result<Value, String> {
         "runtime_root": runtime::runtime_dir().map_err(|e| e.to_string())?,
         "api_port": settings::load().map_err(|e| e.to_string())?.api_port,
         "view_transport": native_host.transport,
+        "resources": {"logicalCores": host_logical_cores(), "memoryGiB": host_ram_gb()},
         "single_window": native_host
     }))
 }
@@ -1446,8 +1452,7 @@ fn process_list() -> Vec<process::RunningProfile> {
 
 #[tauri::command]
 async fn process_kill(profile_id: String) -> Result<bool, String> {
-    process::Tracker::shared()
-        .kill(&profile_id)
+    native_host::stop_profile(&profile_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1563,9 +1568,11 @@ async fn launch(profile_id: String) -> Result<u32, String> {
 /// browser process; the workspace keeps the independent-window action explicit.
 #[tauri::command]
 async fn launch_single_window(profile_id: String) -> Result<u32, String> {
-    native_host::launch_profile(&profile_id)
+    let pid = native_host::launch_profile(&profile_id)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    show_native_profile(&profile_id);
+    Ok(pid)
 }
 
 #[tauri::command]
@@ -1577,6 +1584,11 @@ async fn workspace_native_state() -> Result<serde_json::Value, String> {
 async fn workspace_native_action(binding: native_host::ViewBinding, action: String, target_id: Option<String>, url: Option<String>) -> Result<(), String> {
     native_host::workspace_action(&binding, &action, target_id.as_deref(), url.as_deref())
         .await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn workspace_native_tools(binding: native_host::ViewBinding, action: String, value: Option<String>) -> Result<serde_json::Value, String> {
+    native_host::workspace_tools(&binding, &action, value.as_deref()).await.map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1613,7 +1625,7 @@ fn open_sync_panel(app: &tauri::AppHandle, group: &str) {
     }
     let url = format!("index.html#/?syncPanel={group}");
     let built = WebviewWindowBuilder::new(app, "sync-panel", WebviewUrl::App(url.into()))
-        .title("niuniu Sync")
+        .title("Niu-MōuMōu Sync")
         .inner_size(360.0, 168.0)
         .resizable(true)
         .min_inner_size(280.0, 120.0)
@@ -1808,7 +1820,7 @@ fn open_helper_panel(app: &tauri::AppHandle, profile: &str) {
     }
     let url = format!("index.html#/?helperPanel={profile}");
     if let Err(e) = WebviewWindowBuilder::new(app, "helper-panel", WebviewUrl::App(url.into()))
-        .title("niuniu Helper")
+        .title("Niu-MōuMōu Helper")
         .inner_size(300.0, 150.0)
         .resizable(false)
         .always_on_top(true)
@@ -1863,6 +1875,33 @@ fn sync_close_panel(app: tauri::AppHandle) -> Result<(), String> {
         let _ = w.close();
     }
     Ok(())
+}
+
+// Credential access stays on the local launcher IPC; never in the HTTP API.
+#[tauri::command]
+fn profile_accounts_get(profile_id: String) -> Result<Vec<accounts::Account>, String> {
+    accounts::load(&profile_id).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn profile_accounts_list(profile_id: String) -> Result<serde_json::Value, String> {
+    accounts::load(&profile_id).map(|values| accounts::summaries(&values)).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn profile_accounts_validate(accounts: Vec<accounts::Account>) -> Result<(), String> {
+    accounts::validate(&accounts).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn profile_accounts_save(profile_id: String, accounts: Vec<accounts::Account>) -> Result<(), String> {
+    accounts::save(&profile_id, &accounts).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn account_totp_preview(secret: String, verify: Option<String>) -> Result<serde_json::Value, String> {
+    accounts::totp(&secret, verify.as_deref(), accounts::now()).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn profile_account_totp(profile_id: String, account_id: String) -> Result<serde_json::Value, String> {
+    let account = accounts::load(&profile_id).map_err(|e| e.to_string())?.into_iter().find(|a| a.id == account_id).ok_or("account not found")?;
+    accounts::totp(&account.totp_secret, None, accounts::now()).map_err(|e| e.to_string())
 }
 
 // ---- Cookies ----
@@ -2307,6 +2346,7 @@ pub fn run() {
             launch_single_window,
             workspace_native_state,
             workspace_native_action,
+            workspace_native_tools,
             workspace_native_bounds,
             helper_profiles,
             helper_fields,
@@ -2428,6 +2468,12 @@ pub fn run() {
             ps_regions,
             ps_cities,
             ps_signature_set,
+            profile_accounts_get,
+            profile_accounts_list,
+            profile_accounts_validate,
+            profile_accounts_save,
+            account_totp_preview,
+            profile_account_totp,
             cookies_export,
             cookies_export_to_file,
             cookies_import,
@@ -2459,7 +2505,7 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     let builder = builder.icon_as_template(false);
                     builder
-                        .tooltip("niuniu")
+                        .tooltip("Niu-MōuMōu")
                         .menu(&menu)
                         .show_menu_on_left_click(false)
                         .on_menu_event(|app, e| match e.id.as_ref() {

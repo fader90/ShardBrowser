@@ -3,9 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "../model/toast";
 import { t } from "../i18n";
 
-// Warnings the backend raises during a launch — a geo probe that failed and
-// left the profile on the host's clock, say. stderr is not a place a user
-// looks, so they arrive as a toast.
+// Recoverable launch fallbacks use a concise, localized information toast.
 export function useLauncherWarning() {
   useEffect(() => {
     let disposed = false;
@@ -17,9 +15,11 @@ export function useLauncherWarning() {
       }
       if (e.payload === "launcherWarning.udpProbeUnavailable") {
         toast.info(t("launcherWarning.udpProbeUnavailable"));
-      } else {
-        toast.err(e.payload);
-      }
+      } else if (e.payload === "launcherWarning.proxyAutoTimezoneFallback") {
+        toast.info(t("launcherWarning.proxyAutoTimezoneFallback"));
+      } else if (e.payload === "launcherWarning.proxyLocationFallback") {
+        toast.info(t("launcherWarning.proxyLocationFallback"));
+      } else toast.err(e.payload);
     }).then((fn) => {
       if (disposed) fn();
       else un = fn;

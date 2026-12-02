@@ -12,8 +12,14 @@ const execute = promisify(execFile);
 const project = fileURLToPath(new URL("../../", import.meta.url));
 
 for (const fixture of [
+  { file: "account-order-webkit.fixture.tsx", name: "account long-press ordering, append, reload, filtering and overflow", suffix: "-account-order" },
+  { file: "browser-accounts-webkit.fixture.tsx", name: "management filters, account editor and real information lifecycle", suffix: "-accounts" },
+  { file: "shortcut-reorder-webkit.fixture.tsx", name: "long-press website ordering, cancellation, keyboard and edge scrolling", suffix: "-reorder" },
+  { file: "bottom-sites-scroll-webkit.fixture.tsx", name: "bottom command dock, persistent website manager and overflowing lists", suffix: "-scroll" },
+  { file: "account-switcher-webkit.fixture.tsx", name: "grouped account switching, complete toolbar toggles and colored identity", suffix: "-switcher" },
   { file: "workspace-webkit.fixture.tsx", name: "editor portals, discard, focus, save errors and narrow layout", suffix: "" },
-  { file: "shell-webkit.fixture.tsx", name: "unified frame, all routes, 100 navigation round-trips and theme", suffix: "-shell" },
+  { file: "shell-webkit.fixture.tsx", name: "unified frame, all routes, account switching and theme", suffix: "-shell" },
+  { file: "site-picker-webkit.fixture.tsx", name: "website first page, navigation, native visibility and narrow layout", suffix: "-sites" },
 ]) test(`macOS WebKit: ${fixture.name}`, {
   skip: process.platform !== "darwin" ? "requires macOS WebKit and a desktop session" : false,
   timeout: 60000,
@@ -34,7 +40,7 @@ for (const fixture of [
         setup(builder) {
           builder.onResolve({ filter: /^@tauri-apps\// }, (args) => ({ path: args.path, namespace: "fixture-ipc" }));
           builder.onLoad({ filter: /.*/, namespace: "fixture-ipc" }, () => ({
-            contents: "export const invoke = (...args) => globalThis.__workspaceInvoke(...args); export const listen = async () => () => {}; export const open = async () => null; export const save = async () => null; export const openPath = async () => {}; export const openUrl = async () => {}; export const isTauri = () => false; export const getVersion = async () => { throw new Error('test: no announcement'); }; export const UserAttentionType = {}; export const getCurrentWindow = () => ({});",
+            contents: "export const invoke = (...args) => globalThis.__workspaceInvoke(...args); export const listen = async () => () => {}; export const open = async () => null; export const save = async () => null; export const openPath = async () => {}; export const openUrl = async () => {}; export const isTauri = () => false; export const getVersion = async () => { if (globalThis.__workspaceVersion) return globalThis.__workspaceVersion; throw new Error('test: no announcement'); }; export const UserAttentionType = {}; export const getCurrentWindow = () => ({});",
             loader: "js",
           }));
         },
@@ -53,7 +59,7 @@ for (const fixture of [
     try {
       result = await execute(host, [path.join(directory, "index.html")], { timeout: 40000, maxBuffer: 1024 * 1024 });
     } catch (error) {
-      result = { stdout: error.stdout || "", stderr: error.stderr || "", code: error.code };
+      result = { stdout: error.stdout || "", stderr: error.stderr || "", code: error.code ?? 1, signal: error.signal, killed: error.killed };
     }
     const report = {
       fixture: fixture.file, platform: process.platform, arch: process.arch, engine: "system WKWebView (launcher UI only)",

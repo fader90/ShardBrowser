@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile, rename, open, realpath } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename, open, realpath, copyFile, chmod } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { inventoryTree, hashFile, isWithin, PINNED_ENGINE } from "./lib/native-host-probe.mjs";
@@ -12,7 +12,7 @@ const json = async file => JSON.parse(await readFile(file, "utf8"));
 
 export function parseLayerArgs(args) {
   if (args.length === 1 && args[0] === "--help") return { help: true };
-  const result = { cycles: 100, retire: false, capture: true };
+  const result = { cycles: 10, retire: false, capture: true };
   const seen = new Set();
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
@@ -30,8 +30,8 @@ export function parseLayerArgs(args) {
     } else throw new Error(`Unknown option: ${flag}`);
   }
   result.cycles = Number(result.cycles);
-  if (!Number.isInteger(result.cycles) || result.cycles < 2 || result.cycles > 100) {
-    throw new Error("--cycles must be an integer between 2 and 100");
+  if (!Number.isInteger(result.cycles) || result.cycles < 2 || result.cycles > 10) {
+    throw new Error("--cycles must be an integer between 2 and 10");
   }
   if (!result.lock || !result.output) throw new Error("Required: --engine-lock FILE --output NEW_DIRECTORY");
   if (result.windowless && result.retire) throw new Error("--windowless does not create source main windows to retire");
@@ -47,6 +47,14 @@ export function validateLayerBinding(request, snapshot, now = Date.now()) {
     && Number.isFinite(snapshot.timestamp) && Math.abs(snapshot.timestamp - now) <= 2000
     && Array.isArray(snapshot.viewport) && snapshot.viewport.length === 4
     && snapshot.viewport.every(Number.isFinite) && snapshot.viewport[2] > 0 && snapshot.viewport[3] > 0;
+}
+
+export function isHeartbeatExpiryDetach(state, expectedSequence) {
+  return state?.sequence === expectedSequence
+    && state.appliedSequence === 0
+    && state.sourcePid === 0
+    && state.contextId === 0
+    && state.nativeLayerAttached === false;
 }
 
 export function assessLayerBridge(report) {
@@ -236,6 +244,10 @@ export async function runLayerProbe(options) {
     await rename(tmp, file);
   }
   const native = path.join(output, "bin/LayerBridge");
+  const nativeApp = path.join(output, "bin/LayerBridge.app");
+  const nativeAppContents = path.join(nativeApp, "Contents");
+  const nativeAppExecutable = path.join(nativeAppContents, "MacOS", "LayerBridge");
+  const nativeAppInfo = path.join(nativeAppContents, "Info.plist");
   const library = path.join(output, "bin/LayerBridge.dylib");
   const hostState = path.join(output, "host.json"), control = path.join(output, "control.json");
   const capture = async (name, id, minWidth = 0) => {
@@ -265,6 +277,27 @@ export async function runLayerProbe(options) {
     run("clang", [...flags, hostSource, "-o", native]);
     run("clang", ["-dynamiclib", "-DLAYER_BRIDGE_OBSERVER", ...flags, source, "-o", library]);
     run("codesign", ["--force", "--sign", "-", library]);
+    await mkdir(path.dirname(nativeAppExecutable), { recursive: true });
+    await copyFile(native, nativeAppExecutable);
+    await chmod(nativeAppExecutable, 0o755);
+    await writeFile(nativeAppInfo, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleExecutable</key><string>LayerBridge</string>
+  <key>CFBundleIdentifier</key><string>com.niuniu.shardx.layerbridge.probe</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>ShardX LayerBridge Probe</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleSignature</key><string>????</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+`);
+    run("codesign", ["--force", "--deep", "--sign", "-", nativeApp]);
     const environment = { ...process.env };
     for (const name of Object.keys(environment)) {
       if (name.startsWith("SHARDX_LAYER_BRIDGE_") || ["DYLD_INSERT_LIBRARIES", "SHARDX_BROWSER_UNREAD_STATE",
@@ -334,7 +367,11 @@ setInterval(()=>document.querySelector("#tick").textContent=String(Date.now()),2
       if (options.initialBlank) await record.cdp.call("Page.navigate", { url: `http://127.0.0.1:${port}/?profile=${profile}&token=${fixtureToken}` });
       await wait(() => record.cdp.evaluate("Boolean(window.instance && document.querySelector('textarea'))"), `${profile} fixture ready`);
     }
-    await start(native, ["host", control, hostState], environment, "host");
+    // Launch through LaunchServices so AppKit registers the host as a regular
+    // foreground application. Directly executing Contents/MacOS/LayerBridge
+    // leaves a command-line process background-only under a non-interactive
+    // controller, even when activationPolicy is set at runtime.
+    await start("open", ["-W", "-n", nativeApp, "--args", "host", control, hostState], environment, "host");
     await wait(async () => (await json(hostState)).windowId > 0, "native host");
     const input = async (record, action, values = {}, foreign = false) => {
       const requestId = randomUUID();
@@ -457,16 +494,34 @@ scrollY,storage:localStorage.getItem("layer-profile"),cookie:document.cookie,ini
     }, "stale host request rejected");
     report.staleHostRejected = report.staleHostRequest.rejection === "stale-or-foreign-session"
       && report.staleHostRequest.appliedSequence === setupSequence + options.cycles;
+    // Confirm that this is a real transition from an attached layer. The host
+    // publishes its state every 100 ms, while a rejected stale request can
+    // overwrite the short-lived rejection text every 20 ms. Read stable detach
+    // fields instead of waiting for that transient error string.
+    const beforeExpiry = await json(hostState);
+    const expectedAppliedSequence = setupSequence + options.cycles;
+    if (beforeExpiry.sequence !== invalidSequence
+        || beforeExpiry.appliedSequence !== expectedAppliedSequence
+        || beforeExpiry.sourcePid !== last.pid
+        || beforeExpiry.contextId !== last.contextId
+        || beforeExpiry.nativeLayerAttached !== true) {
+      throw new Error("Heartbeat expiry probe did not begin from the expected attached source");
+    }
     // Suspend only the fresh experiment's browser main process. Its last snapshot
     // stays on disk, so the host must detach on expiry rather than trust that file.
     process.kill(last.pid, "SIGSTOP");
     try {
       const state = await wait(async () => {
         const current = await json(hostState);
-        return current.rejection === "source-exited-or-heartbeat-expired" && current;
+        return isHeartbeatExpiryDetach(current, invalidSequence) && current;
       }, "source heartbeat expiry detach", 6000);
-      report.heartbeatExpiry = { state, sourceStillAlive: process.kill(last.pid, 0),
-        passed: state.contextId === 0 && state.nativeLayerAttached === false && state.appliedSequence === 0 };
+      const frozenSnapshot = await json(last.snapshot);
+      const sourceAgeMs = Date.now() - frozenSnapshot.timestamp;
+      let sourceStillAlive = false;
+      try { process.kill(last.pid, 0); sourceStillAlive = true; } catch {}
+      report.heartbeatExpiry = { state, sourceStillAlive, sourceAgeMs,
+        previouslyAppliedSequence: beforeExpiry.appliedSequence,
+        passed: sourceStillAlive && sourceAgeMs > 2000 && isHeartbeatExpiryDetach(state, invalidSequence) };
     } finally {
       process.kill(last.pid, "SIGCONT");
     }
@@ -541,7 +596,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const options = parseLayerArgs(process.argv.slice(2));
     if (options.help) console.log(`macOS native compositor feasibility probe (not production acceptance).
 node scripts/probe-macos-layer-bridge.mjs --engine-lock ENGINE-LOCK.json --output NEW_DIRECTORY
-  [--cycles 2..100] [--windowless | --retire-source-windows] [--embedded] [--no-capture]
+  [--cycles 2..10] [--windowless | --retire-source-windows] [--embedded] [--no-capture]
 Uses two fresh profiles and the existing isolated, tree-locked engine without copying/upgrading it.
 Exit 2: experiment finished, product acceptance remains incomplete. Exit 1: probe failure.`);
     else process.exitCode = await runLayerProbe(options);

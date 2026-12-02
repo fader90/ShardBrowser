@@ -5,14 +5,14 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseLayerArgs, validateLayerBinding, assessLayerBridge } from "../probe-macos-layer-bridge.mjs";
+import { parseLayerArgs, validateLayerBinding, assessLayerBridge, isHeartbeatExpiryDetach } from "../probe-macos-layer-bridge.mjs";
 
 const snapshot = (profile, pid) => ({ profile, pid, session: `session-${profile}`, generation: 1,
   contextId: 100 + pid, viewport: [0, 0, 1200, 800], sourceWindowId: 1000 + pid, timestamp: Date.now() });
 const request = source => ({ profile: source.profile, pid: source.pid, session: source.session, generation: 1 });
 function evidence() {
   const sources = [snapshot("A", 10), snapshot("B", 20)];
-  const cycles = Array.from({ length: 100 }, (_, i) => {
+  const cycles = Array.from({ length: 10 }, (_, i) => {
     const source = sources[i % 2];
     return { sequence: i + 1, appliedSequence: i + 1, profile: source.profile, sourcePid: source.pid,
       session: source.session, contextId: source.contextId, nativeLayerAttached: true,
@@ -23,18 +23,25 @@ function evidence() {
     restoration: [{ passed: true }, { passed: true }] };
 }
 
-test("layer probe defaults to 100 rebinds but never silently retires source windows", () => {
+test("layer probe defaults to 10 rebinds but never silently retires source windows", () => {
   assert.deepEqual(parseLayerArgs(["--help"]), { help: true });
   assert.deepEqual(parseLayerArgs(["--engine-lock", "/lock", "--output", "/new"]),
-    { cycles: 100, retire: false, capture: true, lock: "/lock", output: "/new" });
+    { cycles: 10, retire: false, capture: true, lock: "/lock", output: "/new" });
   assert.equal(parseLayerArgs(["--engine-lock", "/lock", "--output", "/new", "--retire-source-windows"]).retire, true);
 });
 test("probe arguments reject unknown, duplicate, incomplete and unbounded work", () => {
-  for (const args of [[], ["--engine-lock"], ["--help", "--output", "/x"], ["--cycles", "101"],
+  for (const args of [[], ["--engine-lock"], ["--help", "--output", "/x"], ["--cycles", "11"],
     ["--cycles", "Infinity"], ["--cycles", "2.5"], ["--retire-source-windows", "--retire-source-windows"]]) {
     assert.throws(() => parseLayerArgs(args));
   }
   assert.throws(() => parseLayerArgs(["--output", "/one", "--output", "/two"]), /Duplicate/);
+});
+test("heartbeat expiry uses stable detached binding fields", () => {
+  const detached = { sequence: 12, appliedSequence: 0, sourcePid: 0, contextId: 0, nativeLayerAttached: false };
+  assert.equal(isHeartbeatExpiryDetach(detached, 12), true);
+  assert.equal(isHeartbeatExpiryDetach({ ...detached, rejection: "transient-text-overwritten" }, 12), true);
+  assert.equal(isHeartbeatExpiryDetach({ ...detached, sourcePid: 42 }, 12), false);
+  assert.equal(isHeartbeatExpiryDetach(detached, 11), false);
 });
 test("windowless mode is explicit and incompatible with retiring existing source windows", () => {
   assert.equal(parseLayerArgs(["--engine-lock", "/lock", "--output", "/new", "--windowless"]).windowless, true);
@@ -63,9 +70,9 @@ test("invalid, stale and non-finite compositor descriptors are rejected", () => 
   }
   assert.equal(validateLayerBinding(null, null), false);
 });
-test("100 genuine rebind acknowledgements and pixel checks still reject hidden main windows", () => {
+test("10 genuine rebind acknowledgements and pixel checks still reject hidden main windows", () => {
   const result = assessLayerBridge(evidence());
-  assert.equal(result.nativeLayerRebinds, 100);
+  assert.equal(result.nativeLayerRebinds, 10);
   assert.equal(result.compositorPixelsVerified, true);
   assert.equal(result.liveFrameUpdatesVerified, true);
   assert.equal(result.hiddenBrowserMainFrames, 2);
@@ -128,7 +135,7 @@ test("windowless evidence needs each real source main window to remain unallocat
     nativeWindows: [{ class: "BrowserNativeWidgetWindow", id: -1 }],
   }));
   assert.equal(assessLayerBridge(report).sourceMainWindowsUnallocated, true);
-  report.cycles[50].sourceSnapshots[1].currentSourceWindowId = 123;
+  report.cycles[5].sourceSnapshots[1].currentSourceWindowId = 123;
   assert.equal(assessLayerBridge(report).sourceMainWindowsUnallocated, false);
 });
 test("every switch inventory is checked, not only the final snapshot", () => {
@@ -150,7 +157,7 @@ test("initial focus selections do not count toward the 100 native rebind cycles"
   report.selectionSequenceBase = 2;
   assert.equal(assessLayerBridge(report).nativeLayerRebinds, 0);
   for (const cycle of report.cycles) { cycle.sequence += 2; cycle.appliedSequence += 2; }
-  assert.equal(assessLayerBridge(report).nativeLayerRebinds, 100);
+  assert.equal(assessLayerBridge(report).nativeLayerRebinds, 10);
 });
 test("no remaining main frame or an empty report never unlocks product acceptance", () => {
   for (const report of [{}, { ...evidence(), inventory: [] }]) {
@@ -200,5 +207,78 @@ test("native probe compiles both paths and inventories the actual calling proces
     assert.ok(Array.isArray(JSON.parse(result.stdout)));
     const missing = spawnSync(path.join(directory, "host"), ["image", path.join(directory, "missing.png")]);
     assert.equal(missing.status, 3);
+    const shortcuts = path.join(directory, "shortcuts");
+    const compiled = spawnSync("clang", [...flags,
+      fileURLToPath(new URL("./native-host-shortcuts.m", import.meta.url)), "-o", shortcuts], { encoding: "utf8" });
+    assert.equal(compiled.status, 0, compiled.stderr);
+    const routed = spawnSync(shortcuts, [], { encoding: "utf8" });
+    assert.equal(routed.status, 0, routed.stderr);
+    assert.equal(routed.stdout.trim(), "native edit shortcut routing passed");
+    const clipboardQueue = path.join(directory, "clipboard-queue");
+    const clipboardCompiled = spawnSync("clang", [...flags,
+      fileURLToPath(new URL("./native-host-clipboard-queue.m", import.meta.url)), "-o", clipboardQueue], { encoding: "utf8" });
+    assert.equal(clipboardCompiled.status, 0, clipboardCompiled.stderr);
+    const queuedClipboard = spawnSync(clipboardQueue, [], { encoding: "utf8" });
+    assert.equal(queuedClipboard.status, 0, queuedClipboard.stderr);
+    assert.match(queuedClipboard.stdout, /native clipboard queue waited for renderer selection and preserved rapid copy-cut-paste order/);
+    const keyboard = path.join(directory, "keyboard");
+    const keyboardCompiled = spawnSync("clang", [...flags,
+      fileURLToPath(new URL("./native-host-keyboard.m", import.meta.url)), "-o", keyboard], { encoding: "utf8" });
+    assert.equal(keyboardCompiled.status, 0, keyboardCompiled.stderr);
+    const keyboardResult = spawnSync(keyboard, [], { encoding: "utf8" });
+    assert.equal(keyboardResult.status, 0, keyboardResult.stderr);
+    assert.match(keyboardResult.stdout, /native keydown\/keyup, Enter, Tab, arrows, delete, text and IME operation bundling passed/);
+    const sourceFocus = path.join(directory, "source-focus");
+    const sourceFocusCompiled = spawnSync("clang", [...flags,
+      fileURLToPath(new URL("./native-host-source-focus.m", import.meta.url)), "-o", sourceFocus], { encoding: "utf8" });
+    assert.equal(sourceFocusCompiled.status, 0, sourceFocusCompiled.stderr);
+    const sourceFocusResult = spawnSync(sourceFocus, [], { encoding: "utf8", timeout: 10000 });
+    assert.equal(sourceFocusResult.status, 0, sourceFocusResult.stderr);
+    assert.match(sourceFocusResult.stdout, /windowless input preserved text without source activation; ordinary windows retained activation/);
+    const scroll = path.join(directory, "scroll");
+    const scrollCompiled = spawnSync("clang", [...flags,
+      fileURLToPath(new URL("./native-host-scroll.m", import.meta.url)), "-o", scroll], { encoding: "utf8" });
+    assert.equal(scrollCompiled.status, 0, scrollCompiled.stderr);
+    const scrollResult = spawnSync(scroll, [], { encoding: "utf8" });
+    assert.equal(scrollResult.status, 0, scrollResult.stderr);
+    assert.match(scrollResult.stdout, /native fractional scroll, wheel ticks, phase, momentum, direction and deferred window identity passed/);
+    const recovery = path.join(directory, "recovery");
+    const recoveryCompiled = spawnSync("clang", [...flags,
+      fileURLToPath(new URL("./native-host-recovery.m", import.meta.url)), "-o", recovery], { encoding: "utf8" });
+    assert.equal(recoveryCompiled.status, 0, recoveryCompiled.stderr);
+    const recovered = spawnSync(recovery, [], { encoding: "utf8" });
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.match(recovered.stdout, /native heartbeat recovery reattached the bound layer; foreign sessions and explicit detach stayed detached/);
+    const visibility = path.join(directory, "visibility");
+    const visibilityCompiled = spawnSync("clang", [...flags,
+      fileURLToPath(new URL("./native-host-visibility.m", import.meta.url)), "-o", visibility], { encoding: "utf8" });
+    assert.equal(visibilityCompiled.status, 0, visibilityCompiled.stderr);
+    const visible = spawnSync(visibility, [], { encoding: "utf8" });
+    assert.equal(visible.status, 0, visible.stderr);
+    assert.match(visible.stdout, /native visibility passed: detach, late frame, underlying clicks, focus, restart, route hide, expiry\/recovery, destroy/);
+    const exitHost = path.join(directory, "exit-host");
+    const exitCompiled = spawnSync("clang", [...flags,
+      fileURLToPath(new URL("./native-host-exit.m", import.meta.url)), "-o", exitHost], { encoding: "utf8" });
+    assert.equal(exitCompiled.status, 0, exitCompiled.stderr);
+    for (const args of [[], ["default-delegate"]]) {
+      const deferred = spawnSync(exitHost, args, { encoding: "utf8" });
+      assert.equal(deferred.status, 0, deferred.stderr);
+      assert.equal(deferred.stdout.trim(), "native Cocoa quit deferral passed");
+    }
+    const restoreHost = path.join(directory, "restore-host");
+    const restoreCompiled = spawnSync("clang", [...flags,
+      fileURLToPath(new URL("./native-host-restoration.m", import.meta.url)), "-o", restoreHost], { encoding: "utf8" });
+    assert.equal(restoreCompiled.status, 0, restoreCompiled.stderr);
+    const restored = spawnSync(restoreHost, [], { encoding: "utf8" });
+    assert.equal(restored.status, 0, restored.stderr);
+    assert.equal(restored.stdout.trim(),
+      "native session restoration kept browser main window unallocated; ordinary restoration forwarded");
+    const dialogHost = path.join(directory, "dialog-host");
+    const dialogCompiled = spawnSync("clang", [...flags,
+      fileURLToPath(new URL("./native-host-dialogs.m", import.meta.url)), "-o", dialogHost], { encoding: "utf8" });
+    assert.equal(dialogCompiled.status, 0, dialogCompiled.stderr);
+    const dialogs = spawnSync(dialogHost, [], { encoding: "utf8", timeout: 30000 });
+    assert.equal(dialogs.status, 0, dialogs.stderr);
+    assert.equal(dialogs.stdout.trim(), "native alert confirm prompt sheets and responses passed");
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

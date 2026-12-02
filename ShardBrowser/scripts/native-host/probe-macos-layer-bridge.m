@@ -12,6 +12,41 @@
 #include <dlfcn.h>
 #include <signal.h>
 #include <unistd.h>
+#include <sys/stat.h>
+
+typedef struct {
+    uint32_t highLongOfPSN;
+    uint32_t lowLongOfPSN;
+} ShardXProcessSerialNumber;
+
+typedef int32_t (*ShardXGetCurrentProcess)(ShardXProcessSerialNumber *);
+typedef int32_t (*ShardXTransformProcessType)(const ShardXProcessSerialNumber *, uint32_t);
+typedef int32_t (*ShardXSetFrontProcess)(const ShardXProcessSerialNumber *);
+
+static void promoteProcessToForeground(void) {
+    void *applicationServices = dlopen(
+        "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
+        RTLD_LAZY | RTLD_LOCAL);
+    if (!applicationServices) return;
+    ShardXGetCurrentProcess getCurrentProcess =
+        (ShardXGetCurrentProcess)dlsym(applicationServices, "GetCurrentProcess");
+    ShardXTransformProcessType transformProcessType =
+        (ShardXTransformProcessType)dlsym(applicationServices, "TransformProcessType");
+    ShardXSetFrontProcess setFrontProcess =
+        (ShardXSetFrontProcess)dlsym(applicationServices, "SetFrontProcess");
+    if (!getCurrentProcess || !transformProcessType || !setFrontProcess) {
+        dlclose(applicationServices);
+        return;
+    }
+    ShardXProcessSerialNumber process = {0, 0};
+    if (getCurrentProcess(&process) == 0) {
+        // A command-line AppKit process starts as a background-only process.
+        // Transform it before asking WindowServer to make the host key/frontmost.
+        transformProcessType(&process, 1u);
+        setFrontProcess(&process);
+    }
+    dlclose(applicationServices);
+}
 
 @interface NSObject (ProbeRemoteLayer)
 + (instancetype)contextWithCGSConnection:(uint32_t)connection options:(NSDictionary *)options;
@@ -23,17 +58,37 @@
 
 static NSDictionary *readObject(NSString *path) {
     if (![path isKindOfClass:NSString.class] || path.length == 0) return nil;
-    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
-    if (![attributes[NSFileType] isEqual:NSFileTypeRegular]
-        || [attributes[NSFileSize] unsignedLongLongValue] > 32768) return nil;
+    struct stat attributes;
+    if (stat(path.fileSystemRepresentation, &attributes) != 0
+        || !S_ISREG(attributes.st_mode) || attributes.st_size > 32768) return nil;
+    // All writers replace their files atomically. Reuse unchanged descriptors
+    // instead of decoding the same heartbeat on every AppKit/IME query.
+    static NSMutableDictionary *cache;
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    NSArray *version = @[@(attributes.st_ino), @(attributes.st_size),
+        @(attributes.st_mtimespec.tv_sec), @(attributes.st_mtimespec.tv_nsec)];
+    NSDictionary *cached = cache[path];
+    if ([cached[@"version"] isEqual:version]) return cached[@"value"];
     NSData *data = [NSData dataWithContentsOfFile:path];
     id object = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    return [object isKindOfClass:NSDictionary.class] ? object : nil;
+    if (![object isKindOfClass:NSDictionary.class]) return nil;
+    if (cache.count >= 128) [cache removeAllObjects];
+    cache[path] = @{@"version": version, @"value": object};
+    return object;
 }
 
 static void writeObject(NSString *path, NSDictionary *object) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
     [data writeToFile:path options:NSDataWritingAtomic error:nil];
+}
+
+static NSString *inputPortName(NSString *path, NSString *token) {
+    NSData *data = [[path stringByAppendingString:token] dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *name = [NSMutableString stringWithFormat:@"shardx.input.%u.", getuid()];
+    for (unsigned index = 0; index < sizeof(digest); index++) [name appendFormat:@"%02x", digest[index]];
+    return name;
 }
 
 static __attribute__((unused)) BOOL finiteNumber(id value) {
@@ -89,13 +144,135 @@ static NSArray *nativeWindowDescriptions(void) {
     return windows;
 }
 
+// AppKit can report a key window before WindowServer has made the host process
+// frontmost. Keep activation in one path so native input never races that
+// transition when the workbench changes profiles or receives a click.
+static void activateHostWindow(NSWindow *window, NSView *responder) {
+    if (!window) return;
+    if (NSApp.activationPolicy != NSApplicationActivationPolicyRegular)
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    promoteProcessToForeground();
+    [NSApp activateIgnoringOtherApps:YES];
+    NSRunningApplication *application = NSRunningApplication.currentApplication;
+    if (application) {
+        [application activateWithOptions:NSApplicationActivateIgnoringOtherApps
+            | NSApplicationActivateAllWindows];
+    }
+    [window orderFrontRegardless];
+    [window makeKeyAndOrderFront:nil];
+    if (responder && responder.window == window) [window makeFirstResponder:responder];
+    __weak NSWindow *weakWindow = window;
+    __weak NSView *weakResponder = responder;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *currentWindow = weakWindow;
+        if (!currentWindow) return;
+        promoteProcessToForeground();
+        [NSApp activateIgnoringOtherApps:YES];
+        NSRunningApplication *currentApplication = NSRunningApplication.currentApplication;
+        if (currentApplication) {
+            [currentApplication activateWithOptions:NSApplicationActivateIgnoringOtherApps
+                | NSApplicationActivateAllWindows];
+        }
+        [currentWindow orderFrontRegardless];
+        [currentWindow makeKeyAndOrderFront:nil];
+        NSView *currentResponder = weakResponder;
+        if (currentResponder && currentResponder.window == currentWindow)
+            [currentWindow makeFirstResponder:currentResponder];
+    });
+}
+
+// Headless Chromium owns an in-memory clipboard. Bridge text through Cocoa's
+// selection services instead of assuming its clipboard is the system board.
+// Paste text is captured when the host receives Cmd+V, before asynchronous IPC.
+static NSString *lastClipboardStatus;
+static NSUInteger clipboardTextLength;
+static __weak NSView *lastCopiedView;
+static NSString *lastCopiedText;
+static double lastCopiedAt;
+static NSInteger lastCopySnapshotCount;
+static __attribute__((unused)) BOOL nativeClipboardCommand(NSView *view, NSString *command, NSString *text) {
+    if ([command isEqual:@"paste:"]) {
+        clipboardTextLength = text.length;
+        if (![text isKindOfClass:NSString.class] || text.length > 4096
+            || ![view respondsToSelector:@selector(insertText:replacementRange:)]) return NO;
+        [(id<NSTextInputClient>)view insertText:text replacementRange:NSMakeRange(NSNotFound, 0)];
+        lastClipboardStatus = @"text-pasted";
+        return YES;
+    }
+    if (![command isEqual:@"copy:"] && ![command isEqual:@"cut:"]) return NO;
+    SEL writer = @selector(writeSelectionToPasteboard:types:);
+    NSPasteboard *selection = [NSPasteboard pasteboardWithUniqueName];
+    BOOL written = [view respondsToSelector:writer] && ((BOOL (*)(id, SEL, id, id))objc_msgSend)(
+        view, writer, selection, @[NSPasteboardTypeString]);
+    NSString *selected = written ? [selection stringForType:NSPasteboardTypeString] : nil;
+    // Headless text-input metadata can lag a renderer-side SelectAll. The
+    // native accessibility selection is updated independently by Chromium.
+    if (!selected && [view respondsToSelector:@selector(accessibilityFocusedUIElement)]) {
+        id focused = [view accessibilityFocusedUIElement];
+        SEL selectedText = NSSelectorFromString(@"accessibilitySelectedText");
+        id value = [focused respondsToSelector:selectedText]
+            ? ((id (*)(id, SEL))objc_msgSend)(focused, selectedText) : nil;
+        if ([value isKindOfClass:NSString.class] && [value length] > 0) selected = value;
+    }
+    if (!selected && [view respondsToSelector:@selector(selectedRange)]
+        && [view respondsToSelector:@selector(attributedSubstringForProposedRange:actualRange:)]) {
+        id<NSTextInputClient> client = (id<NSTextInputClient>)view;
+        NSRange range = client.selectedRange, actual = NSMakeRange(NSNotFound, 0);
+        if (range.location != NSNotFound && range.length > 0) {
+            NSAttributedString *value = [client attributedSubstringForProposedRange:range actualRange:&actual];
+            if (NSEqualRanges(range, actual)) selected = value.string;
+        }
+    }
+    if (selected) {
+        NSInteger previousCount = NSPasteboard.generalPasteboard.changeCount;
+        [NSPasteboard.generalPasteboard clearContents];
+        BOOL copied = [NSPasteboard.generalPasteboard setString:selected forType:NSPasteboardTypeString];
+        lastClipboardStatus = copied ? @"selection-copied" : @"system-clipboard-write-failed";
+        if (copied) {
+            lastCopiedView = view;
+            lastCopiedText = [selected copy];
+            lastCopiedAt = NSProcessInfo.processInfo.systemUptime * 1000;
+            lastCopySnapshotCount = previousCount;
+        }
+    } else {
+        lastClipboardStatus = written ? @"selection-board-empty" : @"selection-unavailable";
+    }
+    [selection releaseGlobally];
+    if (!selected) return NO;
+    if ([command isEqual:@"cut:"]) [view doCommandBySelector:@selector(deleteBackward:)];
+    return YES;
+}
+
+static __attribute__((unused)) NSString *nativePasteText(NSView *view, NSDictionary *operation) {
+    // A fast Cmd+C/X then Cmd+V can capture the board before the queued
+    // renderer copy finishes. Reuse that copy only when no external board
+    // change occurred between the user's copy and paste commands.
+    if (lastCopiedView == view && finiteNumber(operation[@"clipboardCapturedAt"])
+        && finiteNumber(operation[@"clipboardChangeCount"])
+        && lastCopiedAt > [operation[@"clipboardCapturedAt"] doubleValue]
+        && lastCopySnapshotCount == [operation[@"clipboardChangeCount"] integerValue])
+        return lastCopiedText;
+    return [operation[@"clipboardText"] isKindOfClass:NSString.class] ? operation[@"clipboardText"] : nil;
+}
+
 #ifdef LAYER_BRIDGE_OBSERVER
 typedef id __attribute__((ns_returns_retained)) (*WindowInitializer)(id, SEL, NSRect, NSUInteger, NSUInteger, BOOL);
 static WindowInitializer originalWindowInitializer;
+static void (*originalRestoreWindowState)(id, SEL, NSCoder *);
 static BOOL windowlessMode;
+static BOOL (*originalActivationPolicy)(id, SEL, NSApplicationActivationPolicy);
+static BOOL workspaceActivationPolicy(id application, SEL selector, NSApplicationActivationPolicy policy) {
+    return originalActivationPolicy(application, selector,
+        windowlessMode ? NSApplicationActivationPolicyAccessory : policy);
+}
 
 static BOOL isBrowserWindow(id object) {
-    Class browser = NSClassFromString(@"BrowserNativeWidgetWindow");
+    // Popups use the widget base directly. Leave Chromium's auxiliary overlay
+    // windows on their own lifecycle; they do not carry web contents.
+    Class overlay = NSClassFromString(@"NativeWidgetMacOverlayNSWindow");
+    if (overlay && [object isKindOfClass:overlay]) return NO;
+    Class browser = NSClassFromString(@"NativeWidgetMacNSWindow")
+        ?: NSClassFromString(@"BrowserNativeWidgetWindow");
     return browser && [object isKindOfClass:browser];
 }
 
@@ -110,16 +287,32 @@ static id __attribute__((ns_returns_retained)) initializeDeferredBrowser(id obje
     return result;
 }
 
+static void restoreBrowserWindowState(id window, SEL selector, NSCoder *coder) {
+    // Session restore also restores an encoded Cocoa window. AppKit wakes its
+    // deferred WindowServer window even when Chromium marked it headless.
+    // The host owns window geometry in this mode; Chromium still restores tabs
+    // and their navigation state independently of this native-window archive.
+    if (windowlessMode && isBrowserWindow(window)) return;
+    originalRestoreWindowState(window, selector, coder);
+}
+
 static void installWindowlessInitializer(void) {
+    Method activation = class_getInstanceMethod(NSApplication.class, @selector(setActivationPolicy:));
+    originalActivationPolicy = (BOOL (*)(id, SEL, NSApplicationActivationPolicy))method_setImplementation(
+        activation, (IMP)workspaceActivationPolicy);
     Method method = class_getInstanceMethod(NSWindow.class,
         @selector(initWithContentRect:styleMask:backing:defer:));
     originalWindowInitializer = (WindowInitializer)method_setImplementation(method, (IMP)initializeDeferredBrowser);
+    Method restoration = class_getInstanceMethod(NSWindow.class, @selector(restoreStateWithCoder:));
+    originalRestoreWindowState = (void (*)(id, SEL, NSCoder *))method_setImplementation(
+        restoration, (IMP)restoreBrowserWindowState);
 }
 
 static NSString *snapshotPath, *identity, *session, *hostStatePath;
 static NSWindow *sourceWindow;
 static id originalDelegate, exportedContext;
-static NSView *sourceView, *inputView;
+static NSView *sourceView, *inputView, *primarySourceView;
+static NSWindow *inputWindow(void) { return sourceView.window ?: sourceWindow; }
 static CALayer *originalParent;
 static NSUInteger originalIndex;
 static NSInteger originalWindowId;
@@ -132,10 +325,92 @@ static NSString *lastInputError;
 static BOOL originalExcludedFromMenu;
 static NSRect originalWindowFrame;
 static char scrollLocationKey;
+static char scrollRequestKey;
+static char keyboardWindowKey;
+static NSArray *keyboardOperations;
+static CFMessagePortRef inputPort;
+static double lastInputLatencyMs;
+static NSUInteger inputCount;
+static NSDictionary *lastKeyboardState;
+static NSUInteger keyboardInterpretations;
+static BOOL interpretingKeyDown;
+static NSDictionary *inputHostFocus;
+
+static id keyboardWindow(id event, SEL selector) {
+    (void)selector;
+    return objc_getAssociatedObject(event, &keyboardWindowKey);
+}
+
+static void bindKeyboardWindow(NSEvent *event) {
+    Class original = object_getClass(event);
+    NSString *name = [@"ShardXKey_" stringByAppendingString:NSStringFromClass(original)];
+    Class wrapper = NSClassFromString(name);
+    if (!wrapper) {
+        wrapper = objc_allocateClassPair(original, name.UTF8String, 0);
+        Method method = class_getInstanceMethod(original, @selector(window));
+        class_addMethod(wrapper, @selector(window), (IMP)keyboardWindow, method_getTypeEncoding(method));
+        objc_registerClassPair(wrapper);
+    }
+    // A deferred NSWindow has no WindowServer ID. Preserve its Cocoa identity:
+    // Chromium's command dispatcher uses event.window to detect redispatch.
+    // Looking it up by -1 loses that identity and loops unhandled keys forever.
+    objc_setAssociatedObject(event, &keyboardWindowKey, inputWindow(), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    object_setClass(event, wrapper);
+}
+
+static void interpretRemoteKeyEvents(id object, SEL selector, NSArray *events) {
+    if (object == inputView && keyboardOperations) {
+        keyboardInterpretations++;
+        SEL handling = NSSelectorFromString(@"isHandlingKeyDown");
+        interpretingKeyDown = [object respondsToSelector:handling]
+            && ((BOOL (*)(id, SEL))objc_msgSend)(object, handling);
+        id<NSTextInputClient> client = object;
+        for (NSDictionary *operation in keyboardOperations) {
+            NSString *action = operation[@"action"], *text = operation[@"text"];
+            if ([action isEqual:@"insert"] && [text isKindOfClass:NSString.class] && text.length <= 4096)
+                [client insertText:text replacementRange:NSMakeRange(NSNotFound, 0)];
+            else if ([action isEqual:@"marked"] && [text isKindOfClass:NSString.class] && text.length <= 4096) {
+                NSArray *selection = operation[@"selection"];
+                NSRange range = NSMakeRange(text.length, 0);
+                if ([selection isKindOfClass:NSArray.class] && selection.count == 2
+                    && integerInRange(selection[0], 0, text.length)
+                    && integerInRange(selection[1], 0, text.length - [selection[0] unsignedIntegerValue]))
+                    range = NSMakeRange([selection[0] unsignedIntegerValue], [selection[1] unsignedIntegerValue]);
+                [client setMarkedText:text selectedRange:range replacementRange:NSMakeRange(NSNotFound, 0)];
+            } else if ([action isEqual:@"unmark"]) [client unmarkText];
+            else if ([action isEqual:@"command"] && [operation[@"selector"] isKindOfClass:NSString.class]) {
+                if ([operation[@"selector"] isEqual:@"paste:"])
+                    nativeClipboardCommand(object, @"paste:", nativePasteText(object, operation));
+                else [object doCommandBySelector:NSSelectorFromString(operation[@"selector"])];
+            }
+        }
+        return;
+    }
+    Class superclass = class_getSuperclass(object_getClass(object));
+    ((void (*)(id, SEL, id))class_getMethodImplementation(superclass, selector))(object, selector, events);
+}
 
 static NSPoint scrollLocation(id event, SEL selector) {
     (void)selector;
     return [objc_getAssociatedObject(event, &scrollLocationKey) pointValue];
+}
+
+static CGFloat scrollDelta(id event, SEL selector) {
+    NSDictionary *request = objc_getAssociatedObject(event, &scrollRequestKey);
+    NSString *key = selector == @selector(scrollingDeltaX) ? @"deltaX"
+        : selector == @selector(scrollingDeltaY) ? @"deltaY"
+        : selector == @selector(deltaX) ? @"wheelX" : @"wheelY";
+    return [request[key] ?: request[selector == @selector(deltaX) ? @"deltaX" : @"deltaY"] doubleValue];
+}
+
+static BOOL scrollBoolean(id event, SEL selector) {
+    NSDictionary *request = objc_getAssociatedObject(event, &scrollRequestKey);
+    return [request[selector == @selector(hasPreciseScrollingDeltas) ? @"precise" : @"inverted"] boolValue];
+}
+
+static NSEventPhase scrollPhase(id event, SEL selector) {
+    NSDictionary *request = objc_getAssociatedObject(event, &scrollRequestKey);
+    return [request[selector == @selector(phase) ? @"phase" : @"momentum"] unsignedIntegerValue];
 }
 
 static NSEvent *scrollEvent(NSDictionary *request) {
@@ -155,11 +430,23 @@ static NSEvent *scrollEvent(NSDictionary *request) {
         wrapper = objc_allocateClassPair(original, name.UTF8String, 0);
         Method method = class_getInstanceMethod(original, @selector(locationInWindow));
         class_addMethod(wrapper, @selector(locationInWindow), (IMP)scrollLocation, method_getTypeEncoding(method));
+        for (NSString *name in @[@"scrollingDeltaX", @"scrollingDeltaY", @"deltaX", @"deltaY",
+            @"hasPreciseScrollingDeltas", @"isDirectionInvertedFromDevice", @"phase", @"momentumPhase"]) {
+            SEL selector = NSSelectorFromString(name);
+            IMP implementation = [@[@"scrollingDeltaX", @"scrollingDeltaY", @"deltaX", @"deltaY"] containsObject:name] ? (IMP)scrollDelta
+                : [name isEqual:@"phase"] || [name isEqual:@"momentumPhase"] ? (IMP)scrollPhase : (IMP)scrollBoolean;
+            class_addMethod(wrapper, selector, implementation,
+                method_getTypeEncoding(class_getInstanceMethod(original, selector)));
+        }
         objc_registerClassPair(wrapper);
     }
     NSPoint point = [inputView convertPoint:NSMakePoint([request[@"x"] doubleValue], [request[@"y"] doubleValue]) toView:nil];
     objc_setAssociatedObject(event, &scrollLocationKey, [NSValue valueWithPoint:point], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // Quartz's wheel constructor takes integers and translates CG phases.
+    // Preserve AppKit's fractional trackpad deltas and phase enums verbatim.
+    objc_setAssociatedObject(event, &scrollRequestKey, [request copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     object_setClass(event, wrapper);
+    bindKeyboardWindow(event);
     return event;
 }
 
@@ -200,37 +487,61 @@ static void bindInputView(NSView *current) {
         class_addMethod(bridge, selector, (IMP)remoteKeyTracking, method_getTypeEncoding(method));
         Method context = class_getInstanceMethod(originalInputClass, @selector(inputContext));
         if (context) class_addMethod(bridge, @selector(inputContext), (IMP)remoteInputContext, method_getTypeEncoding(context));
+        Method interpretation = class_getInstanceMethod(originalInputClass, @selector(interpretKeyEvents:));
+        class_addMethod(bridge, @selector(interpretKeyEvents:), (IMP)interpretRemoteKeyEvents,
+            method_getTypeEncoding(interpretation));
         objc_registerClassPair(bridge);
     }
     object_setClass(current, bridge);
 }
 
+static BOOL currentInputFocus(NSDictionary *focus, NSDictionary *host) {
+    return [focus[@"pid"] isEqual:host[@"pid"]]
+        && [focus[@"windowId"] isEqual:host[@"windowId"]]
+        && [focus[@"key"] boolValue] && [focus[@"applicationActive"] boolValue]
+        && finiteNumber(focus[@"timestamp"])
+        && [focus[@"timestamp"] doubleValue] > [host[@"timestamp"] doubleValue]
+        && fabs([focus[@"timestamp"] doubleValue] - NSDate.date.timeIntervalSince1970 * 1000) < 250;
+}
+
 static void updateRemoteFocus(void) {
     NSDictionary *host = readObject(hostStatePath);
+    BOOL immediate = currentInputFocus(inputHostFocus, host);
+    // Input can arrive before the next periodic host snapshot. Apply the
+    // newer focus state only for the already-bound host process and window.
+    if ([inputHostFocus[@"pid"] isEqual:host[@"pid"]]
+        && [inputHostFocus[@"windowId"] isEqual:host[@"windowId"]]
+        && [inputHostFocus[@"timestamp"] doubleValue] > [host[@"timestamp"] doubleValue]) {
+        NSMutableDictionary *current = [host mutableCopy];
+        current[@"key"] = inputHostFocus[@"key"];
+        current[@"applicationActive"] = inputHostFocus[@"applicationActive"];
+        current[@"timestamp"] = inputHostFocus[@"timestamp"];
+        host = current;
+    }
     pid_t pid = [host[@"pid"] isKindOfClass:NSNumber.class] ? [host[@"pid"] intValue] : 0;
-    BOOL focused = originalInputClass && pid > 0 && [host[@"key"] boolValue]
+    BOOL focused = originalInputClass && pid > 0 && kill(pid, 0) == 0 && [host[@"key"] boolValue]
+        && ![host[@"viewHidden"] boolValue]
         && [host[@"sourcePid"] intValue] == getpid() && [host[@"session"] isEqual:session]
         && [host[@"profile"] isEqual:identity]
         && fabs(host[@"timestamp"] ? [host[@"timestamp"] doubleValue] - NSDate.date.timeIntervalSince1970 * 1000 : INFINITY) < 2000
-        && [NSRunningApplication runningApplicationWithProcessIdentifier:pid].active;
-    if (focused) {
-        focused = NO;
-        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, [host[@"windowId"] unsignedIntValue]);
-        for (NSDictionary *window in CFBridgingRelease(list)) {
-            if ([window[(id)kCGWindowNumber] isEqual:host[@"windowId"]]
-                && [window[(id)kCGWindowOwnerPID] intValue] == pid && [window[(id)kCGWindowIsOnscreen] boolValue]) focused = YES;
-        }
-    }
+        // The host publishes its own AppKit activation state. A cached
+        // NSRunningApplication in this deferred process can report inactive
+        // between keys and prematurely commit an in-progress IME composition.
+        && (immediate || [host[@"applicationActive"] boolValue]);
+    // WindowServer can omit a window during Stage Manager and IME
+    // transitions without an AppKit key-window change. The live, session-bound
+    // host owns activation and visibility; querying WindowServer here would
+    // prematurely commit the renderer's composition during those transitions.
     if (focused == remoteFocused || !inputView || restored) return;
     remoteFocused = focused;
     SEL selector = NSSelectorFromString(focused ? @"windowDidBecomeKey:" : @"windowDidResignKey:");
     if ([inputView respondsToSelector:selector]) {
         NSNotification *notification = [NSNotification notificationWithName:
-            focused ? NSWindowDidBecomeKeyNotification : NSWindowDidResignKeyNotification object:sourceWindow];
+            focused ? NSWindowDidBecomeKeyNotification : NSWindowDidResignKeyNotification object:inputWindow()];
         ((void (*)(id, SEL, id))objc_msgSend)(inputView, selector, notification);
     }
     if (focused) {
-        [sourceWindow makeFirstResponder:inputView];
+        [inputWindow() makeFirstResponder:inputView];
         [inputView becomeFirstResponder];
     }
 }
@@ -243,23 +554,31 @@ static NSDictionary *sourceState(void) {
         @"sourceWindowId": @(originalWindowId), @"sourceVisible": @(sourceWindow.visible),
         @"currentSourceWindowId": sourceWindow ? @(sourceWindow.windowNumber) : @0,
         @"windowlessRequested": @(windowlessMode),
+        @"activationPolicy": @(NSApp.activationPolicy),
+        @"extensionPopup": @(primarySourceView && sourceView != primarySourceView),
         @"restoredWindowId": restored ? @(sourceWindow.windowNumber) : @0,
         @"sourceKey": @(sourceWindow.keyWindow), @"applicationActive": @(NSApp.active),
         @"remoteHostFocusVerified": @(remoteFocused),
         @"timestamp": @(NSDate.date.timeIntervalSince1970 * 1000),
-        @"inputIsFirstResponder": @(inputView && sourceWindow.firstResponder == inputView),
+        @"inputIsFirstResponder": @(inputView && inputWindow().firstResponder == inputView),
         @"inputHostDisconnected": @([inputView respondsToSelector:NSSelectorFromString(@"hostIsDisconnected")]
             && ((BOOL (*)(id, SEL))objc_msgSend)(inputView, NSSelectorFromString(@"hostIsDisconnected"))),
         @"sourceClass": sourceWindow ? NSStringFromClass(sourceWindow.class) : @"",
         @"inputClass": inputView ? NSStringFromClass(inputView.class) : @"",
-        @"inputViewAttached": @(inputView && inputView.window == sourceWindow),
-        @"contentViewCurrent": @(sourceView == sourceWindow.contentView),
+        @"inputViewAttached": @(inputView && inputView.window == inputWindow()),
+        @"contentViewCurrent": @(sourceView == inputWindow().contentView),
         @"exportedLayerCurrent": @([exportedContext layer] == sourceView.layer),
         @"contentLayerCount": @(sourceView.layer.sublayers.count),
         @"viewport": rectArray(viewport), @"contentSize": rectArray(sourceView.bounds),
         @"windowFrame": sourceWindow ? rectArray(sourceWindow.frame) : @[],
+        @"backingScaleFactor": sourceWindow ? @(sourceWindow.backingScaleFactor) : @1,
         @"nativeWindows": nativeWindowDescriptions(),
-        @"lastInputError": lastInputError ?: @"",
+        @"lastInputError": lastInputError ?: @"", @"clipboardStatus": lastClipboardStatus ?: @"",
+        @"inputTransport": inputPort ? @"mach-message-port" : @"file-fallback",
+        @"inputCount": @(inputCount), @"lastInputLatencyMs": @(lastInputLatencyMs),
+        @"clipboardTextLength": @(clipboardTextLength),
+        @"keyboard": lastKeyboardState ?: @{},
+        @"keyboardInterpretations": @(keyboardInterpretations), @"interpretingKeyDown": @(interpretingKeyDown),
         @"retireRequested": @(retired), @"restored": @(restored),
         @"nativeHostingAccepted": @NO
     } mutableCopy];
@@ -269,7 +588,7 @@ static NSDictionary *sourceState(void) {
         state[@"selection"] = @[@(selection.location), @(selection.length)];
         if (selection.location != NSNotFound) {
             NSRect screenCaret = [client firstRectForCharacterRange:selection actualRange:NULL];
-            NSRect windowCaret = [sourceWindow convertRectFromScreen:screenCaret];
+            NSRect windowCaret = [inputWindow() convertRectFromScreen:screenCaret];
             state[@"caret"] = rectArray([inputView convertRect:windowCaret fromView:nil]);
         }
     }
@@ -278,6 +597,11 @@ static NSDictionary *sourceState(void) {
 
 static void restoreSource(void) {
     if (!sourceWindow || restored) return;
+    if (primarySourceView && sourceView != primarySourceView) {
+        [exportedContext setLayer:nil];
+        sourceView = primarySourceView;
+        bindInputView(findView(sourceView, @"RenderWidgetHostViewCocoa", 0));
+    }
     CALayer *layer = sourceView.layer;
     remoteFocused = NO;
     if (inputView && originalInputClass) object_setClass(inputView, originalInputClass);
@@ -297,27 +621,16 @@ static void restoreSource(void) {
         sourceWindow.excludedFromWindowsMenu = originalExcludedFromMenu;
         [sourceWindow setFrame:originalWindowFrame display:YES animate:NO];
     }
-    [sourceWindow makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    activateHostWindow(sourceWindow, inputView);
     restored = YES;
 }
 
-static void processInput(void) {
-    NSString *directory = [snapshotPath stringByAppendingString:@".commands"];
-    NSArray *files = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:nil]
-        sortedArrayUsingSelector:@selector(compare:)];
-    NSUInteger handled = 0;
-    for (NSString *name in files) {
-        if (handled++ >= 32) break;
-        if (![name hasSuffix:@".json"]) continue;
-        NSString *path = [directory stringByAppendingPathComponent:name];
-        NSDictionary *request = readObject(path);
+static BOOL processRequest(NSDictionary *request, BOOL retrySelection) {
         NSString *requestId = request[@"requestId"];
         if (![requestId isKindOfClass:NSString.class] || requestId.length == 0 || requestId.length > 80
             || [requestId rangeOfCharacterFromSet:
                 [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"] invertedSet]].location != NSNotFound) {
-            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
-            continue;
+            return YES;
         }
         BOOL bound = integerInRange(request[@"pid"], getpid(), getpid())
             && integerInRange(request[@"generation"], 1, 1)
@@ -340,7 +653,18 @@ static void processInput(void) {
                 restoreSource();
                 succeeded = restored;
             } else if (bound && inputView && !restored) {
-                [sourceWindow makeFirstResponder:inputView];
+                NSDictionary *focus = request[@"hostFocus"];
+                if ([focus isKindOfClass:NSDictionary.class]
+                    && finiteNumber(focus[@"timestamp"]) && [focus[@"key"] isKindOfClass:NSNumber.class])
+                    inputHostFocus = focus;
+                updateRemoteFocus();
+                // The visible workbench owns WindowServer and OS keyboard focus.
+                // Activating an Accessory source starts a Stage Manager transition,
+                // deactivates the host between keys and drops its remaining input.
+                // Its deferred renderer already receives session-bound key focus
+                // from updateRemoteFocus; ordinary windows still activate.
+                if (!windowlessMode)
+                    activateHostWindow(inputWindow(), inputView);
                 if ([action isEqual:@"click"] || ([action isEqual:@"pointer"]
                     && [request[@"type"] unsignedIntegerValue] == NSEventTypeLeftMouseDown)) {
                     [inputView becomeFirstResponder];
@@ -372,26 +696,69 @@ static void processInput(void) {
                         @"moveLeftAndModifySelection:", @"moveRightAndModifySelection:",
                         @"moveUpAndModifySelection:", @"moveDownAndModifySelection:",
                         @"moveToBeginningOfDocument:", @"moveToEndOfDocument:",
-                        @"selectAll:", @"copy:", @"cut:", @"paste:", @"cancelOperation:"]];
+                        @"selectAll:", @"copy:", @"cut:", @"paste:", @"undo:", @"redo:", @"cancelOperation:"]];
                     if ([commands containsObject:name]) {
                         SEL selector = NSSelectorFromString(name);
-                        if ([inputView respondsToSelector:selector])
+                        if (nativeClipboardCommand(inputView, name,
+                            [name isEqual:@"paste:"] ? nativePasteText(inputView, request) : nil)) {
+                            if (([name isEqual:@"copy:"] || [name isEqual:@"cut:"])
+                                && finiteNumber(request[@"clipboardChangeCount"]))
+                                lastCopySnapshotCount = [request[@"clipboardChangeCount"] integerValue];
+                            succeeded = YES;
+                        }
+                        else if ([name isEqual:@"copy:"] || [name isEqual:@"cut:"]) {
+                            // Selection metadata arrives asynchronously from
+                            // the renderer after Cmd+A. Keep later input queued
+                            // until the actual selection is ready for copying.
+                            if (retrySelection) return NO;
+                            error = @"selection-unavailable";
+                        } else if ([name isEqual:@"paste:"])
+                            error = @"unsupported-or-oversized-clipboard-text";
+                        else if ([inputView respondsToSelector:selector]) {
                             ((void (*)(id, SEL, id))objc_msgSend)(inputView, selector, nil);
-                        else [inputView doCommandBySelector:selector];
-                        succeeded = YES;
+                            succeeded = YES;
+                        } else {
+                            [inputView doCommandBySelector:selector];
+                            succeeded = YES;
+                        }
                     }
                 } else if ([action isEqual:@"key"] && [text isKindOfClass:NSString.class] && text.length <= 32
                     && integerInRange(request[@"keyCode"], 0, UINT16_MAX)
                     && integerInRange(request[@"modifiers"], 0, UINT32_MAX)) {
-                    NSEventType type = [request[@"up"] boolValue] ? NSEventTypeKeyUp : NSEventTypeKeyDown;
+                    NSEventType type = [request[@"flagsChanged"] boolValue] ? NSEventTypeFlagsChanged
+                        : [request[@"up"] boolValue] ? NSEventTypeKeyUp : NSEventTypeKeyDown;
                     NSEvent *event = [NSEvent keyEventWithType:type location:NSZeroPoint
                         modifierFlags:[request[@"modifiers"] unsignedIntegerValue]
                         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:originalWindowId context:nil
                         characters:text charactersIgnoringModifiers:request[@"unmodified"] ?: text
                         isARepeat:[request[@"repeat"] boolValue] keyCode:[request[@"keyCode"] unsignedShortValue]];
-                    if (type == NSEventTypeKeyUp) [inputView keyUp:event];
-                    else if ([request[@"modifiers"] unsignedIntegerValue] & NSEventModifierFlagCommand)
-                        [inputView performKeyEquivalent:event];
+                    bindKeyboardWindow(event);
+                    SEL keyEvent = NSSelectorFromString(@"keyEvent:wasKeyEquivalent:");
+                    NSArray *operations = request[@"operations"];
+                    NSMutableArray *textLengths = [NSMutableArray array];
+                    if ([operations isKindOfClass:NSArray.class]) for (NSDictionary *operation in operations)
+                        [textLengths addObject:@([operation[@"text"] isKindOfClass:NSString.class] ? [operation[@"text"] length] : 0)];
+                    if (type == NSEventTypeKeyDown) lastKeyboardState = @{@"keyCode": request[@"keyCode"], @"type": @(type),
+                        @"characters": @(text.length), @"operations": [operations isKindOfClass:NSArray.class]
+                            ? [operations valueForKey:@"action"] : @[],
+                        @"textLengths": textLengths, @"remoteFocused": @(remoteFocused),
+                        @"selection": @[@(client.selectedRange.location), @(client.selectedRange.length)],
+                        @"marked": @(client.hasMarkedText),
+                        @"textInputType": [inputView valueForKey:@"textInputType"] ?: @(-1)};
+                    if ([inputView respondsToSelector:keyEvent]) {
+                        // Chromium brackets text/commands with BeginKeyboardEvent.
+                        // Replaying IME results inside that bracket preserves DOM
+                        // keydown/keyup, modifier state, Tab focus and preventDefault.
+                        keyboardOperations = [operations isKindOfClass:NSArray.class] && operations.count <= 64
+                            && (operations.count > 0 || [request[@"composing"] boolValue]) ? operations : nil;
+                        @try {
+                            ((void (*)(id, SEL, id, BOOL))objc_msgSend)(inputView, keyEvent, event,
+                                (event.modifierFlags & NSEventModifierFlagCommand) != 0);
+                        } @finally { keyboardOperations = nil; }
+                    } else if (type == NSEventTypeKeyUp) [inputView keyUp:event];
+                    else if ([request[@"modifiers"] unsignedIntegerValue] & NSEventModifierFlagCommand) {
+                        if (![inputView performKeyEquivalent:event]) [inputView keyDown:event];
+                    }
                     else [inputView keyDown:event];
                     succeeded = YES;
                 } else if ([action isEqual:@"scroll"] && finiteNumber(request[@"x"]) && finiteNumber(request[@"y"])
@@ -439,17 +806,81 @@ static void processInput(void) {
             error = exception.name;
         }
         lastInputError = succeeded ? @"" : error;
+        inputCount++;
+        if (finiteNumber(request[@"sentAt"]))
+            lastInputLatencyMs = MAX(0, NSProcessInfo.processInfo.systemUptime * 1000 - [request[@"sentAt"] doubleValue]);
         if (inputAcknowledgements) writeObject([snapshotPath stringByAppendingFormat:@".ack-%@.json", requestId], @{
             @"requestId": requestId, @"profile": identity, @"session": session,
             @"pid": @(getpid()), @"succeeded": @(succeeded), @"error": succeeded ? @"" : error,
             @"nativeState": sourceState()
         });
+        return YES;
+}
+
+static NSMutableArray *pendingInputRequests;
+static BOOL drainingInputRequests;
+static BOOL inputRetryScheduled;
+static NSTimeInterval selectionRetryDeadline;
+
+static void drainInputRequests(void) {
+    if (drainingInputRequests || inputRetryScheduled) return;
+    drainingInputRequests = YES;
+    while (pendingInputRequests.count && !stopping) {
+        if (!selectionRetryDeadline)
+            selectionRetryDeadline = NSProcessInfo.processInfo.systemUptime + 0.25;
+        BOOL retry = NSProcessInfo.processInfo.systemUptime < selectionRetryDeadline;
+        if (!processRequest(pendingInputRequests.firstObject, retry)) {
+            inputRetryScheduled = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                inputRetryScheduled = NO;
+                drainInputRequests();
+            });
+            break;
+        }
+        [pendingInputRequests removeObjectAtIndex:0];
+        selectionRetryDeadline = 0;
+    }
+    drainingInputRequests = NO;
+}
+
+static void enqueueInputRequest(NSDictionary *request) {
+    if (!request || stopping) return;
+    if (!pendingInputRequests) pendingInputRequests = [NSMutableArray array];
+    [pendingInputRequests addObject:request];
+    drainInputRequests();
+}
+
+static CFDataRef receiveInput(CFMessagePortRef port, SInt32 message, CFDataRef data, void *context) {
+    (void)port; (void)message; (void)context;
+    @autoreleasepool {
+        if (!data || CFDataGetLength(data) > 32768 || stopping) return NULL;
+        id request = [NSJSONSerialization JSONObjectWithData:(__bridge NSData *)data options:0 error:nil];
+        if ([request isKindOfClass:NSDictionary.class]) {
+            updateRemoteFocus();
+            enqueueInputRequest(request);
+        }
+    }
+    return NULL;
+}
+
+static void processInput(void) {
+    NSString *directory = [snapshotPath stringByAppendingString:@".commands"];
+    NSArray *files = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:nil]
+        sortedArrayUsingSelector:@selector(compare:)];
+    NSUInteger handled = 0;
+    for (NSString *name in files) {
+        if (handled++ >= 32) break;
+        if (![name hasSuffix:@".json"]) continue;
+        NSString *path = [directory stringByAppendingPathComponent:name];
+        enqueueInputRequest(readObject(path));
         [NSFileManager.defaultManager removeItemAtPath:path error:nil];
     }
 }
 
 static void sampleSource(void) {
     if (!NSApp || stopping) return;
+    if (windowlessMode && NSApp.activationPolicy != NSApplicationActivationPolicyAccessory)
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     if (!sourceWindow) {
         for (NSWindow *window in NSApp.windows) {
             if (!window.visible || ![NSStringFromClass(window.class) isEqual:@"BrowserNativeWidgetWindow"]) continue;
@@ -459,6 +890,7 @@ static void sampleSource(void) {
             originalWindowId = window.windowNumber;
             originalDelegate = window.delegate;
             sourceView = window.contentView;
+            primarySourceView = sourceView;
             originalWindowFrame = sourceWindow.frame;
             originalExcludedFromMenu = windowlessMode ? NO : window.excludedFromWindowsMenu;
             bindInputView(render);
@@ -481,6 +913,48 @@ static void sampleSource(void) {
             break;
         }
     }
+    if (windowlessMode && primarySourceView && !restored) {
+        NSDictionary *host = readObject(hostStatePath);
+        NSView *desired = primarySourceView;
+        BOOL popup = [host[@"extensionPopup"] boolValue] && [host[@"sourcePid"] intValue] == getpid()
+            && [host[@"session"] isEqual:session] && [host[@"profile"] isEqual:identity];
+        if (popup) {
+            for (NSWindow *window in NSApp.windows) {
+                if (window == sourceWindow || ![NSStringFromClass(window.class) isEqual:@"NativeWidgetMacNSWindow"]
+                    || !findView(window.contentView, @"WebContentsViewCocoa", 0)) continue;
+                NSView *render = findView(window.contentView, @"RenderWidgetHostViewCocoa", 0);
+                if (!render && inputView.window == window) render = inputView;
+                if (!render) continue;
+                // Chromium's popup compositor attaches its surface to the
+                // widget content layer, not the renderer's empty backing layer.
+                desired = window.contentView;
+                break;
+            }
+        }
+        if (desired != sourceView) {
+            if (desired != primarySourceView
+                && [desired.window respondsToSelector:NSSelectorFromString(@"setIsHeadless:")]) {
+                if (!((BOOL (*)(id, SEL))objc_msgSend)(desired.window, NSSelectorFromString(@"isHeadless")))
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(desired.window, NSSelectorFromString(@"setIsHeadless:"), YES);
+                [desired.window orderFront:nil];
+            }
+            [exportedContext setLayer:nil];
+            sourceView = desired;
+            bindInputView(findView(sourceView, @"RenderWidgetHostViewCocoa", 0));
+        }
+    }
+    if (windowlessMode && sourceView && sourceView != primarySourceView && !restored) {
+        // A deferred headless popup keeps AppKit's initial 1x1 backing view,
+        // although Chromium has already computed its preferred virtual frame.
+        // Synchronize only the backing view: changing the outer popup frame
+        // feeds its bubble-size negotiation back into itself. The compositor's
+        // flipped layer needs this height to match display and pointer space.
+        NSRect content = [sourceView.window contentRectForFrameRect:sourceView.window.frame];
+        if (NSWidth(content) >= 1 && NSHeight(content) >= 1
+            && NSWidth(content) <= 8192 && NSHeight(content) <= 8192
+            && !NSEqualSizes(sourceView.frame.size, content.size))
+            [sourceView setFrameSize:content.size];
+    }
     NSView *current = findView(sourceView, @"RenderWidgetHostViewCocoa", 0);
     // A bridged view has a derived class name; it remains the live view until
     // navigation replaces it with a new RenderWidgetHostViewCocoa instance.
@@ -491,7 +965,7 @@ static void sampleSource(void) {
     if (exportedContext && !restored && sourceView.layer
         && [exportedContext layer] != sourceView.layer) {
         CALayer *layer = sourceView.layer;
-        if (layer.superlayer) {
+        if (layer.superlayer && sourceView == primarySourceView) {
             originalParent = layer.superlayer;
             originalIndex = [originalParent.sublayers indexOfObjectIdenticalTo:layer];
             if (originalIndex == NSNotFound) originalIndex = 0;
@@ -505,11 +979,13 @@ static void sampleSource(void) {
             && [host[@"profile"] isEqual:identity]
             && finiteNumber(host[@"contentWidth"]) && finiteNumber(host[@"contentHeight"])) {
             CGFloat width = [host[@"contentWidth"] doubleValue], height = [host[@"contentHeight"] doubleValue];
-            if (width >= 64 && height >= 64 && width <= 8192 && height <= 8192
+            // Extension bubbles own their preferred size. Only resize the normal
+            // browser; the host displays popup surfaces without stretching.
+            if (sourceView == primarySourceView && width >= 64 && height >= 64 && width <= 8192 && height <= 8192
                 && (fabs(NSWidth(inputView.bounds) - width) > 1 || fabs(NSHeight(inputView.bounds) - height) > 1)) {
                 CGFloat chromeHeight = MAX(0, NSHeight(sourceView.bounds) - NSHeight(inputView.bounds));
-                NSRect frame = [sourceWindow frameRectForContentRect:NSMakeRect(0, 0, width, height + chromeHeight)];
-                [sourceWindow setFrame:frame display:YES animate:NO];
+                NSRect frame = [inputWindow() frameRectForContentRect:NSMakeRect(0, 0, width, height + chromeHeight)];
+                [inputWindow() setFrame:frame display:YES animate:NO];
                 // Headless Chromium updates its Views geometry without asking
                 // AppKit to resize the deferred window's backing view.
                 [sourceView setFrameSize:NSMakeSize(width, height + chromeHeight)];
@@ -551,14 +1027,44 @@ __attribute__((constructor)) static void startObserver(void) {
         unsetenv("SHARDX_LAYER_BRIDGE_NO_ACK");
         unsetenv("DYLD_INSERT_LIBRARIES");
         dispatch_async(dispatch_get_main_queue(), ^{
-            [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
-                (void)timer;
+            inputPort = CFMessagePortCreateLocal(NULL, (__bridge CFStringRef)inputPortName(snapshotPath, session),
+                receiveInput, NULL, NULL);
+            if (inputPort) CFMessagePortSetDispatchQueue(inputPort, dispatch_get_main_queue());
+            NSTimer *maintenance = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
                 sampleSource();
+                // Native input uses CFMessagePort, not this maintenance timer.
+                // Inactive accounts keep live pages/unread events, with fewer
+                // descriptor scans and atomic disk writes on smaller machines.
+                NSDictionary *host = readObject(hostStatePath);
+                BOOL active = [host[@"sourcePid"] intValue] == getpid() && [host[@"session"] isEqual:session];
+                timer.fireDate = [NSDate dateWithTimeIntervalSinceNow:active ? 0.1 : 0.5];
             }];
+            [NSRunLoop.mainRunLoop addTimer:maintenance forMode:NSRunLoopCommonModes];
         });
     }
 }
 #else
+static NSString *nativeEditCommand(NSEvent *event) {
+    NSEventModifierFlags flags = event.modifierFlags;
+    if (!(flags & NSEventModifierFlagCommand)
+        || (flags & (NSEventModifierFlagControl | NSEventModifierFlagOption))) return nil;
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString ?: @"";
+    if (flags & NSEventModifierFlagShift) return [key isEqual:@"z"] ? @"redo:" : nil;
+    return @{@"a": @"selectAll:", @"c": @"copy:", @"x": @"cut:", @"v": @"paste:",
+        @"z": @"undo:", @"y": @"redo:"}[key];
+}
+
+static NSRect sourcePresentation(NSRect bounds, NSDictionary *source) {
+    NSArray *viewport = source[@"viewport"];
+    if (viewport.count != 4 || [viewport[2] doubleValue] <= 0 || [viewport[3] doubleValue] <= 0) return bounds;
+    CGFloat width = [viewport[2] doubleValue], height = [viewport[3] doubleValue];
+    CGFloat scale = NSWidth(bounds) / width;
+    if ([source[@"extensionPopup"] boolValue])
+        scale = MIN(1, MIN(scale, NSHeight(bounds) / height));
+    return NSMakeRect(0, [source[@"extensionPopup"] boolValue] ? MAX(0, NSHeight(bounds) - height * scale) : 0,
+        width * scale, height * scale);
+}
+
 @interface ShardXNativeInputView : NSView <NSTextInputClient>
 @property(nonatomic, copy) NSDictionary *binding;
 @property(nonatomic, strong) NSMutableAttributedString *composition;
@@ -567,7 +1073,11 @@ __attribute__((constructor)) static void startObserver(void) {
 @property(nonatomic, copy) NSString *lastRequest;
 @property(nonatomic, copy) NSString *shortcut;
 @property(nonatomic) NSUInteger shortcutSequence;
+@property(nonatomic, strong) NSMutableArray *pendingKeyOperations;
+@property(nonatomic, copy) NSDictionary *keyboardState;
+@property(nonatomic) BOOL viewportVisible;
 - (NSString *)send:(NSDictionary *)message;
+- (void)updateHostVisibility;
 @end
 
 @implementation ShardXNativeInputView
@@ -578,6 +1088,16 @@ __attribute__((constructor)) static void startObserver(void) {
 }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (void)updateHostVisibility {
+    // The input NSView is a sibling above WebKit. Removing CALayerHost alone
+    // leaves its opaque background and hit testing over the workspace.
+    BOOL visible = self.viewportVisible && self.binding && self.layer.sublayers.count > 0;
+    self.hidden = !visible;
+    if (!visible && self.window.firstResponder == self) {
+        if (![self.window makeFirstResponder:self.superview])
+            [self.window makeFirstResponder:nil];
+    }
+}
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (self.mouseTracking) [self removeTrackingArea:self.mouseTracking];
@@ -594,17 +1114,42 @@ __attribute__((constructor)) static void startObserver(void) {
         request[key] = self.binding[key];
     if (self.binding[@"targetId"]) request[@"targetId"] = self.binding[@"targetId"];
     request[@"requestId"] = identifier;
+    request[@"sentAt"] = @(NSProcessInfo.processInfo.systemUptime * 1000);
+    request[@"hostFocus"] = @{@"pid": @(getpid()), @"windowId": @(self.window.windowNumber),
+        @"key": @(self.window.keyWindow), @"applicationActive": @(NSApp.active),
+        @"timestamp": @(NSDate.date.timeIntervalSince1970 * 1000)};
     NSString *directory = [self.binding[@"snapshot"] stringByAppendingString:@".commands"];
     NSString *filename = [NSString stringWithFormat:@"%020llu-%@.json",
         (unsigned long long)(NSDate.date.timeIntervalSince1970 * 1000000), identifier];
-    writeObject([directory stringByAppendingPathComponent:filename], request);
+    NSString *portName = inputPortName(self.binding[@"snapshot"], self.binding[@"session"]);
+    // Keep ordering on one serial queue without filesystem or Mach waits on
+    // AppKit's event thread. The source's dispatch port runs immediately on its
+    // main queue; descriptor maintenance is independent of input delivery.
+    static dispatch_queue_t delivery;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ delivery = dispatch_queue_create("shardx.native-input", DISPATCH_QUEUE_SERIAL); });
+    dispatch_async(delivery, ^{
+        CFMessagePortRef port = CFMessagePortCreateRemote(NULL, (__bridge CFStringRef)portName);
+        NSData *data = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
+        SInt32 result = port && data ? CFMessagePortSendRequest(port, 1, (__bridge CFDataRef)data,
+            0.1, 0, NULL, NULL) : kCFMessagePortIsInvalid;
+        if (port) CFRelease(port);
+        if (result != kCFMessagePortSuccess)
+            writeObject([directory stringByAppendingPathComponent:filename], request);
+    });
     self.lastRequest = identifier;
     return identifier;
+}
+- (void)emitOperation:(NSDictionary *)operation {
+    if (self.pendingKeyOperations) [self.pendingKeyOperations addObject:operation];
+    else [self send:operation];
 }
 - (void)insertText:(id)text replacementRange:(NSRange)range {
     (void)range;
     NSString *string = [text isKindOfClass:NSAttributedString.class] ? [text string] : text;
-    if ([string isKindOfClass:NSString.class]) [self send:@{@"action": @"insert", @"text": string}];
+    // NSTextInputContext can pass a mutable backing string and clear it as
+    // soon as this callback returns. Input delivery is asynchronous.
+    if ([string isKindOfClass:NSString.class]) [self emitOperation:@{@"action": @"insert", @"text": [string copy]}];
     [self.composition setAttributedString:[[NSAttributedString alloc] initWithString:@""]];
 }
 - (void)setMarkedText:(id)text selectedRange:(NSRange)selected replacementRange:(NSRange)range {
@@ -613,10 +1158,11 @@ __attribute__((constructor)) static void startObserver(void) {
         : [[NSAttributedString alloc] initWithString:text];
     [self.composition setAttributedString:value];
     self.compositionSelection = selected;
-    [self send:@{@"action": @"marked", @"text": value.string}];
+    [self emitOperation:@{@"action": @"marked", @"text": [value.string copy],
+        @"selection": @[@(selected.location), @(selected.length)]}];
 }
 - (void)unmarkText {
-    [self send:@{@"action": @"unmark"}];
+    [self emitOperation:@{@"action": @"unmark"}];
     [self.composition setAttributedString:[[NSAttributedString alloc] initWithString:@""]];
 }
 - (BOOL)hasMarkedText { return self.composition.length > 0; }
@@ -645,34 +1191,68 @@ __attribute__((constructor)) static void startObserver(void) {
     NSDictionary *descriptor = [self descriptor];
     NSArray *rect = descriptor[@"caret"], *viewport = descriptor[@"viewport"];
     if ([rect isKindOfClass:NSArray.class] && rect.count == 4 && [viewport count] == 4) {
-        CGFloat scale = NSWidth(self.bounds) / [viewport[2] doubleValue];
-        caret = NSMakeRect([rect[0] doubleValue] * scale, [rect[1] doubleValue] * scale,
+        NSRect presentation = sourcePresentation(self.bounds, descriptor);
+        CGFloat scale = NSWidth(presentation) / [viewport[2] doubleValue];
+        caret = NSMakeRect(presentation.origin.x + [rect[0] doubleValue] * scale,
+            presentation.origin.y + [rect[1] doubleValue] * scale,
             MAX(1, [rect[2] doubleValue] * scale), MAX(1, [rect[3] doubleValue] * scale));
     }
     return [self.window convertRectToScreen:[self convertRect:caret toView:nil]];
 }
 - (void)doCommandBySelector:(SEL)selector {
-    [self send:@{@"action": @"command", @"selector": NSStringFromSelector(selector)}];
+    NSMutableDictionary *command = [@{@"action": @"command",
+        @"selector": NSStringFromSelector(selector)} mutableCopy];
+    if (selector == @selector(copy:) || selector == @selector(cut:) || selector == @selector(paste:)) {
+        command[@"clipboardChangeCount"] = @(NSPasteboard.generalPasteboard.changeCount);
+    }
+    if (selector == @selector(paste:)) {
+        command[@"clipboardCapturedAt"] = @(NSProcessInfo.processInfo.systemUptime * 1000);
+        NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        if (text.length > 4096) { NSBeep(); return; }
+        if (text) command[@"clipboardText"] = [text copy];
+    }
+    [self emitOperation:command];
 }
 - (void)keyDown:(NSEvent *)event {
+    NSString *edit = nativeEditCommand(event);
+    if (edit && ![edit isEqual:@"paste:"]) {
+        [self doCommandBySelector:NSSelectorFromString(edit)];
+        return;
+    }
     if ((event.modifierFlags & NSEventModifierFlagCommand) && !(event.modifierFlags & NSEventModifierFlagControl)) {
         NSString *action = @{@"l": @"address", @"t": @"newTab", @"w": @"closeTab",
-            @"r": @"reload", @"[": @"back", @"]": @"forward"}[event.charactersIgnoringModifiers.lowercaseString ?: @""];
+            @"r": @"reload", @"[": @"back", @"]": @"forward", @"d": @"bookmark",
+            @"=": @"zoomIn", @"+": @"zoomIn", @"-": @"zoomOut", @"0": @"resetZoom"}[event.charactersIgnoringModifiers.lowercaseString ?: @""];
         if (action) {
             self.shortcut = action;
             self.shortcutSequence++;
             return;
         }
     }
-    if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) {
-        [self send:@{@"action": @"key", @"text": event.characters ?: @"", @"unmodified": event.charactersIgnoringModifiers ?: @"",
-            @"keyCode": @(event.keyCode), @"modifiers": @(event.modifierFlags), @"repeat": @(event.isARepeat), @"up": @NO}];
-    } else [self interpretKeyEvents:@[event]];
+    self.pendingKeyOperations = [NSMutableArray array];
+    @try {
+        if ([edit isEqual:@"paste:"]) [self doCommandBySelector:@selector(paste:)];
+        else if (!(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)))
+            [self interpretKeyEvents:@[event]];
+        self.keyboardState = @{@"keyCode": @(event.keyCode), @"characters": @(event.characters.length),
+            @"operations": [self.pendingKeyOperations valueForKey:@"action"], @"composing": @(self.hasMarkedText)};
+        [self send:@{@"action": @"key", @"text": event.characters ?: @"",
+            @"unmodified": event.charactersIgnoringModifiers ?: @"",
+            @"keyCode": @(event.keyCode), @"modifiers": @(event.modifierFlags),
+            @"repeat": @(event.isARepeat), @"up": @NO, @"operations": [self.pendingKeyOperations copy],
+            @"composing": @(self.hasMarkedText)}];
+    } @finally { self.pendingKeyOperations = nil; }
 }
 - (void)keyUp:(NSEvent *)event {
-    [self send:@{@"action": @"key", @"text": event.characters ?: @"", @"keyCode": @(event.keyCode),
+    [self send:@{@"action": @"key", @"text": event.characters ?: @"",
+        @"unmodified": event.charactersIgnoringModifiers ?: @"", @"keyCode": @(event.keyCode),
         @"modifiers": @(event.modifierFlags), @"up": @YES}];
 }
+- (void)flagsChanged:(NSEvent *)event {
+    [self send:@{@"action": @"key", @"text": @"", @"keyCode": @(event.keyCode),
+        @"modifiers": @(event.modifierFlags), @"flagsChanged": @YES}];
+}
+- (BOOL)_wantsKeyDownForEvent:(NSEvent *)event { (void)event; return YES; }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (self.hidden || self.window.firstResponder != self) return NO;
     NSString *key = event.charactersIgnoringModifiers.lowercaseString ?: @"";
@@ -686,11 +1266,33 @@ __attribute__((constructor)) static void startObserver(void) {
 }
 - (void)copy:(id)sender { (void)sender; [self doCommandBySelector:@selector(copy:)]; }
 - (void)cut:(id)sender { (void)sender; [self doCommandBySelector:@selector(cut:)]; }
-- (void)paste:(id)sender { (void)sender; [self doCommandBySelector:@selector(paste:)]; }
+- (void)paste:(id)sender {
+    (void)sender;
+    // Menu paste must use the same Chromium keyboard transaction as Cmd+V.
+    for (NSNumber *type in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)]) {
+        NSEvent *event = [NSEvent keyEventWithType:type.unsignedIntegerValue location:NSZeroPoint
+            modifierFlags:NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:self.window.windowNumber context:nil characters:@"v"
+            charactersIgnoringModifiers:@"v" isARepeat:NO keyCode:9];
+        if (type.unsignedIntegerValue == NSEventTypeKeyDown) [self keyDown:event];
+        else [self keyUp:event];
+    }
+}
 - (void)selectAll:(id)sender { (void)sender; [self doCommandBySelector:@selector(selectAll:)]; }
 - (void)pointer:(NSEvent *)event {
-    if (event.type == NSEventTypeLeftMouseDown) [self.window makeFirstResponder:self];
+    if (event.type == NSEventTypeLeftMouseDown) {
+        activateHostWindow(self.window, self);
+    }
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    NSDictionary *source = [self descriptor];
+    NSRect presentation = sourcePresentation(self.bounds, source);
+    if ([source[@"extensionPopup"] boolValue] && !NSPointInRect(point, presentation)) {
+        if (event.type == NSEventTypeLeftMouseDown) { self.shortcut = @"closeTab"; self.shortcutSequence++; }
+        return;
+    }
+    CGFloat scale = NSWidth(presentation) / [source[@"viewport"][2] doubleValue];
+    if (isfinite(scale) && scale > 0) point = NSMakePoint((point.x - presentation.origin.x) / scale,
+        (point.y - presentation.origin.y) / scale);
     [self send:@{@"action": @"pointer", @"type": @(event.type), @"x": @(point.x), @"y": @(point.y),
         @"modifiers": @(event.modifierFlags), @"clickCount": @(event.clickCount)}];
 }
@@ -703,9 +1305,17 @@ __attribute__((constructor)) static void startObserver(void) {
 - (void)rightMouseDragged:(NSEvent *)event { [self pointer:event]; }
 - (void)scrollWheel:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    NSDictionary *source = [self descriptor];
+    NSRect presentation = sourcePresentation(self.bounds, source);
+    if ([source[@"extensionPopup"] boolValue] && !NSPointInRect(point, presentation)) return;
+    CGFloat scale = NSWidth(presentation) / [source[@"viewport"][2] doubleValue];
+    if (isfinite(scale) && scale > 0) point = NSMakePoint((point.x - presentation.origin.x) / scale,
+        (point.y - presentation.origin.y) / scale);
     [self send:@{@"action": @"scroll", @"x": @(point.x), @"y": @(point.y),
         @"deltaX": @(event.scrollingDeltaX), @"deltaY": @(event.scrollingDeltaY),
+        @"wheelX": @(event.deltaX), @"wheelY": @(event.deltaY),
         @"precise": @(event.hasPreciseScrollingDeltas), @"modifiers": @(event.modifierFlags),
+        @"inverted": @(event.isDirectionInvertedFromDevice),
         @"phase": @(event.phase), @"momentum": @(event.momentumPhase)}];
 }
 @end
@@ -769,18 +1379,24 @@ static __attribute__((unused)) int inspectImage(NSString *path) {
 }
 
 static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSString *control, NSString *output, BOOL standalone) {
+        view.viewportVisible = standalone;
         __block CALayer *remote;
         __block NSUInteger sequence = 0;
+        __block NSUInteger layerAttachCount = 0;
 #if defined(LAYER_BRIDGE_TEST_INPUT) || !defined(LAYER_BRIDGE_EMBEDDED)
         __block NSUInteger inputSequence = 0;
 #endif
         __block NSDictionary *applied;
         __block NSString *rejection = @"";
-        NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
+        __block NSTimeInterval publishedAt = 0;
+        NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
             (void)timer;
             NSDictionary *request = readObject(control);
+            BOOL newSelection = [request[@"sequence"] unsignedIntegerValue] > sequence;
             if (integerInRange(request[@"sequence"], 1, 9007199254740991.0)
-                && [request[@"sequence"] unsignedIntegerValue] > sequence) {
+                && (newSelection || (!applied && rejection.length > 0
+                    && [request[@"sequence"] unsignedIntegerValue] == sequence
+                    && ![request[@"action"] isEqual:@"detach"]))) {
                 NSString *expectedPath = [control.stringByDeletingLastPathComponent
                     stringByAppendingPathComponent:[NSString stringWithFormat:@"source-%@.json", request[@"profile"]]];
                 NSDictionary *source = [request[@"snapshot"] isEqual:expectedPath] ? readObject(expectedPath) : nil;
@@ -804,23 +1420,33 @@ static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSStrin
                 } else if (bound) {
                     [CATransaction begin];
                     [CATransaction setDisableActions:YES];
-                    [remote removeFromSuperlayer];
-                    [remote setContextId:0];
-                    remote = [[NSClassFromString(@"CALayerHost") alloc] init];
-                    remote.anchorPoint = CGPointZero;
-                    [remote setContextId:[source[@"contextId"] unsignedIntValue]];
-                    [view.layer addSublayer:remote];
+                    BOOL sameSource = applied && [applied[@"pid"] isEqual:request[@"pid"]]
+                        && [applied[@"session"] isEqual:request[@"session"]]
+                        && [applied[@"profile"] isEqual:request[@"profile"]];
+                    // Tab changes share the same live compositor. Rebuilding its
+                    // CALayerHost blanks a frame and needlessly steals UI focus.
+                    if (!sameSource || !remote || [remote contextId] != [source[@"contextId"] unsignedIntValue]) {
+                        [remote removeFromSuperlayer];
+                        [remote setContextId:0];
+                        remote = [[NSClassFromString(@"CALayerHost") alloc] init];
+                        remote.anchorPoint = CGPointZero;
+                        [remote setContextId:[source[@"contextId"] unsignedIntValue]];
+                        [view.layer addSublayer:remote];
+                        layerAttachCount++;
+                    }
                     NSArray *rect = source[@"viewport"];
-                    CGFloat width = [rect[2] doubleValue];
-                    CGFloat scale = width > 0 ? NSWidth(view.bounds) / width : 1;
+                    NSRect presentation = sourcePresentation(view.bounds, source);
+                    CGFloat scale = NSWidth(presentation) / [rect[2] doubleValue];
                     remote.transform = CATransform3DMakeScale(scale, scale, 1);
-                    remote.position = CGPointMake(-[rect[0] doubleValue] * scale, -[rect[1] doubleValue] * scale);
+                    remote.position = CGPointMake(presentation.origin.x - [rect[0] doubleValue] * scale,
+                        presentation.origin.y - [rect[1] doubleValue] * scale);
                     [CATransaction commit];
                     applied = request;
                     view.binding = request;
                     rejection = @"";
-                    if (!window.keyWindow) [window makeKeyAndOrderFront:nil];
-                    if (!NSApp.active) [NSApp activateIgnoringOtherApps:YES];
+                    if (newSelection && !sameSource && (!window.keyWindow || !NSApp.active)) {
+                        activateHostWindow(window, nil);
+                    }
                 } else rejection = @"stale-or-foreign-session";
                 sequence = [request[@"sequence"] unsignedIntegerValue];
             }
@@ -829,8 +1455,7 @@ static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSStrin
                 || ![fresh[@"session"] isEqual:applied[@"session"]]
                 || ![fresh[@"profile"] isEqual:applied[@"profile"]]
                 || ![fresh[@"pid"] isEqual:applied[@"pid"]]
-                || ![fresh[@"generation"] isEqual:applied[@"generation"]]
-                || [fresh[@"contextId"] unsignedIntValue] != [remote contextId])) {
+                || ![fresh[@"generation"] isEqual:applied[@"generation"]])) {
                 [remote setContextId:0];
                 [remote removeFromSuperlayer];
                 remote = nil;
@@ -839,19 +1464,40 @@ static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSStrin
                 rejection = @"source-exited-or-heartbeat-expired";
             }
             if (remote && applied && liveDescriptor(fresh)) {
+                if ([remote contextId] != [fresh[@"contextId"] unsignedIntValue]) {
+                    [CATransaction begin];
+                    [CATransaction setDisableActions:YES];
+                    [remote setContextId:[fresh[@"contextId"] unsignedIntValue]];
+                    [CATransaction commit];
+                }
                 NSArray *rect = fresh[@"viewport"];
-                CGFloat scale = NSWidth(view.bounds) / [rect[2] doubleValue];
-                [CATransaction begin];
-                [CATransaction setDisableActions:YES];
-                remote.transform = CATransform3DMakeScale(scale, scale, 1);
-                remote.position = CGPointMake(-[rect[0] doubleValue] * scale, -[rect[1] doubleValue] * scale);
-                [CATransaction commit];
+                NSRect presentation = sourcePresentation(view.bounds, fresh);
+                CGFloat scale = NSWidth(presentation) / [rect[2] doubleValue];
+                CATransform3D transform = CATransform3DMakeScale(scale, scale, 1);
+                CGPoint position = CGPointMake(presentation.origin.x - [rect[0] doubleValue] * scale,
+                    presentation.origin.y - [rect[1] doubleValue] * scale);
+                // The remote context streams its own frames. Recommitting
+                // unchanged host geometry at 50 Hz only wakes the compositor.
+                if (!CATransform3DEqualToTransform(remote.transform, transform)
+                    || !CGPointEqualToPoint(remote.position, position)) {
+                    [CATransaction begin];
+                    [CATransaction setDisableActions:YES];
+                    remote.transform = transform;
+                    remote.position = position;
+                    [CATransaction commit];
+                }
             }
+            [view updateHostVisibility];
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            if (now - publishedAt >= 0.1) {
+            publishedAt = now;
             writeObject(output, @{
                 @"pid": @(getpid()), @"windowId": @(window.windowNumber), @"sequence": @(sequence),
+                @"layerAttachCount": @(layerAttachCount),
                 @"appliedSequence": applied[@"sequence"] ?: @0, @"profile": applied[@"profile"] ?: @"",
                 @"session": applied[@"session"] ?: @"", @"sourcePid": applied[@"pid"] ?: @0,
                 @"targetId": applied[@"targetId"] ?: @"",
+                @"extensionPopup": applied[@"extensionPopup"] ?: @NO,
                 @"contextId": remote ? @([remote contextId]) : @0, @"rejection": rejection,
                 @"key": @(window.keyWindow), @"timestamp": @(NSDate.date.timeIntervalSince1970 * 1000),
                 @"applicationActive": @(NSApp.active),
@@ -859,14 +1505,17 @@ static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSStrin
                 @"keyWindowClass": NSApp.keyWindow ? NSStringFromClass(NSApp.keyWindow.class) : @"",
                 @"firstResponderClass": window.firstResponder ? NSStringFromClass(window.firstResponder.class) : @"",
                 @"contentWidth": @(NSWidth(view.bounds)), @"contentHeight": @(NSHeight(view.bounds)),
+                @"backingScaleFactor": @(window.backingScaleFactor),
                 @"viewHidden": @(view.hidden), @"viewFrame": rectArray(view.frame),
                 @"parentClass": view.superview ? NSStringFromClass(view.superview.class) : @"",
                 @"parentLayerBacked": @(view.superview.wantsLayer),
                 @"layerInParent": @(view.layer.superlayer != nil),
                 @"nativeWindows": nativeWindowDescriptions(),
                 @"shortcut": view.shortcut ?: @"", @"shortcutSequence": @(view.shortcutSequence),
+                @"keyboard": view.keyboardState ?: @{},
                 @"nativeLayerAttached": remote.superlayer ? @YES : @NO, @"nativeHostingAccepted": @NO
             });
+            }
 #if defined(LAYER_BRIDGE_TEST_INPUT) || !defined(LAYER_BRIDGE_EMBEDDED)
             NSDictionary *testInput = readObject([output stringByAppendingString:@".input.json"]);
             if (integerInRange(testInput[@"sequence"], 1, 9007199254740991.0)
@@ -875,9 +1524,7 @@ static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSStrin
                 view.lastRequest = nil;
                 NSString *action = testInput[@"action"], *text = testInput[@"text"];
                 if ([action isEqual:@"focusHost"]) {
-                    [window makeKeyAndOrderFront:nil];
-                    [NSApp activateIgnoringOtherApps:YES];
-                    [window makeFirstResponder:view];
+                    activateHostWindow(window, view);
                 } else if ([action isEqual:@"insert"] && [text isKindOfClass:NSString.class])
                     [view insertText:text replacementRange:NSMakeRange(NSNotFound, 0)];
                 else if ([action isEqual:@"marked"] && [text isKindOfClass:NSString.class])
@@ -910,10 +1557,70 @@ static NSTimer *serveHost(NSWindow *window, ShardXNativeInputView *view, NSStrin
                 else { view.hidden = YES; [timer invalidate]; }
             }
         }];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
     return timer;
 }
 
 #ifdef LAYER_BRIDGE_EMBEDDED
+// Cocoa's default Quit menu and Dock Quit call terminate: directly. Tao only
+// sees applicationWillTerminate: on that path, too late to await Rust cleanup.
+// Defer termination to the same asynchronous exit handler used by tray/window
+// exit, without replacing the delegate or its other lifecycle methods.
+static void (*nativeExitHandler)(void);
+static NSApplicationTerminateReply (*previousTermination)(id, SEL, NSApplication *);
+static Class terminationDelegateClass;
+static NSApplicationTerminateReply requestNativeTermination(id delegate, SEL selector, NSApplication *app) {
+    if (nativeExitHandler) {
+        nativeExitHandler();
+        return NSTerminateCancel;
+    }
+    return previousTermination ? previousTermination(delegate, selector, app) : NSTerminateNow;
+}
+void shardx_native_host_exit_handler(void (*handler)(void)) {
+    if (!NSThread.isMainThread) return;
+    if (handler && !terminationDelegateClass) {
+        id delegate = NSApp.delegate;
+        if (!delegate) return;
+        terminationDelegateClass = [delegate class];
+        SEL selector = @selector(applicationShouldTerminate:);
+        Method method = class_getInstanceMethod(terminationDelegateClass, selector);
+        previousTermination = method ? (void *)method_getImplementation(method) : NULL;
+        class_replaceMethod(terminationDelegateClass, selector, (IMP)requestNativeTermination, "Q@:@");
+    }
+    nativeExitHandler = handler;
+}
+
+void shardx_native_host_dialog(void *parentPointer, const char *payload, void *context,
+    void (*completion)(void *, const char *)) {
+    NSView *parent = (__bridge NSView *)parentPointer;
+    NSDictionary *request = payload ? [NSJSONSerialization JSONObjectWithData:
+        [[NSString stringWithUTF8String:payload] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+    if (!NSThread.isMainThread || !parent.window || !request || !completion) {
+        if (completion) completion(context, "{\"accept\":false,\"promptText\":\"\"}");
+        return;
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = request[@"title"] ?: @"网页提示";
+    alert.informativeText = request[@"message"] ?: @"";
+    [alert addButtonWithTitle:@"确定"];
+    BOOL prompt = [request[@"type"] isEqual:@"prompt"];
+    if (![request[@"type"] isEqual:@"alert"]) [alert addButtonWithTitle:@"取消"];
+    NSTextField *field;
+    if (prompt) {
+        field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 360, 24)];
+        field.stringValue = request[@"defaultPrompt"] ?: @"";
+        alert.accessoryView = field;
+    }
+    [alert beginSheetModalForWindow:parent.window completionHandler:^(NSModalResponse response) {
+        NSDictionary *result = @{@"accept": response == NSAlertFirstButtonReturn ? @YES : @NO,
+            @"promptText": field ? field.stringValue : @""};
+        NSData *data = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
+        NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        completion(context, json.UTF8String);
+    }];
+    if (field) [alert.window makeFirstResponder:field];
+}
+
 @interface ShardXHostMount : NSObject
 @property(nonatomic, strong) ShardXNativeInputView *view;
 @property(nonatomic, strong) NSTimer *timer;
@@ -942,13 +1649,25 @@ void shardx_native_host_frame(void *pointer, double x, double y, double width, d
     if (!pointer || !NSThread.isMainThread) return;
     ShardXHostMount *mount = (__bridge ShardXHostMount *)pointer;
     NSView *parent = mount.view.superview;
-    mount.view.frame = NSMakeRect(x, NSHeight(parent.bounds) - y - height, width, height);
-    mount.view.hidden = !visible;
+    CGFloat scale = parent.window.backingScaleFactor ?: 1;
+    NSRect frame = NSMakeRect(round(x * scale) / scale,
+        round((NSHeight(parent.bounds) - y - height) * scale) / scale,
+        round(width * scale) / scale, round(height * scale) / scale);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!NSEqualRects(mount.view.frame, frame)) mount.view.frame = frame;
+    mount.view.viewportVisible = visible && width >= 64 && height >= 64;
+    [mount.view updateHostVisibility];
+    [CATransaction commit];
 }
 void shardx_native_host_destroy(void *pointer) {
     if (!pointer || !NSThread.isMainThread) return;
+    shardx_native_host_exit_handler(NULL);
     ShardXHostMount *mount = (__bridge_transfer ShardXHostMount *)pointer;
     [mount.timer invalidate];
+    mount.view.binding = nil;
+    mount.view.viewportVisible = NO;
+    [mount.view updateHostVisibility];
     for (CALayer *layer in mount.view.layer.sublayers) {
         if ([layer respondsToSelector:@selector(setContextId:)]) [layer setContextId:0];
         [layer removeFromSuperlayer];
@@ -977,8 +1696,7 @@ int main(int argc, const char *argv[]) {
         view.layer.masksToBounds = YES;
         window.contentView = view;
         serveHost(window, view, control, output, YES);
-        [window makeKeyAndOrderFront:nil];
-        [app activateIgnoringOtherApps:YES];
+        activateHostWindow(window, view);
         [app run];
     }
     return 0;

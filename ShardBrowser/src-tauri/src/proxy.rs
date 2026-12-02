@@ -637,19 +637,51 @@ pub fn configured_geo_provider() -> String {
     crate::licensing::network_config().geo_provider
 }
 
+fn selected_geo_provider(provider_override: Option<String>) -> String {
+    provider_override.filter(|value| !value.is_empty()).unwrap_or_else(|| {
+        let local = settings::load().ok().and_then(|settings| settings.geo_checker);
+        match local.as_deref() {
+            Some("ipwho.is") | None => configured_geo_provider(),
+            Some(custom) => custom.to_string(),
+        }
+    })
+}
+
+async fn first_geo_success<F>(checks: Vec<F>) -> Result<GeoInfo>
+where F: std::future::Future<Output = Result<GeoInfo>> {
+    use futures_util::StreamExt;
+    let mut pending = futures_util::stream::iter(checks).buffer_unordered(3);
+    let mut failures = Vec::new();
+    while let Some(result) = pending.next().await {
+        match result {
+            Ok(info) => return Ok(info),
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    anyhow::bail!("every geo source failed — {}", failures.join("; "))
+}
+
+/// Keep the preferred source first, but give fallbacks a chance within the
+/// launcher's five-second budget instead of waiting eight seconds per source.
+/// Every request follows exactly the same profile/local relay route.
+pub(crate) async fn geo_check_for_launch(entry: Option<&ProxyEntry>, http_proxy: Option<&str>) -> Result<GeoInfo> {
+    let entry = if http_proxy.is_some() { None } else { entry };
+    let checks = provider_chain(&selected_geo_provider(None)).into_iter().enumerate()
+        .map(|(index, provider)| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(index as u64 * 300)).await;
+            geo_check_one_with_proxy(entry, &provider, http_proxy).await
+                .with_context(|| format!("{provider} geo lookup"))
+        }).collect();
+    first_geo_success(checks).await
+}
+
 /// Probe geo through `entry` if Some, else direct. Tries the chosen provider,
 /// then the others; the error carries what each one said.
 pub async fn geo_check_via(
     entry: Option<&ProxyEntry>,
     provider_override: Option<String>,
 ) -> Result<GeoInfo> {
-    let chosen = provider_override.filter(|s| !s.is_empty()).unwrap_or_else(|| {
-        let local = settings::load().ok().and_then(|s| s.geo_checker);
-        match local.as_deref() {
-            Some("ipwho.is") | None => configured_geo_provider(),
-            Some(custom) => custom.to_string(),
-        }
-    });
+    let chosen = selected_geo_provider(provider_override);
 
     let mut failures = Vec::new();
     for provider in provider_chain(&chosen) {
@@ -690,6 +722,13 @@ async fn geo_check_one_with_http_proxy(provider: &str, http_proxy: Option<&str>)
     geo_check_one_with_proxy(None, provider, http_proxy).await
 }
 
+fn geo_proxy_url(proxy_url: &str) -> String {
+    proxy_url
+        .strip_prefix("socks5://")
+        .map(|rest| format!("socks5h://{rest}"))
+        .unwrap_or_else(|| proxy_url.to_string())
+}
+
 async fn geo_check_one_with_proxy(entry: Option<&ProxyEntry>, provider: &str, http_proxy: Option<&str>) -> Result<GeoInfo> {
     let url = match provider {
         "ip-api.com" => "http://ip-api.com/json/?fields=status,message,query,country,countryCode,regionName,city,isp,timezone,lat,lon",
@@ -717,7 +756,8 @@ async fn geo_check_one_with_proxy(entry: Option<&ProxyEntry>, provider: &str, ht
         let proxy = reqwest::Proxy::all(&proxy_url).context("bad proxy URL")?;
         builder = builder.proxy(proxy);
     } else if let Some(proxy_url) = http_proxy {
-        builder = builder.proxy(reqwest::Proxy::all(proxy_url).context("invalid local proxy URL")?);
+        let proxy_url = geo_proxy_url(proxy_url);
+        builder = builder.proxy(reqwest::Proxy::all(&proxy_url).context("invalid local proxy URL")?);
     } else {
         // Direct check: bypass any system proxy.
         builder = builder.no_proxy();
@@ -823,6 +863,41 @@ mod network_check_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::{timeout, Duration};
+
+    async fn delayed_geo(delay: Duration, successful: bool) -> Result<GeoInfo> {
+        tokio::time::sleep(delay).await;
+        anyhow::ensure!(successful, "provider unavailable");
+        Ok(GeoInfo { ip: "203.0.113.8".into(), country: "Japan".into(), country_code: "JP".into(),
+            region: String::new(), city: String::new(), isp: String::new(), timezone: "Asia/Tokyo".into(),
+            latitude: 35.0, longitude: 139.0, provider: "fallback".into() })
+    }
+
+    #[tokio::test]
+    async fn launch_geo_fallback_finishes_while_the_preferred_provider_is_stalled() {
+        let result = timeout(Duration::from_secs(1), first_geo_success(vec![
+            delayed_geo(Duration::from_secs(30), true),
+            delayed_geo(Duration::ZERO, false),
+            delayed_geo(Duration::from_millis(1), true),
+        ])).await.unwrap().unwrap();
+        assert_eq!(result.timezone, "Asia/Tokyo");
+        assert_eq!(result.provider, "fallback");
+    }
+
+    #[tokio::test]
+    async fn launch_geo_failures_are_reported_instead_of_fabricating_location() {
+        let result = first_geo_success(vec![
+            delayed_geo(Duration::ZERO, false), delayed_geo(Duration::ZERO, false),
+        ]).await.unwrap_err();
+        assert!(result.to_string().contains("every geo source failed"));
+        assert_eq!(result.to_string().matches("provider unavailable").count(), 2);
+    }
+
+    #[test]
+    fn local_socks_geo_queries_resolve_dns_through_the_proxy() {
+        assert_eq!(geo_proxy_url("socks5://127.0.0.1:1234"), "socks5h://127.0.0.1:1234");
+        assert_eq!(geo_proxy_url("socks5h://127.0.0.1:1234"), "socks5h://127.0.0.1:1234");
+        assert_eq!(geo_proxy_url("http://127.0.0.1:1234"), "http://127.0.0.1:1234");
+    }
 
     #[test]
     fn damaged_proxy_store_is_an_error_instead_of_an_empty_list() {

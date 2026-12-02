@@ -16,12 +16,16 @@ export async function bundleNativeEngine(lockFile, resources) {
   if (destination.startsWith(source + path.sep) || source.startsWith(destination + path.sep))
     throw new Error("Engine source and bundle must be disjoint");
   await mkdir(destination);
-  await cp(source, path.join(destination, "engine"), {
+  // Keep a real bundle boundary. Without the .app suffix Chromium's helper
+  // sandbox resolves the launcher's outer bundle and denies the browser's
+  // MachPortRendezvousServer, leaving every renderer disconnected.
+  const engineRoot = lock.platform === "windows" ? "engine" : "engine.app";
+  await cp(source, path.join(destination, engineRoot), {
     recursive: true, dereference: false, verbatimSymlinks: true, errorOnExist: true, force: false,
   });
-  if (sorted(await inventoryTree(path.join(destination, "engine"))) !== sorted(lock.files))
+  if (sorted(await inventoryTree(path.join(destination, engineRoot))) !== sorted(lock.files))
     throw new Error("Bundled engine differs from locked input");
-  await writeFile(path.join(destination, "ENGINE-LOCK.json"), JSON.stringify({ ...lock, engineRoot: "engine" }, null, 2) + "\n");
+  await writeFile(path.join(destination, "ENGINE-LOCK.json"), JSON.stringify({ ...lock, engineRoot }, null, 2) + "\n");
   await writeFile(path.join(resources, "native-host-preview.json"),
     JSON.stringify({ engineLock: "native-engine/ENGINE-LOCK.json", enableNativeHost: true }, null, 2) + "\n");
 }

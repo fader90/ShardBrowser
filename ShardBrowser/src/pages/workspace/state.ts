@@ -18,13 +18,13 @@ type WorkspaceState = {
 
 /** Account selection lives only in memory; storage contains layout preferences. */
 export const useWorkspace = create<WorkspaceState>((set) => ({
-  layout: loadLayout(),
-  focused: false,
+  layout: { ...loadLayout(), accounts: true },
+  focused: true,
   activeId: null,
   setActiveId: (activeId) => set({ activeId }),
   setFocused: (focused) => set({ focused }),
   updateLayout: (patch) => set((state) => ({ layout: parseWorkspaceLayout({ ...state.layout, ...patch }) })),
-  resetLayout: () => set({ layout: { ...defaultWorkspaceLayout }, focused: false }),
+  resetLayout: () => set({ layout: { ...defaultWorkspaceLayout }, focused: true }),
 }));
 
 useWorkspace.subscribe((state, previous) => {

@@ -15,11 +15,20 @@ import {
   profileSetPin, profileSetFolder, profileSetTags, profileBindProxy, profileImport,
   profileCreateFromTemplate, processList, processKill, launch, singleWindowLaunch, syncLaunch,
   folderDelete, cookiesExportToFile, cookiesImport,
+  workspaceInfo,
 } from "../model/api";
 import { defaultForm, fromStored, toStored } from "../model/form";
 import { retainExistingProfileSelection } from "./selection";
+import { runProfileBatch, launchConcurrency } from "./batch";
+import { parseCookieInput } from "./cookieInput";
+import { accountsGet, accountsSave, accountsValidate } from "../model/accounts";
 
 const FOLDERS_KEY = "shardx-folders";
+// Ignore a process poll that began before a confirmed launch/stop completed.
+let processRevision = 0;
+let pollUsers = 0;
+let processPollCleanup: (() => void) | null = null;
+const releaseProcessPoll = () => { if (--pollUsers === 0) { processPollCleanup?.(); processPollCleanup = null; } };
 
 const loadFolderRegistry = (): string[] => {
   try { return JSON.parse(localStorage.getItem(FOLDERS_KEY) || "[]"); }
@@ -127,9 +136,11 @@ export type ProfileStore = {
   /// as a truthy flag (any number = running) and as the anchor for the ticking
   /// uptime display in the Status column.
   running: Record<string, number>;
+  unreadCounts: Record<string, number>;
   upstreamRoutes: Record<string, boolean>;
   /// Profiles whose `launch()` call is in-flight (pre-flight probes can be slow).
   startBusy: Set<string>;
+  bulkBusy: "launch" | "stop" | null;
   selected: Set<string>;
 
   // UI state lives in the store so feature buttons stay prop-free.
@@ -153,6 +164,7 @@ export type ProfileStore = {
   init: () => Promise<void>;
   reload: () => Promise<void>;
   startProcessPolling: () => () => void;
+  receiveUnread: (profileId: string, unread: number) => void;
 
   setSearch: (q: string) => void;
   setFolder: (f: string) => void;
@@ -177,10 +189,12 @@ export type ProfileStore = {
   expand: (id: string) => Promise<void>;
   newProfile: () => void;
   cancelEdit: () => void;
+  saveBusy: boolean;
   saveDraft: () => Promise<void>;
 
   startStop: (p: ProfileMeta) => Promise<void>;
-  startSingleWindow: (p: ProfileMeta) => Promise<void>;
+  startDefault: (p: ProfileMeta) => Promise<boolean>;
+  startSingleWindow: (p: ProfileMeta) => Promise<boolean>;
   remove: (id: string) => Promise<void>;
   cloneProfile: (id: string) => Promise<void>;
   togglePin: (p: ProfileMeta) => Promise<void>;
@@ -213,8 +227,11 @@ export const useProfile = create<ProfileStore>((set, get) => ({
   fingerprints: new Array<FingerprintEntry>(),
 
   running: {},
+  unreadCounts: {},
   upstreamRoutes: {},
   startBusy: new Set<string>(),
+  bulkBusy: null,
+  saveBusy: false,
   selected: new Set<string>(),
 
   search: "",
@@ -280,29 +297,66 @@ export const useProfile = create<ProfileStore>((set, get) => ({
   // transitions running → not-running, the backend has just bumped its persisted
   // total_runtime_ms — re-fetch so the Time column reflects the new total.
   startProcessPolling: () => {
+    pollUsers++;
+    if (processPollCleanup) {
+      let released = false;
+      return () => { if (!released) { released = true; releaseProcessPoll(); } };
+    }
     let cancelled = false;
+    let polling = false;
     const tick = async () => {
+      if (cancelled || polling) return;
+      polling = true;
+      const revision = processRevision;
       try {
         const list = await processList();
-        if (cancelled) return;
+        if (cancelled || revision !== processRevision) return;
         const now = Date.now();
         const prev = get().running;
         const next: Record<string, number> = {};
         const upstreamRoutes: Record<string, boolean> = {};
+        const unreadCounts: Record<string, number> = {};
         for (const r of list) {
           next[r.profile_id] = prev[r.profile_id] ?? (now - r.uptime_ms);
           upstreamRoutes[r.profile_id] = r.upstream_proxy;
+          const unread = r.unread_count ?? 0;
+          if (Number.isInteger(unread) && Math.sign(unread) === 1 && Math.min(unread, 9999) === unread) {
+            unreadCounts[r.profile_id] = unread;
+          }
         }
         const justExited = Object.keys(prev).some((id) => !(id in next));
-        set({ running: next, upstreamRoutes });
+        set((state) => {
+          // Uptime origins are stable. Identical process snapshots must not
+          // wake every profile, editor and embedded browser subscriber.
+          const same = <T,>(before: Record<string, T>, after: Record<string, T>) =>
+            Object.keys(before).length === Object.keys(after).length
+            && Object.keys(after).every(id => Object.prototype.hasOwnProperty.call(before, id) && before[id] === after[id]);
+          if (same(state.running, next) && same(state.upstreamRoutes, upstreamRoutes)
+            && same(state.unreadCounts, unreadCounts)) return state;
+          return {
+            running: same(state.running, next) ? state.running : next,
+            upstreamRoutes: same(state.upstreamRoutes, upstreamRoutes) ? state.upstreamRoutes : upstreamRoutes,
+            unreadCounts: same(state.unreadCounts, unreadCounts) ? state.unreadCounts : unreadCounts,
+          };
+        });
         if (justExited) get().reload();
-      } catch {}
+      } catch {} finally { polling = false; }
     };
     tick();
     const handle = setInterval(tick, 2000);
-    return () => { cancelled = true; clearInterval(handle); };
+    processPollCleanup = () => { cancelled = true; clearInterval(handle); };
+    let released = false;
+    return () => { if (!released) { released = true; releaseProcessPoll(); } };
   },
 
+  receiveUnread: (profileId, unread) => {
+    if (!Number.isInteger(unread) || unread < 0 || unread > 9999 || !get().running[profileId]) return;
+    // A process snapshot started before this event must not put an old count
+    // back over a newer push notification.
+    processRevision++;
+    set(state => (state.unreadCounts[profileId] ?? 0) === unread ? state
+      : { unreadCounts: { ...state.unreadCounts, [profileId]: unread } });
+  },
   setSearch: (search) => set({ search }),
   setFolder: (folder) => set({ folder }),
   setDraft: (draft) => set({ draft }),
@@ -367,8 +421,8 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     if (get().expanded === id) { set({ expanded: null, draft: null }); return; }
     set({ expanded: id, draft: null });
     try {
-      const stored = await profileGet(id);
-      if (request === editorRequest) set({ draft: fromStored(stored) });
+      const [stored, accounts] = await Promise.all([profileGet(id), accountsGet(id)]);
+      if (request === editorRequest) set({ draft: { ...fromStored(stored), accounts } });
     } catch (error) {
       if (request === editorRequest) {
         set({ expanded: null, draft: null });
@@ -380,47 +434,42 @@ export const useProfile = create<ProfileStore>((set, get) => ({
   cancelEdit: () => { ++editorRequest; set({ expanded: null, draft: null }); },
 
   saveDraft: async () => {
-    const { draft, fingerprints, folder } = get();
-    if (!draft) return;
+    const { draft, fingerprints, folder, saveBusy } = get();
+    if (!draft || saveBusy) return;
+    set({ saveBusy: true });
+    let current = draft;
     try {
+      const startup = draft.startup_urls.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
+      if (startup.length > 20 || startup.some(value => { try { const u = new URL(value); return !["http:", "https:"].includes(u.protocol) || !!u.username || !!u.password; } catch { return true; } })) {
+        throw new Error(t("accounts.invalidStartup"));
+      }
+      await accountsValidate(draft.accounts);
+      if (draft.cookies_file && draft.cookies_text.trim()) throw new Error(t("accounts.cookieOneSource"));
+      const text = draft.cookies_file ? await readTextFile(draft.cookies_file) : draft.cookies_text;
+      const cookies = text.trim() ? parseCookieInput(text, draft.cookies_website) : null;
+      if (cookies && draft.id && (get().running[draft.id] || get().startBusy.has(draft.id))) throw new Error(t("useProfile.cookiesNeedStop"));
       const fp = fingerprints.find((g) => g.id === draft.gpu_preset_id) ?? null;
       const saved = await profileSave(toStored(draft, fp));
+      // Keep the assigned id/revision after a later operation fails: retry edits
+      // this same profile rather than creating a second one.
+      const persisted = await profileGet(saved.id);
+      current = { ...draft, id: saved.id, rev: persisted._meta?.rev ?? draft.rev + 1, original: persisted };
+      if (get().draft === draft) set({ draft: current, expanded: saved.id });
       await profileBindProxy(saved.id, draft.proxy_id);
-      // A profile created while a folder tab is active should land in that
-      // folder (otherwise it pops into "All" and the user has to drag it back).
-      // `!draft.id` scopes this to creations only — edits keep their folder.
-      if (!draft.id && folder && folder !== "all") {
-        try { await profileSetFolder(saved.id, folder); }
-        catch (e) { console.warn("auto-assign folder failed:", e); }
+      if (!draft.id && folder && folder !== "all") await profileSetFolder(saved.id, folder);
+      await accountsSave(saved.id, draft.accounts);
+      if (cookies) {
+        const n = await cookiesImport(saved.id, cookies);
+        toast.ok(t("useProfile.draftCookiesImportedMany", { n }));
       }
-      // Cookies picked in the editor: the profile has to exist first, so the
-      // import happens here rather than on the form.
-      if (draft.cookies_file) {
-        try {
-          // Chromium keeps its cookie database open and writes it back on
-          // exit, so anything put there under a running browser is either
-          // lost or corrupts the file.
-          if (get().running[saved.id]) {
-            throw new Error(t("useProfile.cookiesNeedStop"));
-          }
-          const text = await readTextFile(draft.cookies_file);
-          const cookies = JSON.parse(text);
-          if (!Array.isArray(cookies)) throw new Error(t("useProfile.draftCookiesNotArray"));
-          const n = await cookiesImport(saved.id, cookies);
-          toast.ok(n === 1
-            ? t("useProfile.draftCookieImportedOne")
-            : t("useProfile.draftCookiesImportedMany", { n }));
-        } catch (e) {
-          toast.err(t("useProfile.draftCookiesLoadFailed", { e: String(e) }));
-        }
-      }
-      if (get().draft === draft) get().cancelEdit();
-      get().reload();
+      if (get().draft === current) get().cancelEdit();
+      await get().reload();
       storeBus.emit("profiles");
-      toast.ok(draft.id
-        ? t("useProfile.profileSaved")
-        : t("useProfile.profileCreated", { name: saved.name }));
-    } catch (e) { toast.err(String(e)); }
+      toast.ok(draft.id ? t("useProfile.profileSaved") : t("useProfile.profileCreated", { name: saved.name }));
+    } catch (e) {
+      toast.err(String(e));
+      if (current.id && !draft.id) { await get().reload(); storeBus.emit("profiles"); }
+    } finally { set({ saveBusy: false }); }
   },
 
   // Block the Start button until launch() returns. The launch includes
@@ -446,21 +495,39 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     }
   },
 
+  // Starting from the profile list always means the shared single-window
+  // workspace. The backend fails closed if the native host is unavailable;
+  // independent-window launch remains an explicit workspace action.
+  startDefault: async (p) => get().startSingleWindow(p),
+
   // The single-window action is intentionally separate from the historical
   // independent-window launch. The backend capability gate must be satisfied
   // before any browser process is created.
   startSingleWindow: async (p) => {
-    if (get().running[p.id]) {
-      try { await processKill(p.id); }
-      catch (e) { toast.err(String(e)); }
-      return;
-    }
-    if (get().startBusy.has(p.id)) return;
+    if (get().startBusy.has(p.id)) return false;
     set({ startBusy: new Set([...get().startBusy, p.id]) });
     try {
-      await singleWindowLaunch(p.id);
+      if (get().running[p.id]) {
+        await processKill(p.id);
+        processRevision++;
+        set((state) => {
+          const running = { ...state.running };
+          const unreadCounts = { ...state.unreadCounts };
+          const upstreamRoutes = { ...state.upstreamRoutes };
+          delete running[p.id]; delete unreadCounts[p.id]; delete upstreamRoutes[p.id];
+          return { running, unreadCounts, upstreamRoutes };
+        });
+      } else {
+        // The command resolves only after the real process/native view is ready.
+        // Reflect that confirmed result now, not two seconds later at the poll.
+        await singleWindowLaunch(p.id);
+        processRevision++;
+        set((state) => ({ running: { ...state.running, [p.id]: Date.now() } }));
+      }
+      return true;
     } catch (e) {
       toast.err(String(e));
+      return false;
     } finally {
       const n = new Set(get().startBusy);
       n.delete(p.id);
@@ -518,12 +585,11 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     try {
       const path = await open({
         multiple: false, directory: false, title: t("useProfile.selectCookiesDialogTitle"),
-        filters: [{ name: "JSON", extensions: ["json"] }],
+        filters: [{ name: "Cookies", extensions: ["json", "txt", "cookies"] }],
       });
       if (typeof path !== "string") return;
       const text = await readTextFile(path);
-      const cookies = JSON.parse(text);
-      if (!Array.isArray(cookies)) { toast.err(t("useProfile.cookiesNotArray")); return; }
+      const cookies = parseCookieInput(text);
       const n = await cookiesImport(p.id, cookies);
       toast.ok(n === 1
         ? t("useProfile.cookieImportedOne")
@@ -643,19 +709,47 @@ export const useProfile = create<ProfileStore>((set, get) => ({
   },
 
   bulkLaunch: async () => {
-    const { selected, running } = get();
-    for (const id of selected) {
-      if (running[id]) continue;
-      try { await launch(id); } catch {}
+    if (get().bulkBusy) return;
+    const ids = [...get().selected].filter(id => !get().running[id] && !get().startBusy.has(id));
+    set({ bulkBusy: "launch", startBusy: new Set([...get().startBusy, ...ids]) });
+    try {
+      let concurrency = 1;
+      try {
+        const { resources } = await workspaceInfo();
+        if (resources) concurrency = launchConcurrency(resources.logicalCores, resources.memoryGiB);
+      } catch { /* Unknown hosts use the bounded low-memory path. */ }
+      const failures = await runProfileBatch(ids, concurrency, async id => {
+        await singleWindowLaunch(id);
+        processRevision++;
+        set(state => ({ running: { ...state.running, [id]: Date.now() } }));
+      });
+      set({ selected: new Set(failures.map(item => item.item)) });
+      if (failures.length) toast.err(t("profileBatch.failed", { n: failures.length }) + ": " + String(failures[0].error));
+    } finally {
+      set(state => ({ bulkBusy: null, startBusy: new Set([...state.startBusy].filter(id => !ids.includes(id))) }));
     }
-    get().clearSelected();
   },
 
   bulkStop: async () => {
-    for (const id of get().selected) {
-      try { await processKill(id); } catch {}
+    if (get().bulkBusy) return;
+    const ids = [...get().selected].filter(id => get().running[id] && !get().startBusy.has(id));
+    set({ bulkBusy: "stop", startBusy: new Set([...get().startBusy, ...ids]) });
+    try {
+      const failures = await runProfileBatch(ids, 3, async id => {
+        await processKill(id);
+        processRevision++;
+        set(state => {
+          const running = { ...state.running }, unreadCounts = { ...state.unreadCounts }, upstreamRoutes = { ...state.upstreamRoutes };
+          delete running[id]; delete unreadCounts[id]; delete upstreamRoutes[id];
+          return { running, unreadCounts, upstreamRoutes };
+        });
+      });
+      set({ selected: new Set(failures.map(item => item.item)) });
+      if (failures.length) toast.err(t("profileBatch.failed", { n: failures.length }) + ": " + String(failures[0].error));
+      await get().reload();
+    } finally {
+      set(state => ({ bulkBusy: null, startBusy: new Set([...state.startBusy].filter(id => !ids.includes(id))) }));
     }
-    get().clearSelected();
   },
 
   bulkDelete: async () => {

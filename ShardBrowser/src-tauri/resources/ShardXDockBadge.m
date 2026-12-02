@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#import <objc/runtime.h>
+
+static void (*originalSetIcon)(id, SEL, NSImage *);
+static void setBrowserIcon(id application, SEL selector, NSImage *image);
 
 // This library runs in the browser, never in the launcher or Dock plugin host.
 // Each browser receives its own state file, so another profile cannot overwrite
@@ -43,9 +47,12 @@
     if (!self.browserIcon) {
         self.browserIcon = [self loadBrowserIcon];
     }
-    // Chromium can replace the bundle icon with its compiled product artwork.
-    // Reapply this profile's generated icon, including later redraws.
-    if (self.browserIcon && NSApp.applicationIconImage != self.browserIcon) {
+    // AppKit may copy or mutate its application image. Pointer comparisons
+    // cannot detect a real icon change and used to rasterize the Dock at 4 Hz.
+    // Preserve this profile's artwork at the setter instead.
+    if (self.browserIcon && !originalSetIcon) {
+        Method setter = class_getInstanceMethod(NSApplication.class, @selector(setApplicationIconImage:));
+        originalSetIcon = (void (*)(id, SEL, NSImage *))method_setImplementation(setter, (IMP)setBrowserIcon);
         NSApp.applicationIconImage = self.browserIcon;
     }
     NSString *text = [NSString stringWithContentsOfFile:self.statePath encoding:NSUTF8StringEncoding error:nil];
@@ -95,6 +102,10 @@
 @end
 
 static ShardXBrowserUnread *monitor;
+static void setBrowserIcon(id application, SEL selector, NSImage *image) {
+    originalSetIcon(application, selector,
+        application == NSApp && monitor.browserIcon ? monitor.browserIcon : image);
+}
 __attribute__((constructor)) static void startBrowserUnread(void) {
     const char *state = getenv("SHARDX_BROWSER_UNREAD_STATE");
     if (!state || !*state) return;

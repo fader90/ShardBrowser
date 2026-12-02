@@ -2,20 +2,25 @@ import type { ProfileForm, NoiseMode } from "./types";
 import type { FingerprintEntry } from "../../fingerprint/model/types";
 import { AUTO_LANG, DEFAULT_TIMEZONE, DEFAULT_BLOCKED_PORTS, WEBGL_NOISE_INTENSITY, CLIENT_RECTS_MAX_OFFSET } from "../../../shared/constants";
 import { deriveAcceptLanguage, deriveLanguagesArray } from "../../../shared/lib/utils";
+import { PROFILE_COLORS, randomDefault } from "./randomDefaults";
 
-export const defaultForm = (): ProfileForm => ({
+export const defaultForm = (randomize = true): ProfileForm => ({
   id: "",
   rev: 0,
   name: "",
   notes: "",
   proxy_id: null,
-  color: "",
+  color: randomize ? randomDefault(PROFILE_COLORS, "profile-color") : "",
   extensions: [],
   android_media: false,
   refresh_rate: 60,
   screen_w: 0,
   screen_h: 0,
   cookies_file: "",
+  cookies_text: "",
+  cookies_website: "",
+  accounts: [],
+  startup_urls: "",
 
   // Empty until snapped to gpusForOs[0] by useEffect.
   gpu_preset_id: "",
@@ -51,7 +56,7 @@ export const defaultForm = (): ProfileForm => ({
 });
 
 export function fromStored(stored: any): ProfileForm {
-  const f = defaultForm();
+  const f = defaultForm(false);
   if (!stored) return f;
   f.original = JSON.parse(JSON.stringify(stored));
   f.id = stored?._meta?.id ?? "";
@@ -59,6 +64,7 @@ export function fromStored(stored: any): ProfileForm {
   f.proxy_id = stored?._meta?.proxy_id ?? null;
   f.name = stored?.name ?? "";
   f.notes = stored?.notes ?? "";
+  f.startup_urls = Array.isArray(stored?.startup_urls) ? stored.startup_urls.join("\n") : "";
   f.color = stored?._meta?.color ?? "";
   f.extensions = Array.isArray(stored?._meta?.extensions) ? stored._meta.extensions : [];
   f.android_media = stored?._meta?.android_media === true;
@@ -124,6 +130,7 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null): any {
     applyDonor(base, lib.payload);
   }
 
+  base.startup_urls = f.startup_urls.split(/\r?\n/).map(url => url.trim()).filter(Boolean);
   base._meta = {
     ...(base._meta || {}),
     id: f.id,

@@ -1,16 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512"><title>niuniu browser · multicolor bull</title><defs><linearGradient id="blend" gradientUnits="userSpaceOnUse" x1="70" y1="85" x2="455" y2="445"><stop offset="0" stop-color="#21D4CF"/><stop offset="0.25" stop-color="#3876F5"/><stop offset="0.5" stop-color="#8251EE"/><stop offset="0.76" stop-color="#EF65AA"/><stop offset="1" stop-color="#FFB35C"/></linearGradient></defs>  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#blend)"/>
-  <g fill="#FFFFFF">
-    <path d="M186 182C148 184 119 161 110 119C87 150 88 194 116 218C133 233 155 238 180 234Z"/>
-    <path d="M326 182C364 184 393 161 402 119C425 150 424 194 396 218C379 233 357 238 332 234Z"/>
-    <path d="M181 216C164 199 141 197 125 205C131 228 149 242 175 240Z"/>
-    <path d="M331 216C348 199 371 197 387 205C381 228 363 242 337 240Z"/>
-    <path d="M256 156C210 156 177 178 169 212C162 244 174 273 191 299L202 320H310L321 299C338 273 350 244 343 212C335 178 302 156 256 156Z"/>
-    <rect x="183" y="280" width="146" height="101" rx="48"/>
-  </g>
-  <g fill="#40356F">
-    <path d="M195 234C207 231 219 234 225 241C222 250 212 253 203 249C198 247 195 241 195 234Z"/>
-    <path d="M317 234C305 231 293 234 287 241C290 250 300 253 309 249C314 247 317 241 317 234Z"/>
-    <ellipse cx="226" cy="329" rx="10" ry="14" transform="rotate(-18 226 329)"/>
-    <ellipse cx="286" cy="329" rx="10" ry="14" transform="rotate(18 286 329)"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><title>Niu-MōuMōu</title><desc id="niu-moumou-bull-a">Approved bull mark A</desc><rect x="16" y="16" width="480" height="480" rx="112" fill="#1478F5"/><g fill="#fff"><path d="M164 199C105 199 74 157 77 102c23 29 43 44 80 46l22 39Zm184 0c59 0 90-42 87-97-23 29-43 44-80 46l-22 39Z"/><path d="M158 176c29-27 167-27 196 0l-21 121c-6 47-40 80-77 80s-71-33-77-80Z"/></g><path d="m189 221 32 11m102-11-32 11" fill="none" stroke="#1478F5" stroke-width="15" stroke-linecap="round"/><rect x="191" y="281" width="130" height="87" rx="42" fill="#B9D9FF"/><path d="M231 318v7m50-7v7" stroke="#1478F5" stroke-width="13" stroke-linecap="round"/></svg>

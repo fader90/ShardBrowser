@@ -114,7 +114,7 @@ test("CLI rejects output under a source alias before creating it", async () => t
   const nested = path.join(alias, "must-not-create");
   const result = spawnSync(process.execPath, [path.join(root, "scripts/probe-native-host.mjs"), "--mode", "inspect",
     "--engine", source, "--runtime-manifest", "unused", "--extension-source", source,
-    "--variant", "lan-10", "--output", nested], { encoding: "utf8" });
+    "--variant", "local-9000", "--output", nested], { encoding: "utf8" });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /disjoint/);
   await assert.rejects(access(nested), { code: "ENOENT" });

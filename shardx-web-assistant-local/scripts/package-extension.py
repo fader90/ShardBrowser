@@ -23,27 +23,9 @@ for rel, symbol in [("background.js", "BACKGROUND_VERSION"), ("content.js", "ASS
     if not match or match.group(1) != version:
         raise SystemExit(f"manifest.json 与 {rel} 的版本不一致，停止打包。")
 
-files = [
-    "README.md",
-    "audio-codec.js",
-    "background.js",
-    "chat-export-floating.css",
-    "chat-export-floating.js",
-    "chat-export.js",
-    "connection-status.js",
-    "deployment-settings.js",
-    "content.js",
-    "edge-tts-vendor.js",
-    "edge-tts.js",
-    "floating-tools.js",
-    "lame.min.js",
-    "lamejs-LICENSE.txt",
-    "manifest.json",
-    "page-bridge.js",
-    "sync-background.js",
-    "sync-client.js",
-    "voice-manager.js",
-]
+runtime_suffixes = {".css", ".gif", ".html", ".jpg", ".jpeg", ".js", ".json", ".png", ".svg", ".ttf", ".txt", ".webp", ".woff", ".woff2"}
+files = sorted(item.name for item in root.iterdir() if item.is_file() and (item.name == "README.md" or item.suffix.lower() in runtime_suffixes))
+
 contents = {}
 for rel in files:
     source = root / rel
@@ -51,9 +33,9 @@ for rel in files:
         raise SystemExit(f"打包文件无效：{rel}")
     contents[rel] = source.read_bytes()
 
-folder_name="niuniu-extension"
+folder_name="niuniu-extension-local-9000"
 contents["manifest.json"]=(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n").encode()
-dist = args.output_dir or workspace / "artifacts/archive" / "current/packages/extension"
+dist = args.output_dir or workspace / "artifacts/current/packages/extension"
 dist.mkdir(parents=True, exist_ok=True)
 output = dist / f"{folder_name}-{version}.zip"
 unpacked = dist / folder_name
@@ -102,14 +84,11 @@ if not (unpacked / "manifest.json").is_file() or json.loads((unpacked / "manifes
 for rel, data in contents.items():
     if (unpacked / rel).read_bytes() != data:
         raise SystemExit(f"可直接加载目录内容不一致：{rel}")
-package_readme = f'''# niuniu 统一插件 {version}
+package_readme = f'''# niuniu 本地插件 {version}
 
-只需加载 `niuniu-extension/`。ZIP：`niuniu-extension-{version}.zip`。不再区分本地版、远程版。
-
-默认连接：普通翻译与 AI 为 `http://10.0.0.22:8999`；客户资料/聊天同步为 `https://browser.88honpay.com`。各自地址与令牌独立保存，可在插件或当前管理后台更改。
-
-两台服务使用同一份服务端发布包，按 `.env.example` 中文说明设置各自监听端口、对外地址和令牌。默认访问令牌预置，实际部署请确保与目标服务配置一致。
-个人显示、翻译、提示词和缓存偏好本机记忆；备份与采集由服务端管理。
+加载 `{folder_name}/`，或使用 `{folder_name}-{version}.zip`。
+翻译、AI、同步和语音默认连接 `http://10.0.0.22:9000`。
+发布内容以所提供的本地 9000 插件源码为准；打包前逐文件校验。
 '''
 (dist / "README.md").write_text(package_readme)
 archive_root = dist.parents[1]

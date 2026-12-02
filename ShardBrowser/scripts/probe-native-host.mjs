@@ -15,7 +15,7 @@ const options = parseProbeArgs(process.argv.slice(2));
 if (options.help) {
   console.log(`Native hosting evidence probe (exit 0: utility success, 2: product acceptance blocked, 1: probe error)
 node scripts/probe-native-host.mjs --mode inspect|observe --engine APP_OR_DIRECTORY
-  --runtime-manifest JSON --extension-source DIRECTORY --variant lan-10|lan-192 --output NEW_DIRECTORY
+  --runtime-manifest JSON --extension-source DIRECTORY --variant local-9000 --output NEW_DIRECTORY
   [--duration-ms 2000..30000]
 node scripts/probe-native-host.mjs --mode compile-windows --output NEW_DIRECTORY
 observe opens a native diagnostic host and two isolated, fresh browser profiles.

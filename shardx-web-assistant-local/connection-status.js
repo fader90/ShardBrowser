@@ -58,6 +58,7 @@ async function applyServerConnectionSettings() {
       if(!["translation","ai","sync"].includes(key))continue;
       try {
       const url=new URL(value.url);
+      if(globalThis.NIUNIU_DEPLOYMENT?.serviceOrigin && url.origin!==globalThis.NIUNIU_DEPLOYMENT.serviceOrigin)throw Error("本地版连接必须使用本套服务地址");
       if(!["http:","https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || !["","/"].includes(url.pathname))throw Error("后台Docker地址无效");
       if(url.protocol==="http:" && !isLocalDockerHost(url.hostname))throw Error("后台远程Docker地址需要HTTPS");
       const declared=chrome.runtime.getManifest().host_permissions || [];

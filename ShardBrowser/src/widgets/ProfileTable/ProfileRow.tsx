@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Checkbox, DialogModal, Input, cn } from "@proxyshard/shardx-ui-kit";
 import Badge from "../../shared/ui/Badge";
 import { EditIcon, PinIconApp } from "../../shared/icons";
@@ -10,7 +10,18 @@ import { useProfile, type ProfileMeta } from "../../entities/profile";
 import type { ProxyEntry } from "../../entities/proxy";
 import { ProfileInlineEditor, ProfileRowActions } from "../../features/manage-profiles";
 
-export function ProfileRow({ profile, proxy, onMenu }: {
+function RuntimeCell({ total, since }: { total: number; since?: number }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!since) return;
+    const timer = setInterval(() => { if (document.visibilityState === "visible") tick(value => value + 1); }, 1000);
+    return () => clearInterval(timer);
+  }, [since]);
+  const runtime = total + (since ? Math.max(0, Date.now() - since) : 0);
+  return <span className={cn("text-paragraph-xs", since ? "text-text-strong-950" : "text-text-soft-400")}>{runtime > 0 ? fmtUptime(runtime) : "—"}</span>;
+}
+
+export const ProfileRow = memo(function ProfileRow({ profile, proxy, onMenu }: {
   profile: ProfileMeta;
   proxy: ProxyEntry | null;
   onMenu: (e: React.MouseEvent, items: ContextItem[]) => void;
@@ -23,7 +34,7 @@ export function ProfileRow({ profile, proxy, onMenu }: {
   const isSel = useProfile((s) => s.selected.has(p.id));
   const isExpanded = useProfile((s) => s.expanded === p.id);
 
-  const startStop = useProfile((s) => s.startStop);
+  const startDefault = useProfile((s) => s.startDefault);
   const togglePin = useProfile((s) => s.togglePin);
   const cloneProfile = useProfile((s) => s.cloneProfile);
   const remove = useProfile((s) => s.remove);
@@ -45,7 +56,7 @@ export function ProfileRow({ profile, proxy, onMenu }: {
 
   // Per-profile action menu shared by right-click and the ⋮ button.
   const menu = (): ContextItem[] => [
-    { label: isRunning ? t("profileRow.menuStop") : t("profileRow.menuLaunch"), onClick: () => startStop(p) },
+    { label: isRunning ? t("profileRow.menuStop") : t("profileRow.menuLaunch"), onClick: () => startDefault(p) },
     { label: t("profileRow.menuEdit"), onClick: () => expand(p.id) },
     { label: t("profileRow.menuClone"), onClick: () => cloneProfile(p.id) },
     { label: p.pinned ? t("profileRow.menuUnpin") : t("profileRow.menuPin"), onClick: () => togglePin(p) },
@@ -180,13 +191,7 @@ export function ProfileRow({ profile, proxy, onMenu }: {
           {p.notes || <span className="text-text-soft-400">—</span>}
         </div>
         <div className="cell-time">
-          <span className={cn("text-paragraph-xs", isRunning ? "text-text-strong-950" : "text-text-soft-400")}>
-            {(() => {
-              const live = isRunning && runningSince ? Date.now() - runningSince : 0;
-              const total = p.total_runtime_ms + live;
-              return total > 0 ? fmtUptime(total) : "—";
-            })()}
-          </span>
+          <RuntimeCell total={p.total_runtime_ms} since={runningSince} />
         </div>
         <div className="cell-lastrun"><span className="text-paragraph-xs text-text-soft-400">{p.last_launched_at ? fmtTs(p.last_launched_at) : t("profileRow.neverLaunched")}</span></div>
         <ProfileRowActions
@@ -212,4 +217,4 @@ export function ProfileRow({ profile, proxy, onMenu }: {
       )}
     </div>
   );
-}
+});

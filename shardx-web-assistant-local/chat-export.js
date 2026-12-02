@@ -72,7 +72,7 @@ function toText(data) {
     if (message.replySuggestion) lines.push(`回复建议：${message.replySuggestion}`);
     for (const attachment of message.attachments || []) {
       const type = { image: "图片", video: "视频", audio: "语音", file: "文件" }[attachment.type] || "附件";
-      lines.push(`[${type}]${attachment.name ? ` ${attachment.name}` : ""} ${attachment.url}`);
+      lines.push(`[${type}]${attachment.name ? ` ${attachment.name}` : ""} ${attachment.mediaId?`压缩备份 ${attachment.mediaId} · ${attachment.width}×${attachment.height}（JSON 可含图片数据）`:attachment.url || "图片待加载补采"}`);
     }
     if ("id" in message && message.id) lines.push(`消息编号：${message.id}`);
     lines.push("");
@@ -88,7 +88,7 @@ function toText(data) {
   const FIELD_LABELS = {
     text: "发送内容（正文）", sender: "发送人 / 方向", time: "消息时间", quote: "引用消息",
     status: "操作人 / 状态", session: "会话信息", original: "原文", translations: "翻译内容",
-    context: "语境解析", reply: "回复建议", attachments: "附件链接",
+    context: "语境解析", reply: "回复建议", attachments: "附件 / 图片（JSON 含压缩图）",
   };
   const SETTINGS_KEY = "shardx.chatExport.settings.v1";
   const BACKUP_DEFAULTS = {enabled:true,autoBackup:true,intervalSeconds:5,batchSize:50,includeText:true,includeSender:true,includeTime:true,includeQuote:true,includeStatus:true,includeOriginal:true,includeTranslations:true,includeAiResults:true,includeAttachments:true};
@@ -156,18 +156,20 @@ function toText(data) {
         const key = `${type}:${url}:${name}`;
         if (!mediaSeen.has(key)) { mediaSeen.add(key); attachments.push({ type, url, name }); }
       };
+      const photoNodes=globalThis.ShardXChatImages?new Set(globalThis.ShardXChatImages.images(node)):null;
       for (const item of node.querySelectorAll("img, video, audio, source, a[href]")) {
         if (item.closest(`${QUOTES}, ${EXTRA}, [data-testid="avatar"], [data-testid="link-preview"], [data-testid="link-preview-thumbnail"]`)) continue;
-        if (item.tagName === "IMG" && (item.classList.contains("emoji") || /emoji|avatar/i.test(item.getAttribute("data-testid") || ""))) continue;
+        if (item.tagName === "IMG" && (item.classList.contains("emoji") || /emoji|avatar|sticker/i.test(item.getAttribute("data-testid") || "") || item.closest('[data-testid="sticker-thumb"], [data-testid="video-thumb"]'))) continue;
+        if(item.tagName==="IMG" && photoNodes && !photoNodes.has(item))continue;
         const raw = item.getAttribute(item.tagName === "A" ? "href" : "src");
         // Ordinary hyperlinks belong to the text. Only document/download anchors are attachments.
         if (item.tagName === "A" && !item.hasAttribute("download") && !item.closest('[data-testid="document-thumb"], [data-testid="document-message"]')) continue;
         if (!raw) continue;
         let url;
         try { url = new URL(raw, doc.location.href); } catch { continue; }
-        if (!["https:", "http:", "blob:"].includes(url.protocol)) continue;
+        if (!["https:", "http:", "blob:"].includes(url.protocol) && !(item.tagName==="IMG" && /^data:image\/(?:jpeg|png|webp);/i.test(url.href))) continue;
         const type = item.tagName === "IMG" ? "image" : item.tagName === "A" ? "file" : item.tagName === "SOURCE" ? item.parentElement.tagName.toLowerCase() : item.tagName.toLowerCase();
-        addMedia(type, url.href, item.tagName === "A" ? nodeText(item) : item.getAttribute("alt") || "");
+        addMedia(type, item.tagName==="IMG"?(item.currentSrc || url.href):url.href, item.tagName === "A" ? nodeText(item) : item.getAttribute("alt") || "");
       }
       // WhatsApp may show a thumbnail/voice control without a downloadable URL yet.
       for (const [selector, type] of [
@@ -196,6 +198,7 @@ function toText(data) {
       ].filter(Boolean).join("\n")).join("\n\n");
       const originalText = nodeText(node.querySelector(".shardx-original-text")) ||
         (direction === "outgoing" ? adapter.findOutgoingOriginal?.(node, adapter.messageText?.(node) || text) : "") || sections.get("规范原文") || saved.normalized || "";
+      attachments.forEach((attachment,index)=>{if(attachment.type==="image")attachment.slot=String(index);});
       messages.push({
         index: messages.length + 1, id, direction,
         sender: clean(match?.[2]) || (direction === "outgoing" ? "我" : direction === "incoming" ? name : ""),
@@ -210,7 +213,7 @@ function toText(data) {
     return {
       schemaVersion: 1, platform: "WhatsApp Web", contact: { name, account }, sourceUrl: doc.location.href,
       exportedAt: new Date().toISOString(), scope: "loaded-dom", messageCount: messages.length, messages,
-      scopeNote: "仅包含提取时当前聊天在网页中已加载的消息，不代表完整历史记录。时间保留网页原值，未推断年份或时区。附件仅记录页面已有链接，不下载文件。",
+      scopeNote: "仅包含提取时当前聊天在网页中已加载的消息，不代表完整历史记录。时间保留网页原值，未推断年份或时区。勾选附件后，JSON 导出嵌入可读取的压缩图片；TXT 仅记录附件说明。",
     };
   }
 
@@ -323,7 +326,8 @@ function toText(data) {
         <summary><span class="section-title">备份设置与采集</span><small>Docker 备份与自动采集</small></summary>
         <div class="export-section-body">
           <p class="hint">仅备份已打开会话中已加载、具有稳定消息 ID 的内容。远程读取用于查看、复制和导出，不会向 WhatsApp 重发。</p>
-          ${[["enabled","允许聊天备份"],["autoBackup","自动备份已打开会话"],["includeText","包含消息正文"],["includeSender","包含发送人"],["includeTime","包含消息时间"],["includeQuote","包含引用消息"],["includeStatus","包含操作人 / 状态"],["includeOriginal","包含输入原文"],["includeTranslations","包含译文"],["includeAiResults","包含 AI 分析和回复建议"],["includeAttachments","包含附件链接（不下载文件）"]].map(([key,label])=>`<label class="setting-row"><span>${label}</span><input type="checkbox" data-backup-field="${key}" ${key === "autoBackup" ? "disabled" : ""}></label>`).join("")}
+          ${[["enabled","允许聊天备份"],["autoBackup","自动备份已打开会话"],["includeText","包含消息正文"],["includeSender","包含发送人"],["includeTime","包含消息时间"],["includeQuote","包含引用消息"],["includeStatus","包含操作人 / 状态"],["includeOriginal","包含输入原文"],["includeTranslations","包含译文"],["includeAiResults","包含 AI 分析和回复建议"],["includeAttachments","包含附件与压缩图片（不保存原大图）"]].map(([key,label])=>`<label class="setting-row"><span>${label}</span><input type="checkbox" data-backup-field="${key}" ${key === "autoBackup" ? "disabled" : ""}></label>`).join("")}
+          <p class="hint">双方图片自动下载后压缩备份，无需逐张打开；最长边 2560 像素，每张最多 600 KiB，服务器按内容去重。失败后自动退避重试，未完成任务按服务 / 账号 / 会话隔离保存，保留七天、每会话最多 100 条（512 KiB）。保持 WhatsApp 在线并停留在该会话即可补采；过期媒体或网页限制会保留待补采状态。</p>
           <p class="hint">备份选择决定后续上传到 Docker 的内容；导出选择决定下载文件的内容。登录账号、客户会话 ID、消息 ID、收发方向和撤回标识用于归属与去重，始终保存。更改选择不批量删除历史备份，未备份的字段无法在导出时补回。</p>
           <label class="label">自动备份间隔（秒，最小 5）<input type="number" min="5" max="3600" data-backup-field="intervalSeconds"></label>
           <label class="label">每批消息数（1–100）<input type="number" min="1" max="100" data-backup-field="batchSize"></label>
@@ -472,25 +476,98 @@ function toText(data) {
       if (!adapter.remoteReady?.()) throw new Error("请先连接 Docker 并完成同步。");
       const identity=await adapter.remoteIdentity();
       if (!identity.chatId) throw new Error("未识别稳定会话 ID，请打开客户会话后重试。");
-      const data=extract();
+      const serviceScope=adapter.imageBackupScope?.() || "";
+      const retryKey="niuniu.imageBackup.retries.v1:"+JSON.stringify([serviceScope,identity.accountId,identity.chatId]);
+      const values=await chrome.storage.local.get({[retryKey]:[]});
+      const savedRetries=Array.isArray(values[retryKey])?values[retryKey]:[];
+      const retries=new Map(savedRetries.filter(item=>item?.message?.id && Number(item.at)>Date.now()-7*86400000)
+        .map(item=>[item.message.id,item]));
+      let data;
+      try {data=extract();}
+      catch(error) {
+        if(!retries.size)throw error;
+        data={messages:[]};
+      }
       if (adapter.currentConversation().key!=="wa:"+identity.chatId) throw new Error("会话已切换，请重试备份。");
       const messages=data.messages.filter(item=>item.id);
+      if(backupConfig.includeAttachments){
+        const loaded=new Set(messages.map(item=>item.id));
+        for(const {message} of retries.values())if(!loaded.has(message.id))messages.push(message);
+      }
       if (!messages.length) throw new Error("没有可识别原生消息 ID 的消息，未备份。");
       const capturedAt=Date.now();
-      // 分批入队并上传，避免已加载消息超过单次2000条限制时整次采集失败。
-      for(let offset=0;offset<messages.length;offset+=100){
+      let pendingImages=0;
+      // Bound batches by encoded bytes as well as count; keep the durable outbox below its limit.
+      for(let offset=0;offset<messages.length;){
         const current=await adapter.remoteIdentity();
-        if(current.accountId!==identity.accountId || current.chatId!==identity.chatId)throw new Error("账号或会话已切换，未将旧会话消息写入新客户；已入队的数据保留。");
-        const staged=await adapter.remoteRequest({type:"shardx-backup-stage",...identity,capturedAt,messages:messages.slice(offset,offset+100)},90000);
+        if(current.accountId!==identity.accountId || current.chatId!==identity.chatId || (adapter.imageBackupScope?.() || "")!==serviceScope)throw new Error("账号、会话或服务已切换，未将旧会话消息写入新客户；已入队的数据保留。");
+        const batch=[];let bytes=0;
+        const retryChanges=[];
+        while(offset<messages.length && batch.length<100 && bytes<2*1024*1024) {
+          const message=JSON.parse(JSON.stringify(messages[offset++]));
+          let incomplete=false;
+          if(backupConfig.includeAttachments)for(const attachment of message.attachments || [])if(attachment.type==="image"){
+            try {Object.assign(attachment,await captureImage(message.id,attachment));}
+            catch(error) {attachment.imageStatus="pending";attachment.imageError=String(error.message || "自动下载暂未完成").slice(0,160);}
+            if(attachment.imageStatus==="pending" || attachment.imageStatus==="preview"){
+              incomplete=true;pendingImages++;
+            }
+          }
+          retryChanges.push({message,incomplete});
+          bytes+=JSON.stringify(message).length;batch.push(message);
+        }
+        const checked=await adapter.remoteIdentity();
+        if(checked.accountId!==identity.accountId || checked.chatId!==identity.chatId || (adapter.imageBackupScope?.() || "")!==serviceScope)throw new Error("图片处理期间账号或会话已切换，或服务已切换，未上传到其他客户。");
+        const staged=await adapter.remoteRequest({type:"shardx-backup-stage",...identity,capturedAt,messages:batch},90000);
         if (!staged.ok || staged.enabled===false) throw new Error(staged.error || "备份队列写入失败");
+        if(backupConfig.includeAttachments){
+          for(const {message,incomplete} of retryChanges){
+            if(!incomplete){retries.delete(message.id);continue;}
+            const retry=JSON.parse(JSON.stringify(message));
+            for(const attachment of retry.attachments || [])delete attachment.imageBase64;
+            retries.set(message.id,{at:retries.get(message.id)?.at || Date.now(),message:retry});
+          }
+          const retained=[];let retryBytes=0;
+          for(const item of [...retries.values()].reverse()){
+            const size=JSON.stringify(item).length;
+            if(retained.length>=100 || retryBytes+size>256*1024)continue;
+            retained.unshift(item);retryBytes+=size;
+          }
+          await chrome.storage.local.set({[retryKey]:retained});
+        }
         backupStatus(staged);
         await checkedRemoteIdentity(identity.accountId);
         const flushed=await remoteCall("shardx-backup-flush");backupStatus(flushed);
         if(flushed.error || flushed.paused)throw new Error(flushed.error || "备份已暂停；已采集消息保留在待上传队列。");
       }
-      if (data.messages.length!==messages.length) {
-        backupMessage+=` · 跳过 ${data.messages.length-messages.length} 条无稳定 ID 的消息`;paintSettings();
+      const skipped=data.messages.filter(item=>!item.id).length;
+      if (skipped) {
+        backupMessage+=` · 跳过 ${skipped} 条无稳定 ID 的消息`;paintSettings();
       }
+      if(pendingImages){backupMessage+=` · ${pendingImages} 张图片正在自动下载 / 等待补采，无需逐张打开`;paintSettings();}
+    }
+    async function captureImage(id,attachment) {
+      const result=adapter.captureChatImage?await adapter.captureChatImage(id,attachment):await globalThis.ShardXChatImages.capture(document,id,attachment);
+      const preview=result.captureSource!=="message-file" && Math.max(Number(result.sourceWidth),Number(result.sourceHeight))<800;
+      return {...result,imageError:result.imageError || "",imageStatus:preview?"preview":"stored"};
+    }
+    async function imageExport(data,options) {
+      const output=JSON.parse(JSON.stringify(data));let bytes=0;
+      for(const message of visibleMessages(output,options))for(const attachment of options.fields.attachments?message.attachments || []:[]) {
+        if(attachment.type!=="image")continue;
+        let image;
+        if(remoteSnapshot && attachment.mediaId) {
+          const result=await remoteCall("shardx-backup-image",{chatId:loadedChat,messageId:message.id,mediaId:attachment.mediaId});
+          image=result.image;
+        } else if(!remoteSnapshot) {
+          const captured=await captureImage(message.id,attachment);
+          image={base64:captured.imageBase64,mimeType:captured.mimeType};
+        } else continue;
+        bytes+=image.base64.length;
+        if(bytes>64*1024*1024)throw Error("图片导出超过 64 MiB，请缩小消息范围后分批导出。");
+        attachment.imageData=`data:${image.mimeType};base64,${image.base64}`;
+      }
+      return output;
     }
     async function autoBackup() {
       if (!backupConfig.enabled || !backupConfig.autoBackup || !adapter.remoteReady?.() || backupBusy || Date.now()-lastAuto<backupConfig.intervalSeconds*1000) return;
@@ -645,7 +722,9 @@ function toText(data) {
           await copyText(toText(data));
           setStatus(`已复制 ${data.messageCount} 条消息。`);
         } else {
-          downloadExport(snapshot, options, action);
+          const version=snapshotVersion, data=action==="json"?await imageExport(snapshot,options):snapshot;
+          if(version!==snapshotVersion || (!remoteSnapshot && conversationKey!==conversation()))throw Error("会话已切换，请重新导出。");
+          downloadExport(data, options, action);
           setStatus(`已请求下载 ${action.toUpperCase()}，共 ${data.messageCount} 条消息，请查看浏览器下载列表。`);
         }
       } catch (error) { setStatus(error.message || "操作失败，请重试。", "error"); }

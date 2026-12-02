@@ -38,7 +38,11 @@ function channelError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 async function request(route, unread = 0) {
-  const settings = globalThis.SHARDX_NOTIFICATION_SETTINGS;
+  // Settings scripts can be cached across browser/launcher restarts. Never use
+  // a cached ephemeral port or token for the local delivery channel.
+  const config = await fetch(chrome.runtime.getURL("connection.json"), { cache: "no-store" });
+  if (!config.ok) throw channelError("not_configured", "提醒连接配置读取失败。" + RECONNECT_HELP);
+  const settings = await config.json();
   if (!settings?.enabled) throw channelError("not_configured", "提醒连接尚未配置。" + RECONNECT_HELP);
   let response;
   try {

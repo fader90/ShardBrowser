@@ -6,7 +6,7 @@ const test = require('node:test');
 const directory = process.env.NIUNIU_NOTIFICATION_BRIDGE_DIR || path.resolve(__dirname, '../../src-tauri/browser-extension/shardx-notification-bridge');
 const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'));
 test('manifest grants required system toast and background tab visibility capabilities', () => {
-  assert.equal(manifest.version, '1.2.1');
+  assert.equal(manifest.version, '1.2.2');
   assert.ok(manifest.permissions.includes('notifications'));
   assert.ok(manifest.permissions.includes('tabs'));
   assert.ok(manifest.host_permissions.includes('https://web.whatsapp.com/*'));
@@ -27,6 +27,7 @@ function harness(initial = {}) {
   let notificationError = null;
   let browserTabs = [];
   let notificationClicked;
+  let connection = { enabled: true, systemNotifications: true, port: 1234, profileId: 'one', token: 'private-token' };
   const chrome = {
     runtime: { id: 'extension-id', getURL: value => `chrome-extension://extension-id/${value}`, getManifest: () => ({ version: manifest.version }), reload: () => reloads++, onMessage: { addListener: fn => message = fn } },
     storage: { session: { get: async () => structuredClone(stored), set: async value => Object.assign(stored, structuredClone(value)) } },
@@ -40,6 +41,7 @@ function harness(initial = {}) {
     Date: class extends Date { static now() { return now; } },
     SHARDX_NOTIFICATION_SETTINGS: { enabled: true, systemNotifications: true, port: 1234, profileId: 'one', token: 'private-token' },
     fetch: async (url, options = {}) => {
+      if (url.endsWith('/connection.json')) return { ok: true, json: async () => structuredClone(connection) };
       if (url.startsWith('chrome-extension://')) return { ok: true, text: async () => bundleVersion };
       if (fail) throw new TypeError('Failed to fetch');
       const body = JSON.parse(options.body);
@@ -58,10 +60,21 @@ function harness(initial = {}) {
     responseStatus: value => responseStatus = value, nativeError: value => nativeError = value, notificationPermission: value => notificationPermission = value,
     notificationError: value => notificationError = value, setTabs: value => browserTabs = structuredClone(value), heartbeat: () => alarm({ name: 'shardx-notification-heartbeat' }), notificationClick: () => notificationClicked(),
     bundleVersion: value => bundleVersion = value, reloads: () => reloads, createdAlarms, idle: () => new Promise(resolve => setImmediate(() => setImmediate(resolve))),
+    connection: value => connection = { ...connection, ...value },
     updateCheck: () => alarm({ name: 'shardx-extension-update-check' }),
     expire: () => alarm({ name: 'shardx-unread-test-end' }), removed: id => removed(id), updated: (id, value) => updated(id, value), click: () => clicked() };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
+test('each delivery reads the current launch connection rather than cached script credentials', async () => {
+  const h = harness();
+  await h.idle();
+  h.connection({ port: 5432, token: 'new-runtime-token' });
+  await h.report(5);
+  const request = h.sent.findLast(item => item.url?.endsWith('/unread'));
+  assert.equal(request.url, 'http://127.0.0.1:5432/notification/unread');
+  assert.equal(request.body.token, 'new-runtime-token');
+  assert.equal(request.body.unread, 5);
+});
 test('updated unpacked bundle reloads itself without chrome://extensions interaction', async () => {
   const h = harness();
   await tick();

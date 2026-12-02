@@ -1,0 +1,21 @@
+.account-editor { margin-top:20px; border-top:1px solid var(--color-stroke-soft-200,#d8d9df); padding-top:16px; }
+.account-editor header,.account-editor header>div:last-child,.account-card footer,.account-totp>div { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.account-editor header { justify-content:space-between; margin-bottom:12px; }
+.account-editor h3 { margin:0; font-size:14px; font-weight:650; }
+.account-editor p { margin:4px 0; font-size:12px; color:var(--color-text-sub-600,#72747b); }
+.account-editor button,.account-editor select,.account-field input { border:1px solid var(--color-stroke-soft-200,#d1d3db); border-radius:8px; background:var(--color-bg-white-0,white); color:inherit; padding:7px 10px; font:inherit; font-size:12px; }
+.account-editor button { cursor:pointer; }
+.account-card { min-width:0; border:1px solid var(--color-stroke-soft-200,#d1d3db); border-radius:12px; padding:12px; margin-bottom:10px; }
+.account-card legend { padding:0 6px; font-size:12px; font-weight:600; }
+.account-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 16px; }
+.account-field { display:flex; flex-direction:column; gap:5px; font-size:12px; min-width:0; }
+.account-field input { width:100%; box-sizing:border-box; }
+.account-card footer { justify-content:space-between; margin-top:10px; font-size:12px; }
+.account-card footer label { display:flex; align-items:center; gap:6px; }
+.account-totp { padding-top:10px; display:grid; gap:8px; }
+.account-totp output { font:600 20px ui-monospace,monospace; letter-spacing:3px; }
+.account-totp small { color:var(--color-text-sub-600,#72747b); }
+.account-totp .account-field { max-width:220px; }
+.account-error { color:#c52d3a!important; overflow-wrap:anywhere; }
+.account-editor :focus-visible,.account-field input:focus-visible { outline:3px solid #007aff66; outline-offset:2px; }
+@media(max-width:800px) { .account-fields { grid-template-columns:1fr; } }

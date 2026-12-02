@@ -16,13 +16,18 @@ test("layout restoration rejects account data, invalid fields and out-of-range w
     profileId: "not-layout", token: "not-layout", focus: true, footer: null,
   });
   assert.equal(restored.accounts, false);
-  assert.equal(restored.inspector, true);
+  assert.equal(restored.inspector, defaultWorkspaceLayout.inspector);
   assert.equal(restored.accountWidth, 420);
   assert.equal(restored.inspectorWidth, 240);
-  assert.equal(restored.footer, true);
+  assert.equal(restored.footer, false);
   assert.deepEqual(Object.keys(restored), Object.keys(defaultWorkspaceLayout));
   assert.deepEqual(parseWorkspaceLayout(null), defaultWorkspaceLayout);
   assert.equal(parseWorkspaceLayout({ accountWidth: NaN }).accountWidth, 252);
+});
+
+test("new workspaces reserve width for websites and still restore an explicitly opened inspector", () => {
+  assert.equal(parseWorkspaceLayout(null).inspector, false);
+  assert.equal(parseWorkspaceLayout({ inspector: true }).inspector, true);
 });
 
 test("a response for a previous account is rejected after switching or unmounting", () => {
@@ -33,4 +38,11 @@ test("a response for a previous account is rejected after switching or unmountin
   assert.equal(gate.current(accountB), true);
   gate.cancel();
   assert.equal(gate.current(accountB), false);
+});
+
+ test("default workspace shows management navigation only and reset preserves account access", () => {
+  assert.deepEqual(defaultWorkspaceLayout, { accounts: true, inspector: false, header: false,
+    footer: false, navigation: true, accountWidth: 252, inspectorWidth: 300 });
+  assert.equal(parseWorkspaceLayout({ header: true, footer: true }).header, true);
+  assert.equal(parseWorkspaceLayout({ header: true, footer: true }).footer, true);
 });

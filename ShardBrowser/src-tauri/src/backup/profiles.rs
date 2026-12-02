@@ -62,9 +62,10 @@ impl Contents {
         );
         stored.meta.id = id.clone();
         // Older editors wrote "" when no library entry was selected. Treat
-        // only that sentinel as absent, preserving inline fingerprint data
-        // and strict path validation for every nonempty dependency ID.
+        // only that sentinel as absent while retaining strict validation for
+        // every nonempty dependency ID.
         stored.meta.proxy_id = stored.meta.proxy_id.filter(|id| !id.is_empty());
+        stored.meta.extensions.retain(|id| !id.is_empty());
         stored.meta.gpu_preset_id = stored.meta.gpu_preset_id.filter(|id| !id.is_empty());
         if let Some(id) = &stored.meta.proxy_id {
             safe_id(id)?;
@@ -263,9 +264,13 @@ pub fn export_profiles(path: &Path, ids: &[String]) -> Result<u64> {
 
 fn retain_exportable_extensions(stored: &mut StoredProfile, data: &Path) -> Result<()> {
     // The picker and launcher omit deleted library entries. Remove those
-    // stale bindings from the transfer copy only, never from the source profile.
+    // stale or empty bindings from the transfer copy only, never from the
+    // source profile.
     let mut extensions = Vec::new();
     for id in &stored.meta.extensions {
+        if id.is_empty() {
+            continue;
+        }
         safe_id(id)?;
         let directory = data.join("extensions").join(id);
         reject_symlink_destination(data, &directory)?;

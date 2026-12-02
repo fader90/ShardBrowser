@@ -23,6 +23,7 @@
     self.window.contentView = self.webview;
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self.webview];
+    [NSApp activateIgnoringOtherApps:YES];
     NSURL *url = [NSURL fileURLWithPath:self.page];
     [self.webview loadFileURL:url allowingReadAccessToURL:[url URLByDeletingLastPathComponent]];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
