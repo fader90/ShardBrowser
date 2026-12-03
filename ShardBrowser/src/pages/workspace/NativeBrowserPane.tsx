@@ -12,6 +12,7 @@ import { WebsiteShortcuts, WebsiteMark } from "./WebsiteShortcuts";
 
 import { orderedShortcuts, useWebsiteShortcuts } from "./websiteShortcutsModel";
 import { pageLatencyHue, type PageLatency } from "./pageLatency";
+import { createNativeViewportQueue } from "./nativeViewport";
 
 type NativeSource = { profileId: string; viewId: string; session: string; ready: boolean; targetId: string | null };
 type BrowserTab = { id: string; title: string; url: string };
@@ -89,6 +90,8 @@ export const NativeBrowserPane = memo(function NativeBrowserPane({ profileId, su
   const [siteAddress, setSiteAddress] = useState("");
   const [editingAddress, setEditingAddress] = useState(false);
   const [error, setError] = useState("");
+  const [viewportError, setViewportError] = useState("");
+  const [pollError, setPollError] = useState("");
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
   const [latency, setLatency] = useState<{ key: string; sample: PageLatency } | null>(null);
@@ -200,7 +203,10 @@ export const NativeBrowserPane = memo(function NativeBrowserPane({ profileId, su
     return () => { cancelled = true; clearTimeout(timer); };
   }, [toolsOpen, ready, binding, activeTab?.id, activeTab?.url, foreground]);
 
-  useEffect(() => { setBusy(false); setError(""); setEditingAddress(false); setSiteAddress(""); }, [binding]);
+  useEffect(() => {
+    setBusy(false); setError(""); setViewportError(""); setPollError("");
+    setEditingAddress(false); setSiteAddress("");
+  }, [binding]);
 
   useEffect(() => {
     if (!foreground || !binding || !ready || suspended) return;
@@ -230,10 +236,13 @@ export const NativeBrowserPane = memo(function NativeBrowserPane({ profileId, su
       let delay = 1000;
       try {
         const next = await invoke<NativeState>("workspace_native_state");
-        if (!cancelled && document.visibilityState === "visible") updateState(next);
+        if (!cancelled && document.visibilityState === "visible") {
+          updateState(next);
+          setPollError("");
+        }
       } catch (cause) {
         delay = 1500;
-        if (!cancelled && document.visibilityState === "visible") setError(String(cause));
+        if (!cancelled && document.visibilityState === "visible") setPollError(String(cause));
       } finally {
         polling = false;
         if (!cancelled && document.visibilityState === "visible") timer = setTimeout(poll, delay);
@@ -280,38 +289,22 @@ export const NativeBrowserPane = memo(function NativeBrowserPane({ profileId, su
     const element = viewport.current;
     if (!element || !binding) return;
     let frame = 0, cancelled = false;
-    let lastBounds = "";
-    let sending = false;
     let covered = false, capturePending = false, previewReady = false;
     let previewTarget: string | undefined;
     let previewEpoch = 0;
     let captureTimer: ReturnType<typeof setTimeout> | undefined;
     type Bounds = { binding: NonNullable<typeof binding>; x: number; y: number; width: number; height: number; visible: boolean };
     let lastGeometry = { x: 0, y: 0, width: 0, height: 0 };
-    let pending: Bounds | null = null;
-    const flush = async () => {
-      if (sending || cancelled) return;
-      sending = true;
-      try {
-        while (pending && !cancelled) {
-          const next = pending;
-          pending = null;
-          await invoke("workspace_native_bounds", next);
-        }
-      } catch (cause) {
-        lastBounds = "";
-        if (!cancelled) setError(String(cause));
-      } finally { sending = false; }
-    };
+    const frames = createNativeViewportQueue<Bounds>({
+      send: next => invoke("workspace_native_bounds", next),
+      onError: cause => { if (!cancelled) setViewportError(String(cause)); },
+      onRecovered: () => { if (!cancelled) setViewportError(""); },
+    });
     const submitBounds = (next: Bounds) => {
       if (next.width >= 64 && next.height >= 64) {
         lastGeometry = { x: next.x, y: next.y, width: next.width, height: next.height };
       }
-      const key = JSON.stringify(next);
-      if (lastBounds === key) return;
-      lastBounds = key;
-      pending = next;
-      void flush();
+      frames.submit(next);
     };
     const update = () => {
       cancelAnimationFrame(frame);
@@ -413,7 +406,7 @@ export const NativeBrowserPane = memo(function NativeBrowserPane({ profileId, su
     return () => {
       refreshBounds.current = null;
       clearTimeout(captureTimer);
-      cancelled = true; pending = null; cancelAnimationFrame(frame); resize.disconnect(); modal.disconnect();
+      cancelled = true; frames.dispose(); cancelAnimationFrame(frame); resize.disconnect(); modal.disconnect();
       window.removeEventListener("resize", update); window.removeEventListener("scroll", update, true);
       document.removeEventListener("visibilitychange", update);
       void invoke("workspace_native_bounds", { binding, x: 0, y: 0, width: 0, height: 0, visible: false }).catch(() => {});
@@ -493,7 +486,7 @@ export const NativeBrowserPane = memo(function NativeBrowserPane({ profileId, su
         spellCheck={false} autoCapitalize="off" autoComplete="off" />
       <button type="submit" disabled={busy || !ready}>{t("workspace.browser.go")}</button>
     </form></>}
-    {error && <p role="alert" className="ws-error">{error}</p>}
+    {(error || viewportError || pollError) && <p role="alert" className="ws-error">{error || viewportError || pollError}</p>}
     <div className="ws-native-body">
       {!serviceRailHost && serviceRail}
       {showSitePicker && <section className="ws-site-picker" aria-label={t("workspace.browser.sitePicker.title")}>

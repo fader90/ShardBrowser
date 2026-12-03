@@ -62,7 +62,7 @@ test('complete content script boots with manifest helpers and handles a real mut
  w.addEventListener('error',e=>{errors.push(e.error?.message||e.message);e.preventDefault()});
  w.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};
  w.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});
- w.chrome={runtime:{id:'fixture',onMessage:{addListener(){}},sendMessage:(value,cb)=>{const r={ok:true,version:'1.8.5',scriptVersion:'1.8.5',data:{}};cb?.(r);return Promise.resolve(r)},getURL:p=>p},storage:{onChanged:{addListener(){}},local:{get:async()=>({}),set:async()=>{}}}};
+ w.chrome={runtime:{id:'fixture',onMessage:{addListener(){}},sendMessage:(value,cb)=>{const r={ok:true,version:code.source.match(/ASSISTANT_VERSION = "([^"]+)"/)[1],scriptVersion:code.source.match(/ASSISTANT_VERSION = "([^"]+)"/)[1],data:{}};cb?.(r);return Promise.resolve(r)},getURL:p=>p},storage:{onChanged:{addListener(){}},local:{get:async()=>({}),set:async()=>{}}}};
  w.fetch=async()=>({ok:false,status:503,json:async()=>({})});w.setInterval=()=>1;
  try {
   const base=new URL('../../src-tauri/browser-extension/shardx-web-assistant/',import.meta.url);
@@ -79,7 +79,7 @@ test('complete content script boots with manifest helpers and handles a real mut
 });
 test('hidden scan preserves translation/AI and statistics while skipping visual decoration',()=>{
  const calls=[],node={};
- const context={document:{hidden:true,querySelector:()=>({})},runtimeState:{invalidated:false},readJson:()=>{},messageText:()=> 'incoming text',
+ const context={conversationPositionController:null,document:{hidden:true,querySelector:()=>({})},runtimeState:{invalidated:false},readJson:()=>{},messageText:()=> 'incoming text',
  currentConversation:()=>({key:'chat:fixture'}),updateAutoTranslationConversation:()=>true,findMessageNodes:()=>[node],
  lastConversationKey:'',lastPaintedConversationKey:'',autoTranslationConversationGeneration:1,autoTranslatedNodes:new WeakMap(),autoTranslationQueued:new WeakSet(),autoTranslationRetries:new WeakMap(),autoTranslationQueue:[],
  translationEnabled:key=>key==='autoIncoming',isOutgoingMessage:()=>false,shouldTranslateIncoming:()=>true,messageTranslationKey:()=> 'fixture-message',Date};

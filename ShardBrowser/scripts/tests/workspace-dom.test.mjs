@@ -804,3 +804,79 @@ test("new grouped stopped profiles keep website shortcuts and launch the selecte
     globalThis.__workspaceInvoke = priorInvoke;
   }
 });
+
+test("transient viewport rejection retries unchanged geometry instead of leaving the native page hidden", async () => {
+  globalThis.MutationObserver = dom.window.MutationObserver;
+  const previous = globalThis.__workspaceInvoke;
+  const rectangle = HTMLElement.prototype.getBoundingClientRect;
+  globalThis.ResizeObserver = class { constructor(callback) { this.callback = callback; } observe() { this.callback(); } disconnect() {} };
+  globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
+  globalThis.cancelAnimationFrame = clearTimeout;
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    return this.classList.contains("ws-native-viewport")
+      ? { x: 100, y: 120, width: 800, height: 500, top: 120, left: 100, right: 900, bottom: 620 }
+      : rectangle.call(this);
+  };
+  let visibleAttempts = 0;
+  globalThis.__workspaceInvoke = async (command, args) => {
+    if (command === "workspace_native_state") return {
+      activeId: "ViewportRecovery", sources: [{ profileId: "ViewportRecovery", viewId: "view-recover", session: "session-recover", ready: true, targetId: "target-recover" }],
+      tabs: [{ id: "target-recover", title: "WhatsApp", url: "https://web.whatsapp.com/" }],
+    };
+    if (command === "workspace_native_bounds") {
+      if (args.visible && ++visibleAttempts === 1) throw Error("stale native viewport");
+      return null;
+    }
+    if (command === "workspace_native_action") return null;
+    if (command === "workspace_native_tools" && args.action === "latency") return { url: "https://web.whatsapp.com/", status: "unavailable" };
+    // Passive metadata failure must not clear/hide a viewport error.
+    if (command === "workspace_native_tools") throw Error("metadata not ready");
+    throw Error(command);
+  };
+  const target = document.createElement("div"); document.body.append(target);
+  const nativeRoot = createRoot(target);
+  try {
+    await act(async () => nativeRoot.render(React.createElement(NativeBrowserPane, { profileId: "ViewportRecovery", suspended: false })));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
+    assert.match(target.querySelector('[role="alert"]')?.textContent ?? "", /stale native viewport/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    assert.ok(visibleAttempts >= 2, "failed identical viewport must be retried without a resize event");
+    assert.equal(target.querySelector('[role="alert"]'), null, "acknowledged viewport clears only its recovered error");
+  } finally {
+    await act(async () => nativeRoot.unmount()); target.remove();
+    HTMLElement.prototype.getBoundingClientRect = rectangle;
+    globalThis.__workspaceInvoke = previous;
+  }
+});
+
+test("successful state polling clears a prior poll error without requiring a page reload", async () => {
+  globalThis.MutationObserver = dom.window.MutationObserver;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
+  globalThis.cancelAnimationFrame = clearTimeout;
+  const previous = globalThis.__workspaceInvoke;
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  let polls = 0;
+  const snapshot = { activeId: "PollRecovery", sources: [{ profileId: "PollRecovery", viewId: "view-poll", session: "session-poll", ready: true, targetId: "poll" }], tabs: [{ id: "poll", title: "WhatsApp", url: "https://web.whatsapp.com/" }] };
+  globalThis.__workspaceInvoke = async (command, args) => {
+    if (command === "workspace_native_state") {
+      if (!args?.cached && ++polls === 1) throw Error("temporary CDP disconnect");
+      return snapshot;
+    }
+    if (command === "workspace_native_tools" && args.action === "latency") return { url: "https://web.whatsapp.com/", status: "unavailable" };
+    if (command === "workspace_native_tools") throw Error("metadata not ready");
+    if (command === "workspace_native_bounds" || command === "workspace_native_action") return null;
+    throw Error(command);
+  };
+  const target = document.createElement("div"); document.body.append(target);
+  const nativeRoot = createRoot(target);
+  try {
+    await act(async () => nativeRoot.render(React.createElement(NativeBrowserPane, { profileId: "PollRecovery", suspended: false })));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+    assert.match(target.querySelector('[role="alert"]')?.textContent ?? "", /temporary CDP disconnect/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1550)); });
+    assert.ok(polls >= 2);
+    assert.equal(target.querySelector('[role="alert"]'), null);
+  } finally { await act(async () => nativeRoot.unmount()); target.remove(); globalThis.__workspaceInvoke = previous; }
+});

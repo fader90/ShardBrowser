@@ -5,10 +5,11 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.8.5";
+  const ASSISTANT_VERSION = "1.8.11";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
+  let conversationPositionController = null;
   let archivedConversationKey = "";
   let archivedAccountKey = "";
   let archivedIdentityKey = "";
@@ -32,6 +33,7 @@
     translationCache: "shardx.webAssistant.translationCache.v2",
     translationFloatingPosition: "shardx.webAssistant.translationFloatingClockPosition.v2",
     quickScrollPosition: "shardx.webAssistant.quickScrollPosition.v1",
+    conversationPositions: "shardx.webAssistant.conversationPositions.v1",
     voiceResults: "shardx.webAssistant.voiceResults.v1",
     aiResults: "shardx.webAssistant.aiResults.v1",
     aiConfig: "shardx.webAssistant.aiConfig",
@@ -383,6 +385,7 @@
         composeBridgeRequests.delete(id);
         request.reject(error);
       }
+      conversationPositionController?.destroy();
       renderRuntimeStatus();
       const composer = findComposer();
       if (composer) composerStatus(composer, message, true);
@@ -1741,13 +1744,23 @@
     return item;
   }
 
+  function readPageSyncIdentity() {
+    if (readPageSyncIdentity.pending) return readPageSyncIdentity.pending;
+    const pending = callComposeBridge("get-sync-identity");
+    readPageSyncIdentity.pending = pending;
+    pending.finally(() => {
+      if (readPageSyncIdentity.pending === pending) readPageSyncIdentity.pending = null;
+    }).catch(() => {});
+    return pending;
+  }
+
   async function refreshSyncIdentity() {
     if(refreshSyncIdentity.pending)return refreshSyncIdentity.pending;
     const pending=(async()=>{
       const main = document.querySelector("#main");
       const before = nativeTitleText(conversationHeaderTitleElement(main));
       let result;
-      try {result = await callComposeBridge("get-sync-identity");}
+      try {result = await readPageSyncIdentity();}
       catch(error){remoteSync.ready=false;remoteSync.activeId="";remoteSync.identityError=error.message;throw error;}
       const account = canonicalSyncJid(result.accountId);
       if (!/^\d+@(c\.us|lid)$/.test(account)) {remoteSync.ready=false;remoteSync.activeId="";remoteSync.identityError="尚未识别登录账号，正在重试";throw new Error("尚未识别登录账号，暂停同步。");}
@@ -1857,9 +1870,16 @@
   }
 
   async function runRemoteSync(choice) {
-    if (!remoteSync.enabled) return;
+    if (!remoteSync.enabled || (typeof runtimeState !== "undefined" && runtimeState.invalidated)) return;
+    if (globalThis.navigator?.onLine === false) {
+      remoteSync.status = "网络离线，已暂停同步；本地资料和待同步修改已保留";
+      updateSyncStatus();
+      return;
+    }
+    if (!choice && Date.now() < (remoteSync.retryAt || 0)) return;
     if (remoteSync.busy) {remoteSync.rerun=true;return;}
     remoteSync.busy = true;
+    let syncFailed = false;
     let changes = [];
     let owner="",serviceUrl="";
     try {
@@ -1879,6 +1899,8 @@
       if (!remoteSync.enabled || remoteSync.accountId !== account || remoteSync.url!==serviceUrl) return;
       applyRemoteSnapshot(result);
       remoteSync.lastError=result.error || result.backup?.error || "";
+      syncFailed = Boolean(remoteSync.lastError);
+      if (!syncFailed) { remoteSync.failures = 0; remoteSync.retryAt = 0; }
       if (!result.error && result.initialized) remoteSync.tokenVerifiedAt = Date.now();
       chatExporter.backupStatus(result.backup);
       remoteSync.status = result.error || (result.conflicts?.length ? `有 ${result.conflicts.length} 条冲突，请选择保留版本` : `已同步 · 待上传 ${result.pending || 0} 条 · ${result.effective?.stale ? "热配置无效，沿用上一版本" : "配置已更新"}`);
@@ -1890,10 +1912,44 @@
         for (const change of changes) if (!remoteSync.dirty?.[change.key]) (remoteSync.dirty ||= {})[change.key] = change;
       remoteSync.status = error.message;
       remoteSync.lastError=error.message;
+      syncFailed = true;
     } finally {
+      if (syncFailed) {
+        remoteSync.failures = Math.min((remoteSync.failures || 0) + 1, 5);
+        remoteSync.retryAt = Date.now() + Math.min(60000, 5000 * (2 ** (remoteSync.failures - 1)));
+      }
       remoteSync.busy = false;updateSyncStatus();
-      if(remoteSync.rerun && remoteSync.enabled){remoteSync.rerun=false;clearTimeout(remoteSync.timer);remoteSync.timer=setTimeout(()=>runRemoteSync(),1000);}
+      if(remoteSync.rerun && remoteSync.enabled){
+        remoteSync.rerun=false;clearTimeout(remoteSync.timer);
+        if (globalThis.navigator?.onLine !== false && (typeof runtimeState === "undefined" || !runtimeState.invalidated)) {
+          remoteSync.timer=setTimeout(()=>runRemoteSync(),Math.max(1000,(remoteSync.retryAt || 0)-Date.now()));
+        }
+      }
     }
+  }
+
+  function handleConnectionChange() {
+    if (runtimeState.invalidated) return;
+    clearTimeout(remoteSync.timer);
+    remoteSync.timer = null;
+    remoteSync.rerun = false;
+    if (globalThis.navigator?.onLine === false) {
+      // Do not discard a verified account, cached contacts or the durable outbox
+      // just because the transport went away. Local reading/editing still works.
+      remoteSync.status = "网络离线，已暂停同步；本地资料和待同步修改已保留";
+      updateSyncStatus();
+      renderConnectionLights();
+      return;
+    }
+    remoteSync.failures = 0;
+    remoteSync.retryAt = 0;
+    scheduleScan(0);
+    // Reconnecting fifteen profiles must not wake every remote service at once.
+    remoteSync.timer = setTimeout(() => {
+      remoteSync.timer = null;
+      runRemoteSync();
+      refreshConnectionLights();
+    }, 250 + Math.floor(Math.random() * 1000));
   }
 
   async function initializeRemoteSync() {
@@ -1915,7 +1971,8 @@
       scanContactList();
     }
     setInterval(()=>runRemoteSync(),5000);
-    window.addEventListener("online",()=>runRemoteSync());
+    window.addEventListener("online",()=>handleConnectionChange());
+    window.addEventListener("offline",()=>handleConnectionChange());
   }
 
   function startAutoBackupScheduler() {
@@ -3318,15 +3375,16 @@
     const labels = {translation:"普通翻译",ai:"AI 翻译",sync:"资料 / 聊天"};
     target.innerHTML = ["translation","ai","sync"].map(key => {
       const item = connectionStatusItems.find(value => value.key === key);
-      const status = runtimeState.invalidated ? "error" : item?.routingError ? "pending" : item?.status || "pending";
+      const offline = globalThis.navigator?.onLine === false;
+      const status = runtimeState.invalidated || offline ? "error" : item?.routingError ? "pending" : item?.status || "pending";
       const state = status === "ok" ? "ok" : status === "error" ? "error" : ["direct","disabled"].includes(status) ? "disabled" : "pending";
       const route = item?.mode === "direct" ? "扩展直连" : item?.location === "local" ? "本地" : item ? "远程" : "检测中";
-      const text = item?.routingError ? "后台设置待应用" : {ok:"连接可用",error:"连接失败",direct:"直连接口",disabled:"未启用",unconfigured:"待配置",pending:"正在检测"}[status] || "待检测";
+      const text = offline ? "网络离线" : item?.routingError ? "后台设置待应用" : {ok:"连接可用",error:"连接失败",direct:"直连接口",disabled:"未启用",unconfigured:"待配置",pending:"正在检测"}[status] || "待检测";
       return `<span class="connection-lamp" data-state="${state}" title="${escapeHtml(`${labels[key]} · ${route} · ${text} · ${item?.url || ""} ${item?.routingError || ""}`)}"><i aria-hidden="true"></i>${labels[key]} · ${route} · ${text}</span>`;
     }).join("");
   }
   async function refreshConnectionLights() {
-    if (connectionStatusBusy || runtimeState.invalidated) return;
+    if (connectionStatusBusy || runtimeState.invalidated || globalThis.navigator?.onLine === false) return;
     connectionStatusBusy = true;
     renderConnectionLights();
     try {
@@ -5470,7 +5528,7 @@
   let autoAiRunning=false;
   const autoAiState=new WeakMap();
   function scanAutoAi(messages) {
-    if(autoAiRunning || (!aiConfig.autoTranslateIncoming && !aiConfig.autoTranslateOutgoing)) return;
+    if(globalThis.navigator?.onLine === false || autoAiRunning || (!aiConfig.autoTranslateIncoming && !aiConfig.autoTranslateOutgoing)) return;
     if (aiConfig.requestMode !== "docker" && remoteSync.enabled && (!remoteSync.ready || !remoteSync.accountId)) return;
     const key=JSON.stringify([aiConfig.sourceLanguage,aiConfig.targetLanguage,aiConfig.outgoingTargetLanguage,aiConfig.model,aiConfig.rolePrompt,aiConfig.translationPrompt,aiConfig.samples,aiConfig.contextMessageCount,aiConfig.outgoingSelector]);
     const node=messages.find(item=>{
@@ -5726,7 +5784,7 @@
     scheduleTranslationCacheMaintenance();
     const entries = readJson(STORAGE.translationCache, {});
     const found = translationCacheItem(entries, source, target, text, node);
-    if (!found?.item?.value) return "";
+    if (!found?.item?.value || !translationResultMatchesTarget(found.item.value, target, text)) return "";
     const item = found.item;
     const ttlMs = Math.max(1, Math.min(365, Number(translationConfig.cacheTtlDays) || 15)) * 86400000;
     if (Date.now() - Number(item.createdAt || 0) > ttlMs) return "";
@@ -5740,11 +5798,12 @@
   }
 
   function writeTranslationCache(source, target, text, value, node = null, storageKey = stableTranslationCacheKey(source, target, text, node)) {
-    if (!translationConfig.cacheEnabled || !value) return;
+    if (!translationConfig.cacheEnabled || !value || !translationResultMatchesTarget(value, target, text)) return;
     const entries = readJson(STORAGE.translationCache, {});
     const previous = entries[storageKey];
     const ttlMs = Math.max(1, Math.min(365, Number(translationConfig.cacheTtlDays) || 15)) * 86400000;
-    if (previous?.persistent && previous.value && Date.now() - Number(previous.createdAt || 0) <= ttlMs) return;
+    if (previous?.persistent && previous.value && translationResultMatchesTarget(previous.value, target, text)
+      && Date.now() - Number(previous.createdAt || 0) <= ttlMs) return;
     entries[storageKey] = { createdAt: Date.now(), persistent: true, value: String(value) };
     const retained = Object.entries(entries)
       .filter(([, item]) => item?.value && Date.now() - Number(item.createdAt || 0) <= ttlMs)
@@ -5786,8 +5845,8 @@
   }
 
   function shouldTranslateDraft(text) {
-    return textMatchesLanguage(text, translationConfig.outgoingSource)
-      && translationConfig.outgoingSource !== translationConfig.outgoingTarget;
+    return Boolean(String(text || "").trim())
+      && !translationResultMatchesTarget(text, translationConfig.outgoingTarget);
   }
 
   function messageTranslationKey(node) {
@@ -6022,14 +6081,8 @@
     return translationConfig.outgoingSource;
   }
 
-  function translationResultMatchesTarget(text, target) {
-    const value = String(text || "").trim();
-    if (!value) return false;
-    if (target === "zh-CN" || target === "zh-TW") {
-      return /[\u3400-\u9fff]/.test(value)
-        || !/[A-Za-zÀ-ɏ\u0400-\u052f\u3040-\u30ff\uac00-\ud7af]/.test(value);
-    }
-    return true;
+  function translationResultMatchesTarget(text, target, sourceText = "") {
+    return Boolean(globalThis.ShardXTranslationGuard?.matches(text, target, sourceText));
   }
 
   function isTranslationError(text) {
@@ -6041,7 +6094,7 @@
       throw new Error("消息超过翻译服务单次长度限制，原文未发送。");
     }
     const cached = readTranslationCache(source, target, text, node);
-    if (cached) return cached;
+    if (cached && translationResultMatchesTarget(cached, target, text)) return cached;
     const storageKey = stableTranslationCacheKey(source, target, text, node);
     const existing = messageTranslationInflight.get(storageKey);
     if (existing) return existing;
@@ -6065,7 +6118,7 @@
           enabled: translationConfig.cacheEnabled,
           ttlDays: translationConfig.cacheTtlDays,
         },
-      });
+      }, 120000);
       if (!response?.ok || !response.result || isTranslationError(response.result)) {
         throw new Error(response?.error || copy.serviceUnavailable);
       }
@@ -6074,8 +6127,8 @@
         clientDurationMs: Math.round(performance.now() - startedAt),
         server: response.server,
       });
-      if (!translationResultMatchesTarget(response.result, target)) {
-        throw new Error(`翻译服务未返回有效${languageLabel(target)}译文，原文未发送。`);
+      if (!translationResultMatchesTarget(response.result, target, text)) {
+        throw new Error(`翻译服务未返回有效${languageLabel(target)}译文或关键术语与原文不匹配，原文未发送。`);
       }
       writeTranslationCache(source, target, text, response.result, node, storageKey);
       return response.result;
@@ -6089,17 +6142,28 @@
         reject(invalidateExtension(runtimeState.error));
         return;
       }
+      const requiresNetwork = ["shardx-translate", "shardx-ai", "shardx-ai-models",
+        "shardx-ai-test", "shardx-test-translation-service", "shardx-connection-status",
+        "shardx-sync-run", "shardx-backup-read", "shardx-backup-match"].includes(message.type);
+      const offlineError = () => new Error("网络离线，请恢复连接后重试；原文和本地修改已保留。");
+      if (requiresNetwork && globalThis.navigator?.onLine === false) {
+        reject(offlineError());
+        return;
+      }
       let settled = false;
       let timer;
+      const onOffline = () => finish(offlineError());
       const finish = (error, response) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (requiresNetwork) window.removeEventListener("offline", onOffline);
         pendingExtensionRequests.delete(finish);
         if (error) reject(error);
         else resolve(response);
       };
       pendingExtensionRequests.add(finish);
+      if (requiresNetwork) window.addEventListener("offline", onOffline, { once: true });
       timer = setTimeout(() => finish(new Error("扩展后台响应超时，请重试，原文未发送。")), timeoutMs);
       try {
         runtime.sendMessage(message, (response) => {
@@ -6129,6 +6193,18 @@
   }
 
   function composerText(composer) {
+    if (composer?.getAttribute?.("data-lexical-editor") === "true") {
+      const blocks = [...composer.childNodes];
+      if (blocks.length && blocks.every(node => node.nodeType === 1 && node.tagName === "P")) {
+        // Chromium innerText includes CSS paragraph gaps as extra newlines.
+        // Read Lexical's document structure so bridge writes and final checks
+        // compare the same text, without ignoring meaningful user edits.
+        const readNode = node => node.nodeType === 3 ? node.nodeValue
+          : node.nodeName === "BR" ? "\n" : [...node.childNodes].map(readNode).join("");
+        return blocks.map(block => block.childNodes.length === 1 && block.firstChild.nodeName === "BR"
+          ? "" : readNode(block)).join("\n").replace(/\r\n?/g, "\n").trim();
+      }
+    }
     return String(composer?.value ?? composer?.innerText ?? composer?.textContent ?? "")
       .replace(/\r\n?/g, "\n").trim();
   }
@@ -7154,7 +7230,12 @@
       && stableTranslationCacheKey(source, firstTarget, original) === previewKey
       && !sendingComposers.has(composer);
     try {
-      if (direction === "first" || !state.firstText || state.firstTranslationKey !== previewKey) {
+      if (direction === "first" || !state.firstText || state.firstTranslationKey !== previewKey
+        || !translationResultMatchesTarget(state.firstText, firstTarget, original)) {
+        state.firstText = "";
+        state.firstTranslationKey = "";
+        state.secondText = "";
+        setComposerInputText(state.secondValue, "");
         setComposerInputText(state.firstValue, "翻译中…", { pending: true });
         const translated = await requestComposerTranslation(original, source, firstTarget);
         if (!stillCurrent()) return;
@@ -7174,6 +7255,7 @@
       setComposerInputText(state.status, "已完成双向翻译，请对比两行中文含义。");
     } catch (error) {
       if (stillCurrent()) {
+        if (!state.firstText) setComposerInputText(state.firstValue, "");
         setComposerInputText(state.status, error.message || "输入翻译失败");
         setComposerInputText(state.secondValue, "");
       }
@@ -7271,10 +7353,16 @@
     if (sendingComposers.has(composer)) return;
     const original = composerText(composer);
     if (!shouldTranslateDraft(original)) return;
+    if (!translationEnabled("translateOnSend")) {
+      composerStatus(composer, "草稿与目标语言不符，已阻止发送；请开启发送前自动翻译。", true);
+      return;
+    }
     const conversationKey = currentConversation().key;
-    const source = translationConfig.outgoingSource, target = translationConfig.outgoingTarget;
+    const configuredSource = translationConfig.outgoingSource, target = translationConfig.outgoingTarget;
+    const source = configuredSource !== target && textMatchesLanguage(original, configuredSource)
+      ? configuredSource : "auto";
     const requestKey = stableTranslationCacheKey(source, target, original);
-    const sameTranslation = () => translationConfig.outgoingSource === source && translationConfig.outgoingTarget === target
+    const sameTranslation = () => translationConfig.outgoingSource === configuredSource && translationConfig.outgoingTarget === target
       && stableTranslationCacheKey(source, target, original) === requestKey;
     const sameDraft = (text) => composer.isConnected && findComposer() === composer
       && currentConversation().key === conversationKey && composerText(composer) === text
@@ -7286,6 +7374,7 @@
     try {
       const translationStartedAt = performance.now();
       const readyPreview = previewState?.sourceText === original && previewState.firstTranslationKey === requestKey
+        && translationResultMatchesTarget(previewState.firstText, target, original)
         ? previewState.firstText : "";
       const translated = String(readyPreview || await fetchTranslation(original, target, source) || "").trim();
       const translationDurationMs = Math.round(performance.now() - translationStartedAt);
@@ -7293,7 +7382,7 @@
         composerStatus(composer, "会话或草稿已变化，已停止发送。", true);
         return;
       }
-      if (!translated || !translationResultMatchesTarget(translated, target)) {
+      if (!translated || !translationResultMatchesTarget(translated, target, original)) {
         throw new Error(`译文未达到${languageLabel(target)}要求，原文未发送。`);
       }
       const composerStartedAt = performance.now();
@@ -7302,7 +7391,7 @@
       if (!sameDraft(translated)) {
         throw new Error("会话或草稿已变化，已停止发送。");
       }
-      if (!translationResultMatchesTarget(composerText(composer), translationConfig.outgoingTarget)) {
+      if (!translationResultMatchesTarget(composerText(composer), translationConfig.outgoingTarget, original)) {
         throw new Error(`译文未达到${languageLabel(translationConfig.outgoingTarget)}要求，原文未发送。`);
       }
       assertExtensionConnected();
@@ -7338,47 +7427,65 @@
   }
 
   function installComposerSendGuards() {
+    const needsGuard = composer => sendingComposers.has(composer) || shouldTranslateDraft(composerText(composer));
+    const requestSend = composer => {
+      if (sendingComposers.has(composer)) return;
+      if (!translationEnabled("translateOnSend")) {
+        composerStatus(composer, "草稿与目标语言不符，已阻止发送；请开启发送前自动翻译。", true);
+        return;
+      }
+      void translateOutgoingAndSend(composer);
+    };
     const interceptPointer = (event) => {
-      if (event.button > 0) return;
+      if (event.button > 0) return true;
       const composer = findComposer();
       const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
       const button = target?.closest?.("button, [role='button'], [data-testid='send'], [data-icon='send']");
-      if (!composer || !button || !isComposerSendButton(button, composer)) return;
-      if (allowNextSendClick.has(composer) || allowNextSendClick.has(button)) return;
-      if (!sendingComposers.has(composer)
-        && !(translationEnabled("translateOnSend") && shouldTranslateDraft(composerText(composer)))) return;
+      if (!composer || !button || !isComposerSendButton(button, composer)) return true;
+      if (!needsGuard(composer)) return true;
+      // A release token is never sufficient on its own: re-read the actual
+      // editor at the final native event boundary as well.
+      if ((allowNextSendClick.has(composer) || allowNextSendClick.has(button))
+        && !shouldTranslateDraft(composerText(composer))) return true;
       event.preventDefault();
       event.stopImmediatePropagation();
       // Pressing/holding/dragging away must not send. Only release-click commits.
-      if (event.type === "click" && !sendingComposers.has(composer)) void translateOutgoingAndSend(composer);
+      if (event.type === "click") requestSend(composer);
+      return true;
     };
 
     const interceptEnter = (event) => {
-      if (event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      if (event.shiftKey) return true;
       const composer = findComposer();
-      if (!composer) return;
+      if (!composer) return true;
       const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
       const button = target?.closest?.("button, [role='button'], [data-testid='send'], [data-icon='send']");
       const onSendButton = button && isComposerSendButton(button, composer);
       if (!(event.key === "Enter" && (target?.closest?.('[contenteditable="true"], textarea') === composer || onSendButton)
-        || event.key === " " && onSendButton)) return;
-      if (!sendingComposers.has(composer)
-        && !(translationEnabled("translateOnSend") && shouldTranslateDraft(composerText(composer)))) return;
+        || event.key === " " && onSendButton)) return true;
+      if (!needsGuard(composer)) return true;
+      if (event.isComposing || event.keyCode === 229) {
+        // Keep the browser's IME commit default, but not WhatsApp's send
+        // handler. A subsequent deliberate Enter sends the committed draft.
+        event.stopImmediatePropagation();
+        return true;
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.type === "keydown" && !event.repeat && !sendingComposers.has(composer)) {
-        void translateOutgoingAndSend(composer);
+        requestSend(composer);
       }
+      return true;
     };
     const intercept = event => {
-      if (event.type === "keydown" || event.type === "keypress") interceptEnter(event);
-      else interceptPointer(event);
+      if (event.type === "keydown" || event.type === "keypress" || event.type === "keyup") return interceptEnter(event);
+      return interceptPointer(event);
     };
     if (globalThis.ShardXComposerSendGuard) {
       globalThis.ShardXComposerSendGuard.connect(intercept);
     } else {
       // Supports an already-open page during a live development repair.
-      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "keydown", "keypress"]) {
+      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "keydown", "keypress", "keyup"]) {
         window.addEventListener(type, intercept, { capture: true, passive: false });
       }
     }
@@ -7407,6 +7514,7 @@
       while (autoTranslationQueue.length) autoTranslationQueued.delete(autoTranslationQueue.shift().node);
       return;
     }
+    if (globalThis.navigator?.onLine === false) return;
     while (autoTranslationQueue.length) {
       const entry = autoTranslationQueue.shift();
       const { node, conversationKey, conversationGeneration } = entry;
@@ -7475,6 +7583,7 @@
   }
 
   function scanMessages() {
+    void conversationPositionController?.refresh();
     if (runtimeState.invalidated) return;
     if (!document.querySelector("#main") && !document.querySelector('[data-testid="chat-list"]')) return;
     // Per-scan lookups avoid repeated storage reads and text clones. Only bounded,
@@ -7491,7 +7600,7 @@
     }
     const conversationKey = currentConversation().key;
     const translationContextReady = updateAutoTranslationConversation(conversationKey);
-    if (!translationContextReady) scheduleScan(AUTO_TRANSLATION_SETTLE_MS);
+    if (conversationKey && !translationContextReady) scheduleScan(AUTO_TRANSLATION_SETTLE_MS);
     const messages = findMessageNodes();
     restoreCachedTranslations(messages, conversationKey, autoTranslationConversationGeneration);
     if (visible) messages.forEach(addMessageAction);
@@ -7506,7 +7615,7 @@
     if (conversationChanged) scheduleContactScan();
     const autoIncoming = translationEnabled("autoIncoming");
     const autoOutgoing = translationEnabled("translateOnSend");
-    if (translationContextReady && (autoIncoming || autoOutgoing)) {
+    if (globalThis.navigator?.onLine !== false && translationContextReady && (autoIncoming || autoOutgoing)) {
       const now = Date.now();
       const queued = messages.slice().reverse()
         .filter((node) => {
@@ -7690,7 +7799,33 @@
     scheduleContactScan();
   }
 
+  function conversationPositionSurface() {
+    const main = document.querySelector("#main");
+    const element = conversationMessageScroller();
+    const name = nativeTitleText(conversationHeaderTitleElement(main));
+    if (!main || !element || !name) return null;
+    const rawId = main.querySelector('[data-id^="true_"], [data-id^="false_"]')?.getAttribute("data-id") || "";
+    const messageJid = canonicalSyncJid(rawId.match(/^(?:true|false)_([^_]+)_/)?.[1]);
+    return { element, token: JSON.stringify([name, messageJid]), name, messageJid };
+  }
+
+  conversationPositionController = window.NiuniuConversationPosition?.create({
+    window, document,
+    getSurface: conversationPositionSurface,
+    resolveContext: async (surface) => {
+      const result = await readPageSyncIdentity();
+      const accountId = canonicalSyncJid(result.accountId);
+      const conversationId = canonicalSyncJid(result.active?.id);
+      if (!/^\d+@(c\.us|lid)$/.test(accountId) || !conversationId) return null;
+      if (surface.messageJid && surface.messageJid !== conversationId) return null;
+      if (!surface.messageJid && normalizeContactKeyPart(result.active?.name) !== normalizeContactKeyPart(surface.name)) return null;
+      return { accountId, conversationId };
+    },
+    read: () => readJson(STORAGE.conversationPositions, { entries: [] }),
+    write: (state) => writeJson(STORAGE.conversationPositions, state),
+  });
   observeWhatsAppRoots();
+  void conversationPositionController?.refresh();
   window.addEventListener("resize", scheduleQuickScrollControls, { passive: true });
   window.addEventListener("resize", scheduleArchivedHistoryToolbarPosition, { passive: true });
   // Let WhatsApp finish mounting its chat shell before the first full message scan.
@@ -7716,10 +7851,11 @@
     if (!runtimeState.invalidated && !extensionRuntime()) invalidateExtension();
     customerQuickController?.refresh();
     if (!runtimeState.invalidated) {
-      if (remoteSync.enabled && !remoteSync.busy) refreshSyncIdentity().catch(()=>{
+      if (navigator.onLine !== false && remoteSync.enabled && !remoteSync.busy) refreshSyncIdentity().catch(()=>{
         remoteSync.ready = false; remoteSync.activeId = ""; remoteSync.status = "登录身份未就绪，已暂停资料同步"; updateSyncStatus();
       });
       observeWhatsAppRoots();
+      void conversationPositionController?.refresh();
       if (Date.now() - lastFallbackScan >= (document.hidden ? 30000 : 10000)) {
         lastFallbackScan = Date.now();
         scheduleScan(0);

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "niuniu · 本地9000",
-  "version": "1.8.5",
+  "version": "1.8.11",
   "description": "本地独立服务 http://10.0.0.22:9000；翻译、AI、资料同步和 VoxCPM2 声音克隆。",
   "permissions": [
     "storage",
@@ -66,6 +66,8 @@
         "audio-codec.js",
         "voxcpm2.js",
         "voice-manager.js",
+        "conversation-position.js",
+        "translation-guard.js",
         "content.js"
       ],
       "run_at": "document_idle",

@@ -447,12 +447,14 @@ pub(super) fn is_ready(source: &Source) -> bool {
     // The discovery worker maintains browser windows. Status polling
     // only validates the current HWNDs; it must not repeat global maintenance
     // for every profile while holding the workspace lock.
-    host.error.is_none() && child_count(&host, source).is_ok()
+    // A transient failure while maintaining another HWND must not hide every
+    // healthy profile. Readiness belongs to this session's current child.
+    child_count(&host, source).is_ok()
 }
 pub(super) fn descriptor(source: &Source) -> Result<Value> {
-    let mut host = native();
-    if let Some(error) = host.error.take() { anyhow::bail!("{error}"); }
-    let count = child_count(&host, source)?;
+    let host = native();
+    let count = child_count(&host, source).with_context(||
+        host.error.clone().unwrap_or_else(|| "native browser view unavailable".into()))?;
     Ok(serde_json::json!({"pid":source.pid,"profile":source.profile_id,"session":source.session,
         "generation":1,"childCount":count,"transport":"windows_native_child"}))
 }
@@ -684,6 +686,15 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
             select(Some(pid)).unwrap();
+            {
+                let mut host = native();
+                host.error = Some("transient resize failure in another profile".into());
+            }
+            assert!(is_ready(&source), "a past maintenance error cannot hide a healthy child");
+            assert_eq!(descriptor(&source).unwrap()["childCount"], 1);
+            let stale_source = Source { session: "expired-session".into(), ..source.clone() };
+            assert!(!is_ready(&stale_source), "stale sessions remain rejected");
+            assert!(descriptor(&stale_source).is_err());
             {
                 let mut host = native();
                 // A busy discovery lock must not block viewport producers.

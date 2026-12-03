@@ -1,30 +1,33 @@
 # 当前安装包与产物目录
 
-核对日期：2026-12-02。以下路径相对于本工作区；目录整理不等于重新执行产品功能验收。
+核对日期：2026-12-03。以下路径相对于本工作区；本次清理不改业务代码或安装包字节。
 
-## 1. 安装包：只从这里取
+## 当前分发入口
 
-| 平台 | 当前路径 | 状态依据 |
-| --- | --- | --- |
-| Windows x64 | [2.1.68-plugin-1.8.5](../artifacts/current/packages/windows/2.1.68-plugin-1.8.5/) | 含后续 N100 聊天滚动优化；[交付记录](../artifacts/history/2026-12-02/n100-chat-scroll-15-20261202/VERIFICATION.txt) |
-| macOS arm64 | [2.1.68-plugin-1.8.5](../artifacts/current/packages/macos/2.1.68-plugin-1.8.5/) | 双端打包阶段生成；未因后续 Windows 修复重建 |
-| 服务端 | [1.6.63 local-9000 修复版](../artifacts/current/packages/services/ai-docker/README.md) | 2026-12-03 同步线上源码；完整 ZIP、SHA256、源码及构建来源；不含真实配置和数据库 |
-| 独立浏览器插件 | [extension](../artifacts/current/packages/extension/) | 原始 local-9000 1.8.5 ZIP、SHA256 和可加载目录 |
+| 平台 | 唯一当前版本目录 |
+| --- | --- |
+| Windows x64 | [2.1.68-plugin-1.8.11-white-screen-fix](../artifacts/current/packages/windows/2.1.68-plugin-1.8.11-white-screen-fix/) |
+| macOS arm64 | [2.1.68-plugin-1.8.11-white-screen-fix](../artifacts/current/packages/macos/2.1.68-plugin-1.8.11-white-screen-fix/) |
+| 独立插件 | [1.8.11](../artifacts/current/packages/extension/README.md) |
+| 服务端 | [1.6.63 local-9000](../artifacts/current/packages/services/ai-docker/README.md) |
 
-相同版本号不代表相同构建。以实际 SHA256 和 `BUILD-PROVENANCE.json` 为准。Windows 包内插件有后续性能修复，独立插件 ZIP 仍保留原始输入。
+同版本号可能有不同构建，以 SHA256 和 `BUILD-PROVENANCE.json` 为准。插件原始输入与 desktop 集成版均是 1.8.11；旧 1.8.5 已移出。
 
-## 2. 三层目录分工
+## 保留内容
 
-- [current/](../artifacts/current/README.md)：仅放正式包和实体 `native-engine-input/`。后者用于 macOS 构建，不是可随意清理的缓存。
-- [testing/](../artifacts/testing/README.md)：三个活跃验证目录，含 VM、VNC、noVNC、基线与运行日志。
-- [history/](../artifacts/history/README.md)：七个已结束任务按日期归档，含报告、源码快照与回滚材料。
+- `ShardBrowser/`：当前共享桌面代码、测试、内置插件。
+- `shardx-web-assistant-local/`：当前独立插件代码。
+- `artifacts/current/native-engine-input/`：锁定的 macOS 构建内核。
+- Node 依赖和共享 Rust 编译缓存：继续用于构建，不作为旧版本源码清理。
+- [release-validation/](../artifacts/current/release-validation/README.md)：最新双端发布的测试证据。
+- 服务端、用户配置、账号登录数据、聊天备份和 Git 历史保持原样。
 
-`current/` 还留有三个同名测试兼容链接，供正在运行的服务继续使用旧路径；链接不复制文件。VM 的安装包相对链接已修复。历史构建目录通过链接引用独立后的当前内核。
+Windows 原生 HWND 回归在虚拟机内通过 24 项。现场 WhatsApp 白屏与 N100 多账号性能尚未复现验收。
 
-## 3. 保存与清理约定
+## 已移出的旧内容
 
-- 正式包保留 SHA256、加载器与构建来源；本次不改包内容。
-- 活跃依赖在测试服务及其引用退出使用前保留；不得仅凭目录名旧就删除。
-- 已结束任务归档到 `history/<日期>/`，不要继续堆入 `current/`。
-- 历史报告保留原文，旧路径和命令需先核对 [分层映射](artifacts-layout-2026-12-02.md)；前次移出的副本见 [清理记录](cleanup-2026-12-02.md)。
-- `artifacts/` 由 Git 忽略；代码提交不能代替本地产物备份。
+双端旧 1.8.5 / 1.8.11 发布目录、旧版独立插件、`artifacts/history/` 历史桌面副本、闲置 `artifacts/testing/` 和三个旧路径兼容链接已移出工作目录；按你的选择留在废纸篓：
+
+`/Users/macbock/.Trash/ShardBrowser-archives/2026-12-03-dual-latest-only-132431`
+
+[清理清单与完整验证](../artifacts/current/cleanup-20261203/VERIFICATION.txt) · [回滚脚本](../artifacts/current/cleanup-20261203/ROLLBACK.sh)。旧文档中的历史绝对路径仅表示当时状态；恢复时使用本次清单，不直接运行历史回滚脚本。
