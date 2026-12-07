@@ -62,13 +62,13 @@ test("JavaScript literal defaults parse without changing bytes", async () => fix
   assert.equal(await readFile(file, "utf8"), content);
 }));
 
-test("bundled assistant is the supplied local 1.8.11 runtime", async () => {
+test("bundled assistant is the local 1.8.13 runtime with desktop integration fixes", async () => {
   const source = new URL("../../../shardx-web-assistant-local/", import.meta.url);
   const bundled = new URL("../../src-tauri/browser-extension/shardx-web-assistant/", import.meta.url);
   const [expected, actual] = await Promise.all([
     inspectExtension(source.pathname, "local-9000"), inspectExtension(bundled.pathname, "local-9000"),
   ]);
-  assert.equal(actual.extension_version, "1.8.11");
+  assert.equal(actual.extension_version, "1.8.13");
   assert.deepEqual(actual.files, expected.files);
   const manifest = JSON.parse(await readFile(new URL("manifest.json", bundled), "utf8"));
   for (const script of manifest.content_scripts) {
@@ -78,7 +78,9 @@ test("bundled assistant is the supplied local 1.8.11 runtime", async () => {
   }
   assert.ok(actual.files[manifest.background.service_worker]);
   assert.ok(manifest.content_scripts.some(script =>
-    script.run_at === "document_start" && script.js?.includes("composer-send-guard.js")));
+    script.run_at === "document_start" && script.js?.includes("composer-send-guard.js")
+      && script.js.indexOf("input-method-guard.js") >= 0
+      && script.js.indexOf("input-method-guard.js") < script.js.indexOf("composer-send-guard.js")));
   for (const [name, constant] of [["background.js", "BACKGROUND_VERSION"], ["content.js", "ASSISTANT_VERSION"]]) {
     const code = await readFile(new URL(name, bundled), "utf8");
     assert.equal(code.match(new RegExp(`${constant}\\s*=\\s*"([^"]+)"`))?.[1], manifest.version);

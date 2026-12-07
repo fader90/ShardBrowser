@@ -404,7 +404,7 @@ mod embedded_extension_tests {
         assert!(settings.contains("\"profileId\":\"profile-a\""));
         assert!(settings.contains("runtime-token-12345678901234567890"));
         assert_eq!(manifest["name"], "niuniu 浏览器提醒");
-        assert_eq!(manifest["version"], "1.2.2");
+        assert_eq!(manifest["version"], "1.2.3");
         let worker = manifest["background"]["service_worker"].as_str().unwrap();
         assert!(worker.starts_with("background-") && path.join(worker).is_file());
         let background = std::fs::read_to_string(path.join(worker)).unwrap();

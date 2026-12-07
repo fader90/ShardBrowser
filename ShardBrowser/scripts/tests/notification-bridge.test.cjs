@@ -6,7 +6,7 @@ const test = require('node:test');
 const directory = process.env.NIUNIU_NOTIFICATION_BRIDGE_DIR || path.resolve(__dirname, '../../src-tauri/browser-extension/shardx-notification-bridge');
 const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'));
 test('manifest grants required system toast and background tab visibility capabilities', () => {
-  assert.equal(manifest.version, '1.2.2');
+  assert.equal(manifest.version, '1.2.3');
   assert.ok(manifest.permissions.includes('notifications'));
   assert.ok(manifest.permissions.includes('tabs'));
   assert.ok(manifest.host_permissions.includes('https://web.whatsapp.com/*'));
@@ -281,7 +281,8 @@ test('extension button opens self test without WhatsApp', () => {
 function contentHarness() {
   let now = 0, next = 0, interval;
   const timers = new Map(), sends = [];
-  const marker = { getAttribute: () => '3 unread', textContent: '3', getBoundingClientRect: () => ({ width: 10, height: 10 }), closest: () => marker };
+  const marker = { childElementCount: 0, matches: selector => selector.includes('icon-unread-count'),
+    getAttribute: () => '3 unread', textContent: '3', getBoundingClientRect: () => ({ width: 10, height: 10 }), closest: () => marker };
   const pane = { querySelectorAll: () => [marker] };
   const context = vm.createContext({ document: { title: 'WhatsApp', querySelector: () => pane },
     Date: { now: () => now }, MutationObserver: class { observe() {} disconnect() {} },

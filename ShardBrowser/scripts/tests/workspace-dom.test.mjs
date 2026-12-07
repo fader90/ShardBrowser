@@ -685,6 +685,12 @@ test("authenticated process counts update background account badges, survive swi
     await resolve([running("Alpha", 9999), running("Beta", 0)]);
     assert.equal(badge("Alpha").getAttribute("aria-label"), "9999 unread messages", "inactive account keeps updating");
     assert.equal(badge("Beta"), null);
+    assert.equal(testHost.querySelector('.ws-switch-trigger .ws-unread-badge')?.textContent, "99+", "closed switcher must show background Alpha unread while Beta has zero");
+    assert.equal(testHost.querySelector('.ws-home-toggle .ws-unread-badge')?.textContent, "99+", "collapsed account rail must keep background unread visible");
+    await act(async () => useWorkspace.getState().setFocused(true));
+    assert.equal(testHost.querySelector('.ws-home-toggle .ws-unread-badge')?.textContent, "99+", "focus mode must not hide incoming account alerts");
+    await act(async () => useWorkspace.getState().setFocused(false));
+
     await act(async () => useLang.getState().setLang("zh"));
     assert.equal(badge("Alpha").getAttribute("aria-label"), "9999 条未读消息");
     tick();

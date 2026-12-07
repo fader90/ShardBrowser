@@ -380,6 +380,8 @@
 .ws-stage-body { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .ws-root .ws-home-toggle { width: 42px; height: 42px; margin: 8px auto 2px; padding: 9px; border-radius: 12px; }
 .ws-home-toggle > svg { width: 22px; height: 22px; }
+.ws-root .ws-home-toggle { position: relative; }
+.ws-root .ws-home-toggle > .ws-unread-badge { display: block; position: absolute; top: -4px; inset-inline-end: -9px; min-width: 18px; padding: 1px 4px; font-size: 10px; }
 .ws-service-rail-slot[hidden] { display: none; }
 .ws-rail-controls { display: flex; flex: 0 0 auto; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0 max(8px, env(safe-area-inset-bottom)); }
 .ws-rail-controls .ws-management { border: 0; padding: 0; }

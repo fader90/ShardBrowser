@@ -14,6 +14,7 @@ import { useWorkspace } from "./state";
 import { BrowserInformation } from "./BrowserInformation";
 import { NativeBrowserPane } from "./NativeBrowserPane";
 import { AccountSwitcher } from "./AccountSwitcher";
+import { totalUnread } from "./unread";
 import { ProfileIcon } from "../../shared/ui/ProfileIcon";
 import { WebsiteShortcuts } from "./WebsiteShortcuts";
 import { useShortcutReorder } from "./useShortcutReorder";
@@ -81,6 +82,7 @@ export function WorkspacePage({ foreground = true }: { foreground?: boolean }) {
     ? { ...visibleLayout, inspector: false, header: false, footer: false }
     : visibleLayout;
   const runningCount = Object.keys(store.running).length;
+  const unread = totalUnread(store.profiles, store.running, store.unreadCounts);
   const accounts = useAccountOrder(store.profiles, store.status === "ready");
   const folders = useMemo(() => [...new Set([...store.folderRegistry, ...store.profiles.map(p => p.folder).filter(Boolean)])].sort(), [store.profiles, store.folderRegistry]);
   const matchingAccounts = useMemo(() => {
@@ -308,6 +310,8 @@ export function WorkspacePage({ foreground = true }: { foreground?: boolean }) {
             <svg viewBox="0 0 24 24" width="23" height="23" fill="none" aria-hidden="true">
               <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
             </svg>
+            {unread > 0 && <span className="ws-unread-badge" role="status"
+              aria-label={t("workspace.unreadCount", { n: unread })}>{unread > 99 ? "99+" : unread}</span>}
           </button>
           <div ref={setServiceRailHost} className="ws-service-rail-slot">
             {!nativeVisible && <WebsiteShortcuts ready={singleWindowReady && Boolean(active)} busy={shortcutBusy || Boolean(active && store.startBusy.has(active.id))}

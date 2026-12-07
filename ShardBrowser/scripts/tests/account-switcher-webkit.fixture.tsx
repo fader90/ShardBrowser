@@ -112,7 +112,7 @@ createRoot(document.getElementById("root")!).render(<Frame />);
   await until(() => lastBounds()?.visible === false, "native browser did not suspend behind account dialog");
   assert(document.querySelector<HTMLImageElement>(".ws-native-preview")?.complete, "decoded webpage preview remains under account dialog instead of a white viewport");
   useProfile.setState({ unreadCounts: { "account-0": 5, "account-1": 6 } }); await pause();
-  assert(document.querySelector(".ws-switch-trigger .ws-unread-badge")?.textContent === "5", "bottom trigger updates without reopening");
+  assert(document.querySelector(".ws-switch-trigger .ws-unread-badge")?.textContent === "11", "bottom trigger sums both running accounts without reopening");
   assert(account("account-1").querySelector(".ws-unread-badge")?.textContent === "6", "open account dialog updates counts live");
   useProfile.setState({ unreadCounts: { "account-1": 125 } }); await pause();
   assert(document.activeElement === document.querySelector(".ws-switch-dialog input"), "search receives initial focus");

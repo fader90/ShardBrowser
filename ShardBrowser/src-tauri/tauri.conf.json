@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Niu-MōuMōu",
-  "version": "2.1.68",
+  "version": "2.1.70",
   "identifier": "com.niuniu.launcher.singlewindow",
   "build": {
     "beforeDevCommand": "npm run dev",

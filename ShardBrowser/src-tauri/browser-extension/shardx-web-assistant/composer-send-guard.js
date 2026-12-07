@@ -3,6 +3,7 @@
 
   if (globalThis.ShardXComposerSendGuard) return;
   let handler = null;
+  globalThis.ShardXInputMethodGuard?.watchRoot(document);
 
   function retainUnverifiedDraft(event) {
     const composer = [...document.querySelectorAll(
@@ -25,7 +26,7 @@
       if (event.shiftKey) return;
       if (!(event.key === "Enter" && (target === composer || composer.contains(target) || sendButton)
         || event.key === " " && sendButton)) return;
-      if (event.isComposing || event.keyCode === 229) {
+      if (event.isComposing || event.keyCode === 229 || globalThis.ShardXInputMethodGuard?.isComposing(event)) {
         event.stopImmediatePropagation();
         return;
       }
@@ -58,7 +59,7 @@
     window.addEventListener(type, capture, { capture: true, passive: false });
   }
   globalThis.ShardXComposerSendGuard = Object.freeze({
-    version: "1.8.11",
+    version: "1.8.13",
     connect(next) {
       if (typeof next !== "function") throw new TypeError("A composer send handler is required");
       handler = next;

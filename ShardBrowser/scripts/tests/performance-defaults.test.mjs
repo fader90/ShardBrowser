@@ -24,7 +24,7 @@ test("fingerprint picks stay inside the supplied compatible library and do not r
   assert.equal(randomDefault(["only-compatible"], "unit-fingerprint"), "only-compatible");
 });
 test("4/8 GiB and weak/unknown CPUs serialize heavy launches, capable machines cap at two", async () => {
-  for (const [cores, ram] of [[2, 4], [4, 32], [16, 8], [8, null], [NaN, 32]]) assert.equal(launchConcurrency(cores, ram), 1);
+  for (const [cores, ram] of [[2, 4], [4, 12], [4, 16], [4, 32], [16, 8], [8, null], [NaN, 32]]) assert.equal(launchConcurrency(cores, ram), 1);
   assert.equal(launchConcurrency(8, 16), 2);
   assert.equal(launchConcurrency(64, 256), 2);
   let current = 0, peak = 0, completed = 0;

@@ -1,6 +1,6 @@
 [package]
 name = "niuniu"
-version = "2.1.68"
+version = "2.1.70"
 description = "Niu-MōuMōu multi-profile browser"
 authors = ["you"]
 edition = "2021"

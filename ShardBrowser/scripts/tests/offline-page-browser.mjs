@@ -14,7 +14,7 @@ const manifest = JSON.parse(await fs.readFile(new URL("manifest.json", base), "u
 let source = await fs.readFile(sourceFile, "utf8");
 for (const [name, key] of [["scanMessages", "scans"], ["refreshSyncIdentity", "identities"]]) {
   const prefix = name === "refreshSyncIdentity" ? "async function" : "function";
-  source = source.replace(`${prefix} ${name}() {`, `${prefix} ${name}() { fixture.${key}++;`);
+  source = source.replace(new RegExp(`${prefix} ${name}\\([^\\n]*\\) \\{`), match => `${match} fixture.${key}++;`);
 }
 const helpers = await Promise.all(manifest.content_scripts.flatMap(entry => entry.js)
   .filter(name => !["content.js", "deployment-settings.js"].includes(name))
@@ -128,12 +128,33 @@ try {
   })));
   await pause(1600);
   const restored = await Promise.all(pages.map(cdp => evaluate(cdp, "({...fixture,online:navigator.onLine})")));
+  await pages[0]("Network.emulateNetworkConditions", {
+    offline: false, latency: 800, downloadThroughput: 32768, uploadThroughput: 16384,
+  });
+  const weakNetwork = await evaluate(pages[0], `(async()=>{
+    const start=performance.now();
+    const network=fetch(${JSON.stringify(origin + "/weak-network-probe")}).then(async response=>{
+      await response.text();return {ok:response.ok,elapsed:performance.now()-start};
+    });
+    const editor=document.querySelector('[contenteditable]'),pane=document.querySelector('#messages');
+    const inputStart=performance.now();
+    editor.textContent='weak network draft preserved';editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'weak network draft preserved'}));
+    pane.scrollTop=700;pane.dispatchEvent(new Event('scroll',{bubbles:true}));
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    const uiLatency=performance.now()-inputStart;
+    return {network:await network,uiLatency,draft:editor.textContent,scrollTop:pane.scrollTop};
+  })()`);
+  await pages[0]("Network.emulateNetworkConditions", {
+    offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+  });
   const report = {
     environment: `${pages.length} Chromium fixture tabs, CPU 4x throttling, 1 visible + simulated hidden; real CDP offline/online events; synthetic chat DOM/extension IPC; not Windows or live WhatsApp`,
-    source: path.resolve(sourceFile), idleMilliseconds: 4200, idle, input, scroll, restored,
+    source: path.resolve(sourceFile), idleMilliseconds: 4200, idle, input, scroll, restored, weakNetwork,
     passed: idle.every(item => !item.online && item.scans <= 2 && item.requests === 0 && item.errors.length === 0)
       && scroll.scrollTop === 350 && scroll.latency < 1000 && input.draft === "offline draft preserved" && input.latency < 1000
-      && restored.every(item => item.online && item.events === 2 && item.errors.length === 0),
+      && restored.every(item => item.online && item.events === 2 && item.errors.length === 0)
+      && weakNetwork.network.ok && weakNetwork.network.elapsed >= 500 && weakNetwork.uiLatency < 1000
+      && weakNetwork.draft === "weak network draft preserved" && weakNetwork.scrollTop === 700,
   };
   await fs.writeFile(outputFile, JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify(report));

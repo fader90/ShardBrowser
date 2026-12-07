@@ -1,7 +1,7 @@
 "use strict";
 if (typeof importScripts === "function") importScripts("translation-guard.js", "voxcpm2.js", "deployment-settings.js", "deployment-defaults.js", "sync-client.js", "sync-background.js", "edge-tts-vendor.js", "edge-tts.js", "connection-status.js");
 
-const BACKGROUND_VERSION = "1.8.11";
+  const BACKGROUND_VERSION = "1.8.13";
 const TRANSLATION_CACHE_KEY = "shardx.webAssistant.translationCache.v2";
 const TRANSLATION_SERVICE_CONFIG_KEY = "shardx.webAssistant.translationServiceConfig.v1";
 const TRANSLATION_SERVICE_CONFIG_VERSION = 2;
@@ -19,6 +19,8 @@ let cacheWriteQueue = Promise.resolve();
 const DEFAULT_GOOGLE_TRANSLATION_SERVICE = "google-free";
 const TRANSLATION_PROVIDERS = ["google", "gemini", "groq", "zhipu"];
 const DOCKER_TRANSLATION_CONFIG_TTL_MS = 5_000;
+const DOCKER_LONG_TEXT_THRESHOLD = 400;
+const DOCKER_LONG_TEXT_TIMEOUT_MS = 45_000;
 const dockerTranslationVersionCache = new Map();
 const dockerTranslationVersionRequests = new Map();
 const DEFAULT_DOCKER_AI_URL = globalThis.NIUNIU_DEPLOYMENT?.aiUrl || "http://10.0.0.22:8999";
@@ -499,19 +501,36 @@ async function translateRouted(message) {
     throw new Error("Docker 翻译模式需要单独配置连接，或启用客户管理中的 Docker 同步连接。");
   }
   const normalizedText = String(message.text || "").replace(/\s+/g, " ").trim().toLocaleLowerCase();
+  const paragraphCount = (text) => String(text).trim().split(/\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*/).filter(part => part.trim()).length;
+  const completeTranslation = (text) => ShardXTranslationGuard.matches(text, message.target, message.text)
+    && paragraphCount(text) === paragraphCount(message.text);
   const key = ["docker", endpoint, remoteVersion || message.accountId || "", message.source, message.target, normalizedText].join("|");
   const cacheEnabled=message.cache?.enabled!==false && Boolean(remoteVersion);
   if (cacheEnabled) {
     const cached = await readTranslationCache(key,Math.max(1,Number(message.cache?.ttlDays)||15)*86400000);
-    if (cached && ShardXTranslationGuard.matches(cached, message.target, message.text)) return cached;
+    if (cached && completeTranslation(cached)) return cached;
   }
   let request = translationInflight.get(key);
   if (!request) {
     request = (async () => {
       let result;
+      const preferAi = input.length >= DOCKER_LONG_TEXT_THRESHOLD;
+      const token = independent ? service.dockerToken : connection.token;
+      let aiError;
+      if (preferAi) {
+        // Long inputs otherwise consume the entire primary timeout before the
+        // same service's complete-translation route can start. Do not race both
+        // endpoints: aborting the client does not cancel the server's AI work.
+        try {
+          return await repairDockerTranslation(message, endpoint, token, null, DOCKER_LONG_TEXT_TIMEOUT_MS);
+        } catch (error) {
+          aiError = error;
+        }
+      }
       try {
         result = await remoteRequest();
-        if (!ShardXTranslationGuard.matches(result, message.target, message.text)) {
+        if (!completeTranslation(result)) {
+          if (preferAi) throw new Error("普通翻译未返回语言及段落完整的译文。");
           // Retry each original paragraph once. The server may return HTTP 200
           // for a partially untranslated response, so HTTP success is not enough.
           const parts = String(message.text).split(/(\r?\n+)/);
@@ -528,14 +547,14 @@ async function translateRouted(message) {
           }
           result = translated.join("");
         }
-        if (!ShardXTranslationGuard.matches(result, message.target, message.text)) {
+        if (!completeTranslation(result)) {
           throw new Error("普通翻译返回的语言或关键术语不匹配。");
         }
       } catch (error) {
         // Complete the translation automatically through the SAME configured
         // server. Do not change stored providers, hosts or user preferences, and
         // do not send the failed output back as a new source.
-        const token = independent ? service.dockerToken : connection.token;
+        if (aiError) throw new Error(`长文本翻译失败，原文已保留且未发送。${aiError.message} ${error.message}`);
         result = await repairDockerTranslation(message, endpoint, token, error);
       }
       return result;
@@ -547,7 +566,7 @@ async function translateRouted(message) {
   return result;
 }
 
-async function repairDockerTranslation(message, endpoint, token, originalError) {
+async function repairDockerTranslation(message, endpoint, token, originalError, timeoutMs = 20000) {
   const terminology = message.target === "es" && /阴茎|陰莖|前列腺|海绵体|海綿體/u.test(message.text)
     ? "\n医学名词须准确，不得把阴茎误作尿道或前列腺。阴茎/陰莖=pene，前列腺=próstata，海绵体/海綿體=cuerpos cavernosos。"
     : "";
@@ -560,7 +579,7 @@ async function repairDockerTranslation(message, endpoint, token, originalError) 
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ accountId: message.accountId || "", prompt, text: String(message.text), temperature: 0 }),
       credentials: "omit",
-    }, "自动补全翻译");
+    }, "自动补全翻译", timeoutMs);
     const result = typeof data?.text === "string" ? data.text.trim() : "";
     if (!ShardXTranslationGuard.matches(result, message.target, message.text)) {
       throw new Error("完整译文的语言或关键术语校验未通过。");
@@ -789,9 +808,9 @@ async function listTranslationModels(value = {}) {
   return [...new Set(models)].sort();
 }
 
-async function requestJson(url, options, providerLabel) {
+async function requestJson(url, options, providerLabel, timeoutMs = 20000) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(120000, Number(timeoutMs) || 20000)));
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     let data = {};

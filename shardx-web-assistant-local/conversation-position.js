@@ -57,11 +57,15 @@
       const el = active.surface.element;
       const viewport = el.getBoundingClientRect();
       if (el.clientHeight < 1 || viewport.height < 1) return;
-      const anchors = [...el.querySelectorAll(SELECTOR)].filter(node => {
+      const anchors = [];
+      for (const node of el.querySelectorAll(SELECTOR)) {
         const rect = node.getBoundingClientRect();
-        return rect.bottom > viewport.top && rect.top < viewport.bottom;
-      }).slice(0, 6).map(node => ({ id: messageId(node), offset: node.getBoundingClientRect().top - viewport.top }))
-        .filter(anchor => anchor.id && anchor.id.length < 500);
+        if (anchors.length && rect.top >= viewport.bottom) break;
+        if (rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
+        const id = messageId(node);
+        if (id && id.length < 500) anchors.push({ id, offset: rect.top - viewport.top });
+        if (anchors.length === 6) break;
+      }
       if (!anchors.length) return;
       active.snapshot = {
         key: active.key, at: now(),
@@ -72,6 +76,8 @@
       if (!flushTimer) flushTimer = setTimer(flush, 250);
     }
     function checkpoint() {
+      if (captureTimer) clearTimer(captureTimer);
+      captureTimer = null;
       capture();
       flush();
     }
@@ -123,11 +129,14 @@
     }
     function onScroll() {
       if (restoring) schedule();
-      else if (lastResult !== "anchor-unavailable") capture();
+      // A passive listener still blocks the renderer if it reads layout.
+      // Coalesce native scroll and mutation bursts; checkpoint() remains
+      // synchronous when switching accounts or leaving the page.
+      else if (lastResult !== "anchor-unavailable") scheduleCapture();
     }
     function userIntent(event) {
       const el = active?.surface.element;
-      if (!el || !sameSurface(active.surface, surface())) return;
+      if (!el?.isConnected) return;
       const target = event.target;
       const inPane = el.contains(target) || target === el;
       const inComposer = target?.closest?.("#main footer");
@@ -138,6 +147,14 @@
         if (!inPane && !inComposer && target !== doc.body) return;
       } else if (!inPane && !inComposer && !jumpButton) return;
       if (event.type === "pointerdown" && inPane && event.pointerType !== "touch" && target !== el) return;
+      if (!restoring && !suspended) {
+        // capture() validates the surface once for the whole burst. Ordinary
+        // wheel input must not query header identity or computed styles.
+        lastResult = "user-controlled";
+        scheduleCapture();
+        return;
+      }
+      if (!sameSurface(active.surface, surface())) return;
       stopRestore("user-controlled");
       suspended = false;
       scheduleCapture();

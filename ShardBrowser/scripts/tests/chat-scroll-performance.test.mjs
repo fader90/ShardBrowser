@@ -67,7 +67,7 @@ test('complete content script boots with manifest helpers and handles a real mut
  try {
   const base=new URL('../../src-tauri/browser-extension/shardx-web-assistant/',import.meta.url);
   const manifest=JSON.parse(await readFile(new URL('manifest.json',base),'utf8'));
-  for(const name of manifest.content_scripts.find(s=>s.js.includes('content.js')).js){
+  for(const name of manifest.content_scripts.filter(script=>script.world!=='MAIN').flatMap(script=>script.js||[])){
    if(name==='deployment-settings.js'){w.NIUNIU_DEPLOYMENT={aiUrl:'https://fixture.invalid',syncUrl:'https://fixture.invalid',token:''};continue}
    w.eval(name==='content.js'?code.source:await readFile(new URL(name,base),'utf8'));
   }
@@ -88,4 +88,20 @@ test('hidden scan preserves translation/AI and statistics while skipping visual 
  assert(calls.includes('scanAutoAi'));assert(calls.includes('updateCurrentContactStats'));assert(calls.includes('processAutoTranslationQueue'));
  assert.equal(context.autoTranslationQueue.length,1,'incoming translation work remains queued');
  for(const name of ['renderTranslationFloatingClock','renderQuickScrollControls','normalizeTranslationDisplays','scanVoiceMessages','addMessageAction','updateArchivedHistoryView'])assert(!calls.includes(name),name);
+});
+test('scrolling scan defers cached/AI translation DOM writes until settled but retains statistics',()=>{
+ const calls=[],node={};
+ const context={conversationPositionController:null,panel:{classList:{contains:()=>true}},document:{hidden:false,querySelector:()=>({})},runtimeState:{invalidated:false},readJson:()=>{},messageText:()=> 'incoming text',
+ currentConversation:()=>({key:'chat:fixture'}),updateAutoTranslationConversation:()=>true,findMessageNodes:()=>[node],
+ lastConversationKey:'',lastPaintedConversationKey:'',autoTranslationConversationGeneration:1,autoTranslatedNodes:new WeakMap(),autoTranslationQueued:new WeakSet(),autoTranslationRetries:new WeakMap(),autoTranslationQueue:[],
+ translationEnabled:()=>true,isOutgoingMessage:()=>false,shouldTranslateIncoming:()=>true,messageTranslationKey:()=> 'fixture-message',Date};
+ for(const name of ['renderTranslationFloatingClock','renderQuickScrollControls','normalizeTranslationDisplays','scanComposerInputControls','restoreCachedTranslations','addMessageAction','scanAutoAi','scanVoiceMessages','updateArchivedHistoryView','updateCurrentContactStats','scheduleContactScan','processAutoTranslationQueue'])context[name]=()=>calls.push(name);
+ vm.runInNewContext(`${code.functions.get('scanMessages')} scanMessages({allowVisual:false});`,context);
+ assert(calls.includes('updateCurrentContactStats'));
+ for(const name of ['restoreCachedTranslations','scanAutoAi','processAutoTranslationQueue','addMessageAction'])assert(!calls.includes(name),name);
+ assert.equal(context.autoTranslationQueue.length,0);
+ calls.length=0;
+ vm.runInNewContext('scanMessages();',context);
+ for(const name of ['restoreCachedTranslations','scanAutoAi','processAutoTranslationQueue'])assert(calls.includes(name),name);
+ assert.equal(context.autoTranslationQueue.length,1);
 });

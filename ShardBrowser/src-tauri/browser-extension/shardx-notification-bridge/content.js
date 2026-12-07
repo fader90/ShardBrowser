@@ -17,6 +17,9 @@
   let countSource = "unavailable";
 
   function visible(node) {
+    // A hidden embedded browser has zero painted bounds. Its DOM still
+    // represents live unread state; hiding an account must not clear its badge.
+    if (document.hidden) return true;
     const rect = node.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
   }
@@ -31,7 +34,7 @@
     if (!pane) return null;
 
     const markers = [...pane.querySelectorAll('[data-testid="icon-unread-count"], [data-testid="unread-count"], [aria-label*="unread" i], [aria-label*="未读"]')]
-      .filter(marker => marker.childElementCount === 0 && !marker.matches(rowSelector))
+      .filter(marker => !marker.matches(rowSelector) && (marker.matches('[data-testid="icon-unread-count"], [data-testid="unread-count"]') || marker.childElementCount === 0))
       .map(marker => {
         const label = `${marker.getAttribute("aria-label") || ""} ${marker.textContent || ""}`.trim();
         return { row: marker.closest(rowSelector) || marker, label, visible: visible(marker) };

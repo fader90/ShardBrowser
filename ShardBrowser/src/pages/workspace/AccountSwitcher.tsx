@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useT } from "../../shared/i18n";
 import { ProfileIcon } from "../../shared/ui/ProfileIcon";
+import { totalUnread } from "./unread";
 
 type Account = {
   id: string;
@@ -31,6 +32,7 @@ export function AccountSwitcher({ profiles, folders, activeId, running, unreadCo
   const [folder, setFolder] = useState("all");
   const [query, setQuery] = useState("");
   const active = profiles.find(profile => profile.id === activeId);
+  const unread = totalUnread(profiles, running, unreadCounts);
   const counts = useMemo(() => {
     const result = new Map<string, number>();
     for (const profile of profiles) result.set(profile.folder || "", (result.get(profile.folder || "") ?? 0) + 1);
@@ -80,8 +82,8 @@ export function AccountSwitcher({ profiles, folders, activeId, running, unreadCo
         aria-haspopup="dialog" aria-expanded={open} disabled={disabled || profiles.length === 0} onClick={show}>
         <ProfileIcon color={active?.color} />
         <span><small>{active?.folder || t("workspace.unfiled")}</small><strong>{active?.name || t("workspace.switch")}</strong></span>
-        {active && !!running[active.id] && unreadCounts[active.id] > 0 && <span className="ws-unread-badge" role="status"
-          aria-label={t("workspace.unreadCount", { n: unreadCounts[active.id] })}>{unreadCounts[active.id] > 99 ? "99+" : unreadCounts[active.id]}</span>}
+        {unread > 0 && <span className="ws-unread-badge" role="status"
+          aria-label={t("workspace.unreadCount", { n: unread })}>{unread > 99 ? "99+" : unread}</span>}
         <span aria-hidden="true">⌃</span>
       </button>
       {open && <dialog ref={dialog} className="ws-switch-dialog" aria-label={t("workspace.switch")}

@@ -5,7 +5,7 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.8.11";
+  const ASSISTANT_VERSION = "1.8.13";
   const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
@@ -863,10 +863,16 @@
   hostStyle.id = "shardx-web-assistant-host-style";
   hostStyle.textContent = `
     [data-testid="msg-container"], .copyable-text { position: relative !important; }
+    .shardx-message-actions {
+      display: flex !important; flex: 0 0 100% !important; align-items: center !important;
+      clear: both !important; box-sizing: border-box !important; width: 100% !important;
+      min-width: 68px !important; margin: 4px 0 0 !important; padding: 0 !important;
+      padding-inline-end: 44px !important;
+    }
     .shardx-message-action {
-      position: static !important; z-index: 30 !important; display: inline-flex !important; align-items: center !important;
-      justify-content: center !important; min-width: 22px !important; height: 22px !important;
-      margin-inline-start: 6px !important; padding: 0 5px !important; border: 0 !important; border-radius: 7px !important;
+      position: static !important; flex: 0 0 auto !important; display: inline-flex !important; align-items: center !important;
+      justify-content: center !important; min-width: 24px !important; height: 24px !important;
+      margin: 0 !important; padding: 0 5px !important; border: 0 !important; border-radius: 7px !important;
       background: rgba(255,255,255,.95) !important; color: #168c68 !important;
       box-shadow: 0 1px 5px rgba(15, 42, 35, .18) !important; cursor: pointer !important;
       font: 600 11px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
@@ -1120,6 +1126,7 @@
   host.style.pointerEvents = "none";
   document.documentElement.appendChild(host);
   const shadow = host.attachShadow({ mode: "open" });
+  globalThis.ShardXInputMethodGuard?.watchRoot(shadow);
   const style = document.createElement("style");
   style.textContent = `
     :host { all: initial; }
@@ -2427,6 +2434,7 @@
     root.id = "shardx-customer-search";
     root.style.cssText = "position:relative;z-index:5;flex:0 0 auto;min-width:0;width:100%;";
     const ui = root.attachShadow({mode:"open"});
+    globalThis.ShardXInputMethodGuard?.watchRoot(ui);
     ui.innerHTML = `<style>
       :host{font:13px/1.45 system-ui,sans-serif;color:var(--primary,#172b2b);color-scheme:light dark}
       *{box-sizing:border-box} [hidden]{display:none!important}
@@ -2484,11 +2492,12 @@
     input.addEventListener("compositionend", () => { composing = false; schedule(); });
     input.addEventListener("focus", render);
     input.addEventListener("keydown", event => {
-      if (event.isComposing || composing) return;
+      if (event.isComposing || composing || globalThis.ShardXInputMethodGuard?.isComposing(event)) return;
       if (event.key === "ArrowDown") { event.preventDefault(); render(); results.querySelector("[data-key]")?.focus(); }
       if (event.key === "Enter") { event.preventDefault(); render(); activate(results.querySelector("[data-key]")); }
     });
     ui.addEventListener("keydown", event => {
+      if (composing || globalThis.ShardXInputMethodGuard?.isComposing(event)) return;
       if (event.key === "Escape") { navigation++; event.preventDefault(); close(); input.focus(); close(); }
       if (event.target.matches?.("[data-key]") && ["ArrowUp", "ArrowDown"].includes(event.key)) {
         event.preventDefault();
@@ -2739,6 +2748,10 @@
   }
 
   function currentConversation() {
+    return currentConversation.scanCache || readCurrentConversation();
+  }
+
+  function readCurrentConversation() {
     const main = document.querySelector("#main");
     if (!main) return { name: copy.unknownCustomer, key: "" };
     const titleElement = conversationHeaderTitleElement(main);
@@ -3154,8 +3167,9 @@
       details?.scrollIntoView?.({block:"nearest"});details?.querySelector("textarea,input,select")?.focus({preventScroll:true});
       close();
     };
-    function renderPopover() {
+    function renderPopover(force=false) {
       const binding=currentCustomerIdentity(),profile=contactProfiles[binding.key] || defaultContactProfile(binding);
+      if(!force && globalThis.ShardXInputMethodGuard?.deferRefresh(popover,`${binding.account}|${binding.key}|${customerEditorUnavailableReason(binding)}`,renderPopover))return;
       const draft=draftFor(binding),form={...profile,...draft.profile};
       const unavailable=customerEditorUnavailableReason(binding);
       const disabled=!!unavailable;
@@ -3198,7 +3212,7 @@
         if(change.type==="profile")delete draft.profile;
         if(change.type==="create-tag")draft.name="";
         if(!panel.classList.contains("hidden") && !panel.querySelector('[data-content="customer"].hidden'))renderCustomerManagement();
-        signature="";refresh();
+        signature="";refresh(true);
         popover.querySelector('[role="status"]').textContent="正在保存到本机…";
         return true;
       };
@@ -3211,7 +3225,7 @@
       popover.querySelector("[data-quick-name]").addEventListener("keydown",event=>{
         if(event.key!=="Enter")return;
         event.stopPropagation();
-        if(event.isComposing || event.keyCode===229)return;
+        if(event.isComposing || event.keyCode===229 || globalThis.ShardXInputMethodGuard?.isComposing(event))return;
         event.preventDefault();
         if(!event.repeat)createTag();
       });
@@ -3227,7 +3241,7 @@
       popover.querySelector("[data-quick-manage]").addEventListener("click",()=>openCustomer(binding,"tags"));
       placePopover();
     }
-    function refresh() {
+    function refresh(force=false) {
       const binding=currentCustomerIdentity(),profile=contactProfiles[binding.key] || defaultContactProfile(binding),displayConfig=contactDisplayConfigForProfile(profile);
       const visible=displayConfig.floatingEnabled!==false && !runtimeState.invalidated && !!document.querySelector("#main header");
       if(root.hidden===visible)root.hidden=!visible;
@@ -3235,7 +3249,7 @@
       // Closed popovers render fresh on open; avoid serializing the tag catalog on idle ticks.
       if(!opened){signature="";return;}
       const next=JSON.stringify([binding,customerStorageReady(),profile?.tagIds,profile?.stage,profile?.important,profile?.note,profile?.source,profile?.intent,profile?.displayConfig,tagCatalog]);
-      if(next!==signature){signature=next;if(opened)renderPopover();}
+      if(next!==signature){signature=next;if(opened)renderPopover(force);}
     }
     toggle.addEventListener("click",event=>{
       if(suppressClick){event.preventDefault();return;}
@@ -3268,7 +3282,7 @@
     };
     toggle.addEventListener("pointerup",finish);toggle.addEventListener("pointercancel",finish);
     toggle.addEventListener("lostpointercapture",()=>{drag=null;delete root.dataset.dragging;});
-    root.addEventListener("keydown",event=>{if(event.key==="Escape"){event.preventDefault();close(true);}});
+    root.addEventListener("keydown",event=>{if(!globalThis.ShardXInputMethodGuard?.isComposing(event) && event.key==="Escape"){event.preventDefault();close(true);}});
     document.addEventListener("pointerdown",event=>{if(opened && !event.composedPath().includes(root))close();},true);
     window.addEventListener("resize",()=>{if(positionLoaded)place(Number.parseFloat(root.style.left),Number.parseFloat(root.style.top));placePopover();});
     chrome.storage.local.get({[POSITION_KEY]:null}).then(values=>{
@@ -3732,6 +3746,8 @@
   }
 
   function renderCustomerManagement() {
+    const inputScope=(remoteSync.enabled?remoteSync.accountId:"local")+"|"+customerConversation().key+"|"+customerStorageReady();
+    if(globalThis.ShardXInputMethodGuard?.deferRefresh(panel.querySelector('[data-content="customer"]'),inputScope,renderCustomerManagement))return;
     const tagScope=(remoteSync.enabled?remoteSync.accountId:"local")+"|"+customerConversation().key;
     if(tagScope!==tagEditorCustomer){tagEditorCustomer=tagScope;tagEditingId="";tagQuery="";contactFilter.tagId="";}
     lastConversationKey = currentConversation().key;
@@ -4000,6 +4016,7 @@
   }
 
   function renderTranslation() {
+    if(globalThis.ShardXInputMethodGuard?.deferRefresh(panel.querySelector('[data-content="translation"]'),"translation",renderTranslation))return;
     rememberSettingsSections(panel.querySelector('[data-content="translation"]'));
     const root=panel.querySelector('[data-content="translation"]');
     root.innerHTML = translationForm();
@@ -4410,6 +4427,7 @@
   function renderAi() {
     const root = panel.querySelector('[data-content="ai"]');
     if (!root) return;
+    if(globalThis.ShardXInputMethodGuard?.deferRefresh(root,"ai",renderAi))return;
     rememberSettingsSections(root);
     root.innerHTML = aiForm();
     bindSettingsSections(root);
@@ -4665,7 +4683,7 @@
       close(); panel.classList.remove("hidden"); trigger.classList.add("hidden"); setTab("voice");
       panelDrag.keepInViewport();
     });
-    root.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); close(true); } });
+    root.addEventListener("keydown", event => { if (!globalThis.ShardXInputMethodGuard?.isComposing(event) && event.key === "Escape") { event.preventDefault(); close(true); } });
     const outside = event => { if (opened && !event.composedPath().includes(root)) close(); };
     document.addEventListener("pointerdown", outside, true);
     const resize = new ResizeObserver(placePopover);
@@ -4738,9 +4756,17 @@
     if (messageText.scanCache?.has(node)) return messageText.scanCache.get(node);
     const textNode = messageTextElement(node);
     if (!textNode) return "";
-    const clone = textNode.cloneNode(true);
-    clone.querySelectorAll('button, .shardx-message-action, .shardx-voice-action, .shardx-translation, .shardx-ai-result, .shardx-voice-result, [aria-hidden="true"], [data-testid="quoted-message"], [data-testid="quoted-message-container"], .quoted-message, .quoted-mention').forEach((el) => el.remove());
-    const text = (clone.innerText || clone.textContent || "").replace(/\s+/g, " ").trim();
+    // Walk native text without allocating a detached copy of every bubble on
+    // each scroll scan. Reject entire injected/quoted subtrees, not their text.
+    const filter = textNode.ownerDocument.defaultView.NodeFilter;
+    const walker = textNode.ownerDocument.createTreeWalker(textNode, filter.SHOW_ELEMENT | filter.SHOW_TEXT, {
+      acceptNode: (child) => child.nodeType === 3 ? filter.FILTER_ACCEPT
+        : child.matches('button, .shardx-message-actions, .shardx-message-action, .shardx-voice-action, .shardx-translation, .shardx-ai-result, .shardx-voice-result, [aria-hidden="true"], [data-testid="quoted-message"], [data-testid="quoted-message-container"], .quoted-message, .quoted-mention')
+          ? filter.FILTER_REJECT : filter.FILTER_SKIP,
+    });
+    const parts = [];
+    for (let child = walker.nextNode(); child; child = walker.nextNode()) parts.push(child.nodeValue);
+    const text = parts.join("").replace(/\s+/g, " ").trim();
     messageText.scanCache?.set(node, text);
     return text;
   }
@@ -4827,11 +4853,41 @@
     return true;
   }
 
+  function messageContentMount(node) {
+    const text = messageTextElement(node);
+    if (!text) return null;
+    let mount = text.closest('[data-pre-plain-text]') || text.parentElement;
+    for (let candidate = text.parentElement; candidate && candidate !== node; candidate = candidate.parentElement) {
+      if (candidate.querySelector('[data-testid="msg-meta"]')) {
+        mount = candidate;
+        break;
+      }
+    }
+    return mount && node.contains(mount) ? mount : null;
+  }
+
+  function mountMessageAction(node, button) {
+    const mount = messageContentMount(node) || node;
+    let row = node.querySelector(".shardx-message-actions");
+    if (!row) {
+      row = document.createElement("div");
+      row.className = "shardx-message-actions";
+    }
+    // Keep controls out of selectable text and the native hover-menu layer.
+    // A normal-flow row needs no per-scroll geometry reads or z-index contest.
+    if (row.parentElement !== mount) {
+      const translation = [...mount.children].find(child => child.matches(".shardx-translation"));
+      mount.insertBefore(row, translation || null);
+    }
+    if (button.parentElement !== row) row.appendChild(button);
+  }
+
   function addMessageAction(node) {
     let matches=true;
     try {matches=node.matches(aiConfig.outgoingSelector || DEFAULT_AI_CONFIG.outgoingSelector);} catch {matches=false;}
     if (!aiConfig.showMessageButtons || !matches) {
       node.querySelectorAll(".shardx-message-action").forEach((el) => el.remove());
+      node.querySelectorAll(".shardx-message-actions").forEach((el) => el.remove());
       delete node.dataset.shardxTranslatedAction;
       return;
     }
@@ -4846,9 +4902,9 @@
       const title = `${copy.translateOne}: ${languageLabel(source)} → ${languageLabel(target)}`;
       if (existing.title !== title) existing.title = title;
       if (existing.getAttribute("aria-label") !== title) existing.setAttribute("aria-label", title);
+      mountMessageAction(node, existing);
       return;
     }
-    if (node.dataset.shardxTranslatedAction === "1") return;
     node.dataset.shardxTranslatedAction = "1";
     const button = document.createElement("button");
     button.className = `shardx-message-action ${isOutgoingMessage(node) ? "shardx-outgoing-action" : "shardx-incoming-action"}`;
@@ -4857,9 +4913,7 @@
     button.title = `${copy.translateOne}: ${languageLabel(source)} → ${languageLabel(target)}`;
     button.setAttribute("aria-label", button.title);
     button.addEventListener("click", () => translateAiMessage(node, button));
-    const textElement = node.querySelector('[data-testid="selectable-text"], .selectable-text');
-    if (textElement?.parentElement) textElement.insertAdjacentElement("afterend", button);
-    else node.appendChild(button);
+    mountMessageAction(node, button);
   }
 
   function voiceMessageRoot(node) {
@@ -5357,14 +5411,11 @@
     button.dataset.idleLabel = idleLabel;
     button.disabled = true;
     try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        try {
-          await navigator.clipboard.writeText(text);
-        } catch (_) {
-          if (!copyAiTextFallback(text)) throw new Error("复制失败");
-        }
-      } else if (!copyAiTextFallback(text)) {
-        throw new Error("复制失败");
+      // Complete user-initiated text copies synchronously when supported.
+      // A pending Clipboard API request must not delay the native fast path.
+      if (!copyAiTextFallback(text)) {
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") throw new Error("复制失败");
+        await navigator.clipboard.writeText(text);
       }
       button.textContent = "已复制";
     } catch (_) {
@@ -5379,18 +5430,34 @@
 
   function copyAiTextFallback(value) {
     if (typeof document.execCommand !== "function") return false;
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    const inputSelection = active && typeof active.selectionStart === "number"
+      ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+    const selection = active?.getRootNode?.().getSelection?.() || document.getSelection?.();
+    const ranges = selection ? Array.from({ length: selection.rangeCount }, (_, i) => selection.getRangeAt(i).cloneRange()) : [];
     const textarea = document.createElement("textarea");
     textarea.value = value;
     textarea.setAttribute("readonly", "");
     textarea.style.position = "fixed";
     textarea.style.insetInlineStart = "-9999px";
     document.body.appendChild(textarea);
-    textarea.select();
     let copied = false;
     try {
+      textarea.select();
       copied = document.execCommand("copy");
+    } catch (_) {
+      copied = false;
     } finally {
       textarea.remove();
+      if (active?.isConnected) {
+        active.focus({ preventScroll: true });
+        if (inputSelection) active.setSelectionRange(...inputSelection);
+        else if (selection) {
+          selection.removeAllRanges();
+          ranges.forEach(range => selection.addRange(range));
+        }
+      }
     }
     return copied;
   }
@@ -5939,17 +6006,9 @@
   }
 
   function mountMessageTranslation(node, bubble, labelText) {
-    const text = messageTextElement(node);
-    if (!text) return;
     // Use the shared native container of the message text and its timestamp.
     // The outer msg-container also holds assistant results outside the bubble.
-    let mount = text.closest('[data-pre-plain-text]') || text.parentElement;
-    for (let candidate = text.parentElement; candidate && candidate !== node; candidate = candidate.parentElement) {
-      if (candidate.querySelector('[data-testid="msg-meta"]')) {
-        mount = candidate;
-        break;
-      }
-    }
+    const mount = messageContentMount(node);
     if (!mount || !node.contains(mount) || bubble.contains(mount)) return;
     bubble.classList.add("shardx-message-inline");
     const label = bubble.querySelector(".message-language");
@@ -7102,9 +7161,12 @@
     if (state.beforeInputListener) composer.removeEventListener("beforeinput", state.beforeInputListener, true);
     if (state.keydownListener) composer.removeEventListener("keydown", state.keydownListener, true);
     if (state.pasteListener) composer.removeEventListener("paste", state.pasteListener, true);
+    if (state.compositionStartListener) composer.removeEventListener("compositionstart", state.compositionStartListener, true);
+    if (state.compositionEndListener) composer.removeEventListener("compositionend", state.compositionEndListener, true);
     if (state.dropListener) composer.removeEventListener("drop", state.dropListener, true);
     clearTimeout(state.timer);
     clearTimeout(state.pasteRefreshTimer);
+    state.pendingTranslation = null;
     state.panel?.remove();
     composerInputStates.delete(composer);
   }
@@ -7212,23 +7274,36 @@
 
   async function translateComposerInput(composer, state, direction = "roundtrip") {
     const original = composerText(composer);
-    if (!original || state.translating) return;
-    state.translating = true;
-    state.buttons.forEach((button) => { button.disabled = true; });
-    if (state.sourceText !== original) clearComposerTranslation(state);
-    state.sourceText = original;
+    if (!original || state.composing || sendingComposers.has(composer)
+      || !composer.isConnected || composerInputStates.get(composer) !== state) return;
     const source = inputTranslationSource();
     const firstTarget = inputTranslationSettings().inputSecondaryLanguage;
     const secondSource = inputTranslationReverseSource();
     const secondTarget = inputTranslationSettings().inputQuaternaryLanguage;
     const conversationKey = currentConversation().key;
     const previewKey = stableTranslationCacheKey(source, firstTarget, original);
+    const requestKey = [conversationKey, previewKey, secondSource, secondTarget].join("|");
     const stillCurrent = () => composer.isConnected && findComposer() === composer
+      && composerInputStates.get(composer) === state && !state.composing
       && currentConversation().key === conversationKey && composerText(composer) === original
       && inputTranslationSource() === source && inputTranslationSettings().inputSecondaryLanguage === firstTarget
       && inputTranslationReverseSource() === secondSource && inputTranslationSettings().inputQuaternaryLanguage === secondTarget
       && stableTranslationCacheKey(source, firstTarget, original) === previewKey
       && !sendingComposers.has(composer);
+    if (state.translating) {
+      // Coalesce edits to the newest draft instead of dropping its debounce event.
+      state.pendingTranslation = state.translationRequestKey !== requestKey
+        || (direction !== "first" && state.translationDirection === "first")
+        ? { direction, stillCurrent } : null;
+      return;
+    }
+    state.pendingTranslation = null;
+    state.translationRequestKey = requestKey;
+    state.translationDirection = direction;
+    state.translating = true;
+    state.buttons.forEach((button) => { button.disabled = true; });
+    if (state.sourceText !== original) clearComposerTranslation(state);
+    state.sourceText = original;
     try {
       if (direction === "first" || !state.firstText || state.firstTranslationKey !== previewKey
         || !translationResultMatchesTarget(state.firstText, firstTarget, original)) {
@@ -7262,6 +7337,9 @@
     } finally {
       state.translating = false;
       state.buttons.forEach((button) => { button.disabled = false; });
+      const pending = state.pendingTranslation;
+      state.pendingTranslation = null;
+      if (pending?.stillCurrent()) void translateComposerInput(composer, state, pending.direction);
     }
   }
 
@@ -7278,6 +7356,7 @@
     const signature = `${mode}|${inputTranslationSettings().inputPrimaryLanguage}|${inputTranslationSettings().inputSecondaryLanguage}|${inputTranslationSettings().inputTertiaryLanguage}|${inputTranslationSettings().inputQuaternaryLanguage}`;
     if (existing?.signature === signature) {
       if (!existing.panel?.isConnected) composer.parentElement?.appendChild(existing.panel);
+      if (existing.composing || window.ShardXInputMethodGuard?.isComposing({ target: composer })) return;
       const original = composerText(composer);
       setComposerTranslationLayout(composer, existing, Boolean(original));
       if (!original) clearComposerTranslation(existing);
@@ -7286,7 +7365,8 @@
     removeComposerInputControls(composer, existing);
     const state = {
       signature, buttons: [], panel: null, listener: null, beforeInputListener: null, keydownListener: null,
-      pasteListener: null, dropListener: null, timer: null, pasteRefreshTimer: null, translating: false,
+      pasteListener: null, dropListener: null, timer: null, pasteRefreshTimer: null, translating: false, pendingTranslation: null,
+      composing: false, compositionStartListener: null, compositionEndListener: null,
       inputSource: "keyboard", pasteUntil: 0, sourceText: "", firstText: "", secondText: "",
     };
     createComposerInputPanel(composer, state);
@@ -7309,37 +7389,52 @@
     };
     state.pasteListener = () => {
       markComposerPasteInput(state);
-      clearTimeout(state.timer);
-      clearTimeout(state.pasteRefreshTimer);
       // Lexical can consume paste/drop without emitting a native input event.
-      state.pasteRefreshTimer = setTimeout(() => {
-        if (composer.isConnected && composerInputStates.get(composer) === state) state.listener();
-      }, 0);
+      state.listener();
     };
     state.dropListener = state.pasteListener;
     state.listener = (event) => {
       clearTimeout(state.timer);
-      if (sendingComposers.has(composer)) return;
-      const original = composerText(composer);
-      setComposerTranslationLayout(composer, state, Boolean(original));
-      if (!original) {
-        markKeyboardInput();
-        clearComposerTranslation(state);
-        return;
-      }
+      clearTimeout(state.pasteRefreshTimer);
+      state.pendingTranslation = null;
+      if (state.composing || window.ShardXInputMethodGuard?.isComposing(event) || sendingComposers.has(composer)) return;
       const pasted = composerInputWasPasted(state, event);
-      state.tools.hidden = mode !== "manual" && !pasted;
-      if (!pasted) {
-        state.inputSource = "keyboard";
-        state.pasteUntil = 0;
-      }
-      if (mode === "auto" && !pasted) state.timer = setTimeout(() => translateComposerInput(composer, state, "roundtrip"), 700);
+      // Batch paste + Lexical input mutations after the native edit finishes.
+      // Never force text/layout reads in the synchronous input/IME dispatch.
+      state.pasteRefreshTimer = setTimeout(() => {
+        if (!composer.isConnected || composerInputStates.get(composer) !== state || state.composing || sendingComposers.has(composer)) return;
+        const original = composerText(composer);
+        setComposerTranslationLayout(composer, state, Boolean(original));
+        if (!original) {
+          markKeyboardInput();
+          clearComposerTranslation(state);
+          return;
+        }
+        state.tools.hidden = mode !== "manual" && !pasted;
+        if (!pasted) {
+          state.inputSource = "keyboard";
+          state.pasteUntil = 0;
+        }
+        if (mode === "auto" && !pasted) state.timer = setTimeout(() => translateComposerInput(composer, state, "roundtrip"), 700);
+      }, 0);
+    };
+    state.compositionStartListener = () => {
+      state.composing = true;
+      clearTimeout(state.timer);
+      clearTimeout(state.pasteRefreshTimer);
+      state.pendingTranslation = null;
+    };
+    state.compositionEndListener = () => {
+      state.composing = false;
+      state.listener();
     };
     composer.addEventListener("beforeinput", state.beforeInputListener, true);
     composer.addEventListener("keydown", state.keydownListener, true);
     composer.addEventListener("paste", state.pasteListener, true);
     composer.addEventListener("drop", state.dropListener, true);
     composer.addEventListener("input", state.listener, true);
+    composer.addEventListener("compositionstart", state.compositionStartListener, true);
+    composer.addEventListener("compositionend", state.compositionEndListener, true);
     if (composerText(composer)) {
       setComposerTranslationLayout(composer, state, true);
       state.tools.hidden = mode !== "manual";
@@ -7369,7 +7464,10 @@
       && translationEnabled("translateOnSend") && sameTranslation();
     sendingComposers.add(composer);
     const previewState = composerInputStates.get(composer);
-    if (previewState) clearTimeout(previewState.timer);
+    if (previewState) {
+      clearTimeout(previewState.timer);
+      previewState.pendingTranslation = null;
+    }
     composerStatus(composer, copy.pendingOutgoing);
     try {
       const translationStartedAt = performance.now();
@@ -7463,13 +7561,13 @@
       const onSendButton = button && isComposerSendButton(button, composer);
       if (!(event.key === "Enter" && (target?.closest?.('[contenteditable="true"], textarea') === composer || onSendButton)
         || event.key === " " && onSendButton)) return true;
-      if (!needsGuard(composer)) return true;
-      if (event.isComposing || event.keyCode === 229) {
+      if (event.isComposing || event.keyCode === 229 || globalThis.ShardXInputMethodGuard?.isComposing(event)) {
         // Keep the browser's IME commit default, but not WhatsApp's send
         // handler. A subsequent deliberate Enter sends the committed draft.
         event.stopImmediatePropagation();
         return true;
       }
+      if (!needsGuard(composer)) return true;
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.type === "keydown" && !event.repeat && !sendingComposers.has(composer)) {
@@ -7582,7 +7680,7 @@
     });
   }
 
-  function scanMessages() {
+  function scanMessages({ allowVisual = true } = {}) {
     void conversationPositionController?.refresh();
     if (runtimeState.invalidated) return;
     if (!document.querySelector("#main") && !document.querySelector('[data-testid="chat-list"]')) return;
@@ -7591,7 +7689,10 @@
     readJson.scanCache = new Map();
     messageText.scanCache = new WeakMap();
     try {
-    const visible = !document.hidden;
+    // Synchronous-scan lifetime only: never retain a previous contact identity
+    // across a click, an async callback or an account switch.
+    currentConversation.scanCache = currentConversation();
+    const visible = !document.hidden && allowVisual;
     if (visible) {
       renderTranslationFloatingClock();
       renderQuickScrollControls();
@@ -7602,9 +7703,13 @@
     const translationContextReady = updateAutoTranslationConversation(conversationKey);
     if (conversationKey && !translationContextReady) scheduleScan(AUTO_TRANSLATION_SETTLE_MS);
     const messages = findMessageNodes();
-    restoreCachedTranslations(messages, conversationKey, autoTranslationConversationGeneration);
+    // Cached translations change bubble geometry too. A scrolling scan must
+    // not restore them or launch AI work that immediately decorates the DOM.
+    // The scheduler retains a settled scan; hidden accounts still process
+    // messages because their scans use allowVisual=true.
+    if (allowVisual) restoreCachedTranslations(messages, conversationKey, autoTranslationConversationGeneration);
     if (visible) messages.forEach(addMessageAction);
-    scanAutoAi(messages);
+    if (allowVisual) scanAutoAi(messages);
     if (visible) scanVoiceMessages();
     const conversationChanged = conversationKey !== lastConversationKey;
     if (conversationChanged) {
@@ -7615,7 +7720,7 @@
     if (conversationChanged) scheduleContactScan();
     const autoIncoming = translationEnabled("autoIncoming");
     const autoOutgoing = translationEnabled("translateOnSend");
-    if (globalThis.navigator?.onLine !== false && translationContextReady && (autoIncoming || autoOutgoing)) {
+    if (allowVisual && globalThis.navigator?.onLine !== false && translationContextReady && (autoIncoming || autoOutgoing)) {
       const now = Date.now();
       const queued = messages.slice().reverse()
         .filter((node) => {
@@ -7646,6 +7751,7 @@
     } finally {
       readJson.scanCache = null;
       messageText.scanCache = null;
+      currentConversation.scanCache = null;
     }
   }
 
@@ -7660,7 +7766,10 @@
     function deadline(scope, entry) {
       if (scope === "composer") return entry.due;
       if (isHidden()) return scope === "all" ? Math.max(entry.due, entry.first + backgroundDelay) : Infinity;
-      return Math.max(entry.due, Math.min(lastScrollAt + 160, entry.first + 1200));
+      // Only message processing has a starvation deadline. Metadata/layout
+      // decoration must not interrupt a continuous scroll every 1.2 seconds.
+      return Math.max(entry.due, scope === "all"
+        ? Math.min(lastScrollAt + 160, entry.first + 1200) : lastScrollAt + 160);
     }
     function arm() {
       if (isInvalidated()) {
@@ -7692,6 +7801,7 @@
         arm();
       },
       scrolling() { lastScrollAt = now(); arm(); },
+      isScrolling() { return now() < lastScrollAt + 160; },
       visibility() {
         if (!isHidden()) for (const entry of pending.values()) entry.due = Math.min(entry.due, now());
         arm();
@@ -7708,8 +7818,10 @@
     // Avoid waking all background accounts in the same instant after a batch launch.
     backgroundDelay: 3000 + Math.floor(Math.random() * 500),
     run: (scopes) => {
-      if (scopes.has("all")) {
-        scanMessages();
+      if (scopes.has("all") || scopes.has("settled")) {
+        const allowVisual = !chatWorkScheduler.isScrolling();
+        scanMessages({ allowVisual });
+        if (!allowVisual) scheduleScan(0, "settled");
         if (scopes.has("quickScroll")) renderQuickScrollControls(true);
       } else {
         if (scopes.has("composer")) scanComposerInputControls();
@@ -7740,7 +7852,7 @@
     if (!(node instanceof Element)) return false;
     // Native rows/columns also carry layout classes. They must still report
     // new messages, title changes and drafts; only injected UI is excluded.
-    return Boolean(node.closest("#shardx-web-assistant, #shardx-customer-search, #shardx-translation-floating-clock, #shardx-quick-scroll-controls, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status, .shardx-archived-history, #shardx-history-toolbar"));
+    return Boolean(node.closest("#shardx-web-assistant, #shardx-customer-search, #shardx-translation-floating-clock, #shardx-quick-scroll-controls, [data-shardx-contact-meta], [data-shardx-contact-avatar-meta], .shardx-translation, .shardx-ai-result, .shardx-message-actions, .shardx-message-action, .shardx-voice-actions, .shardx-voice-result, .shardx-composer-translation-panel, .shardx-composer-status, .shardx-archived-history, #shardx-history-toolbar"));
   }
 
   function isAssistantMutation(record) {
@@ -7750,20 +7862,39 @@
     return changedNodes.length > 0 && changedNodes.every(isAssistantNode);
   }
 
-  function handleObservedMutation(record) {
-    if (isAssistantMutation(record)) return;
+  function observedMutationScope(record) {
+    // Hover/selection classes change on nearly every pointer/scroll frame.
+    // Actual row geometry is covered by ResizeObserver, and native content,
+    // identity, labels and media still have their own mutation routes.
+    if (record.type === "attributes" && record.attributeName === "class") {
+      // React can recycle a bubble with the opposite sender direction.
+      // Preserve that semantic change; ignore only incidental descendants.
+      return record.target?.matches?.('[data-testid="msg-container"]') ? "all" : null;
+    }
+    if (isAssistantMutation(record)) return null;
     const target = record.target instanceof Element ? record.target : record.target.parentElement;
     if (record.type === "attributes") {
-      if (target?.closest('#pane-side, [data-testid="chat-list"]')) scheduleContactScan();
-      else if (["data-id", "data-icon", "data-testid", "aria-label", "src"].includes(record.attributeName) && target?.closest('#main') && !target.closest('footer, header, [contenteditable="true"]')) scheduleScan(80, "voice");
-      return;
+      if (target?.closest('#pane-side, [data-testid="chat-list"]')) return "contacts";
+      if (["data-id", "data-icon", "data-testid", "aria-label", "src"].includes(record.attributeName) && target?.closest('#main') && !target.closest('footer, header, [contenteditable="true"]')) return "voice";
+      return null;
     }
-    if (target?.closest('#pane-side, [data-testid="chat-list"]')) scheduleContactScan();
-    else if (target?.closest('#main footer, #main [contenteditable="true"]')) scheduleScan(80, "composer");
-    else scheduleScan();
+    if (target?.closest('#pane-side, [data-testid="chat-list"]')) return "contacts";
+    if (target?.closest('#main footer, #main [contenteditable="true"]')) return "composer";
+    return "all";
   }
 
-  const observer = new MutationObserver((records) => records.forEach(handleObservedMutation));
+  function handleObservedMutations(records) {
+    const scopes = new Set();
+    for (const record of records) {
+      const scope = observedMutationScope(record);
+      if (scope) scopes.add(scope);
+    }
+    // A virtual-list commit can contain thousands of records. Arm each queue
+    // only once per delivery instead of cancelling/rearming its timer per node.
+    for (const scope of scopes) scheduleScan(80, scope);
+  }
+
+  const observer = new MutationObserver(handleObservedMutations);
   const bootstrapObserver = new MutationObserver(() => observeWhatsAppRoots());
   let observedRoots = [];
 

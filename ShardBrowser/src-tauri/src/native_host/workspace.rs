@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::OnceLock, time::Duration};
 use tokio::sync::Mutex;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 #[path = "file_dialog.rs"]
 mod file_dialog;
@@ -40,6 +40,7 @@ struct Source {
     popup_target: Option<String>,
     tab_order: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     tabs: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    pending_tab_selection: std::sync::Arc<AtomicBool>,
     commands: std::sync::Arc<Mutex<()>>,
 }
 impl Source {
@@ -60,6 +61,18 @@ impl Source {
             }
         }
         order.iter().filter_map(|id| remaining.remove(id)).collect()
+    }
+    fn needs_visible_target(&self, pages: &[Value]) -> bool {
+        // targets() also runs for background probes and commands. Its ordering
+        // cache is not the last state published to the workspace.
+        let previous: Vec<String> = self.tabs.lock().unwrap_or_else(|error| error.into_inner())
+            .iter().filter_map(|page| page["id"].as_str().map(str::to_owned)).collect();
+        let active_is_live = self.target_id.as_ref().is_some_and(|target|
+            pages.iter().any(|page| page["id"].as_str() == Some(target)));
+        if page_ids_changed(&previous, pages) || !active_is_live {
+            self.pending_tab_selection.store(true, Ordering::Release);
+        }
+        self.pending_tab_selection.load(Ordering::Acquire)
     }
 }
 struct Host {
@@ -697,7 +710,7 @@ pub(super) async fn launch(profile_id: &str, activate: bool) -> Result<u32> {
         let mut source = Source { profile_id: profile_id.into(), view_id: uuid::Uuid::new_v4().to_string(),
             pid: launched.pid, session, snapshot, port: launched.cdp.context("native browser CDP not ready")?.port,
             target_id: None, popup_target: None, tab_order: Default::default(),
-            tabs: Default::default(), commands: Default::default() };
+            tabs: Default::default(), pending_tab_selection: Default::default(), commands: Default::default() };
         #[cfg(target_os = "windows")]
         windows::register(source.pid, &source.session)?;
         wait_for_descriptor(&source, Duration::from_secs(15)).await?;
@@ -933,8 +946,6 @@ pub(super) async fn workspace_state() -> Result<Value> {
     // Polling must not hold the host lock while localhost/CDP responds.
     // When a tool is busy, return its last coherent tab snapshot instead.
     let command = source.as_ref().and_then(|source| source.commands.clone().try_lock_owned().ok());
-    let previous_tab_ids = source.as_ref().map(|source|
-        source.tab_order.lock().unwrap_or_else(|error| error.into_inner()).clone()).unwrap_or_default();
     let tabs = match source.as_ref() {
         Some(source) if command.is_some() => match targets(source).await {
             Ok(tabs) => tabs,
@@ -956,9 +967,7 @@ pub(super) async fn workspace_state() -> Result<Value> {
     if let Some(source) = source.as_ref().filter(|_| command.is_some()) {
         let popup_selected = source.popup_target.is_some() && source.popup_target == source.target_id
             && tabs.iter().any(|page| page["id"].as_str() == source.popup_target.as_deref());
-        let active_target_is_live = source.target_id.as_ref().is_some_and(|target|
-            tabs.iter().any(|page| page["id"].as_str() == Some(target)));
-        let should_resolve_visible_tab = page_ids_changed(&previous_tab_ids, &tabs) || !active_target_is_live;
+        let should_resolve_visible_tab = source.needs_visible_target(&tabs);
         next_target = if popup_selected {
             source.target_id.clone()
         } else if should_resolve_visible_tab {
@@ -973,6 +982,12 @@ pub(super) async fn workspace_state() -> Result<Value> {
         && host.active.as_deref() == Some(&source.profile_id)
         && host.sources.get(&source.profile_id).is_some_and(|current| current.session == source.session)) {
         *source.tabs.lock().unwrap_or_else(|error| error.into_inner()) = tabs;
+        // A popup can be visible alongside its opener until the extension has
+        // moved it into the primary window. Keep resolving on subsequent polls
+        // when visibility is ambiguous, even though the target IDs are stable.
+        if next_target.is_some() {
+            source.pending_tab_selection.store(false, Ordering::Release);
+        }
         if let Some(target) = next_target.filter(|target| source.target_id.as_ref() != Some(target)) {
             host.sources.get_mut(&source.profile_id).unwrap().target_id = Some(target);
             host.select(&source.profile_id)?;
@@ -1160,7 +1175,7 @@ mod command_tests {
         });
         let source = Source { profile_id: "fixture".into(), view_id: "view".into(), session: "session".into(),
             snapshot: PathBuf::new(), pid: 1, port, target_id: Some("page".into()), popup_target: None,
-            tab_order: Default::default(), tabs: Default::default(), commands: Default::default() };
+            tab_order: Default::default(), tabs: Default::default(), pending_tab_selection: Default::default(), commands: Default::default() };
         (source, attempts, server)
     }
 
@@ -1254,7 +1269,7 @@ mod whatsapp_restore_tests {
         });
         (Source { profile_id: "restore-test".into(), view_id: "view".into(), session: "session".into(),
             snapshot: PathBuf::new(), pid: 1, port, target_id: None, popup_target: None,
-            tab_order: Default::default(), tabs: Default::default(), commands: Default::default() }, server, calls)
+            tab_order: Default::default(), tabs: Default::default(), pending_tab_selection: Default::default(), commands: Default::default() }, server, calls)
     }
 
     #[tokio::test]
@@ -1386,7 +1401,7 @@ mod tests {
         let source = Source { profile_id: "restored".into(), view_id: "view".into(),
             session: "session".into(), snapshot: directory.join("source.json"),
             pid: 42, port: 1, target_id: None, popup_target: None, tab_order: Default::default(),
-            tabs: Default::default(), commands: Default::default() };
+            tabs: Default::default(), pending_tab_selection: Default::default(), commands: Default::default() };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap()
             .as_secs_f64() * 1000.0;
         let mut snapshot = json!({
@@ -1431,11 +1446,60 @@ mod tests {
         assert!(page_ids_changed(&[], &current));
     }
 
+    fn tab_selection_fixture() -> Source {
+        let source = Source { profile_id: "a".into(), view_id: "view-a".into(), session: "session-a".into(),
+            snapshot: PathBuf::new(), pid: 1, port: 1, target_id: Some("chat".into()), popup_target: None,
+            tab_order: Default::default(), tabs: Default::default(),
+            pending_tab_selection: Default::default(), commands: Default::default() };
+        *source.tabs.lock().unwrap() = vec![json!({"id":"chat"})];
+        source
+    }
+
+    #[test]
+    fn background_target_queries_do_not_consume_new_map_tab_detection() {
+        let source = tab_selection_fixture();
+        let pages = vec![json!({"id":"chat"}), json!({"id":"map"})];
+        // A page probe or a command can observe the new map before the UI poll.
+        source.clone().order_tabs(pages.clone());
+        assert!(!page_ids_changed(&source.tab_order.lock().unwrap(), &pages));
+        assert!(source.needs_visible_target(&pages));
+        assert!(source.clone().pending_tab_selection.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn popup_consolidation_retries_after_an_ambiguous_visibility_poll() {
+        let source = tab_selection_fixture();
+        let pages = vec![json!({"id":"chat"}), json!({"id":"map"})];
+        assert!(source.needs_visible_target(&pages));
+        assert_eq!(unique_visible_target(vec![("chat".into(), true), ("map".into(), true)]), None);
+        // Publishing the tab strip must not consume the unresolved selection.
+        *source.tabs.lock().unwrap() = pages.clone();
+        assert!(source.needs_visible_target(&pages));
+        assert_eq!(unique_visible_target(vec![("chat".into(), false), ("map".into(), true)]),
+            Some("map".into()));
+        source.pending_tab_selection.store(false, Ordering::Release);
+        assert!(!source.needs_visible_target(&pages));
+    }
+
+    #[test]
+    fn background_tabs_keep_the_chat_selected_and_stable_polls_stay_idle() {
+        let source = tab_selection_fixture();
+        let pages = vec![json!({"id":"chat"}), json!({"id":"background-map"})];
+        assert!(source.needs_visible_target(&pages));
+        assert_eq!(unique_visible_target(vec![("chat".into(), true), ("background-map".into(), false)]),
+            Some("chat".into()));
+        *source.tabs.lock().unwrap() = pages.clone();
+        source.pending_tab_selection.store(false, Ordering::Release);
+        assert!(!source.needs_visible_target(&pages));
+        // Closing the selected page still requires resolving the surviving tab.
+        assert!(source.needs_visible_target(&pages[1..]));
+    }
+
     #[test]
     fn view_commands_reject_previous_sessions_and_other_profiles() {
         let source = Source { profile_id: "a".into(), view_id: "view-a".into(), session: "session-a".into(),
             snapshot: PathBuf::new(), pid: 1, port: 1, target_id: None, popup_target: None, tab_order: Default::default(),
-            tabs: Default::default(), commands: Default::default() };
+            tabs: Default::default(), pending_tab_selection: Default::default(), commands: Default::default() };
         let binding = |profile: &str, view: &str, session: &str| ViewBinding {
             profile_id: profile.into(), view_id: view.into(), session: session.into(),
         };
@@ -1449,7 +1513,7 @@ mod tests {
     fn tab_positions_survive_activation_polling_and_metadata_changes() {
         let source = Source { profile_id: "a".into(), view_id: "view-a".into(), session: "session-a".into(),
             snapshot: PathBuf::new(), pid: 1, port: 1, target_id: None, popup_target: None, tab_order: Default::default(),
-            tabs: Default::default(), commands: Default::default() };
+            tabs: Default::default(), pending_tab_selection: Default::default(), commands: Default::default() };
         let pages = |ids: &[&str]| ids.iter().map(|id| json!({"id":id,"title":id})).collect();
         let ids = |pages: Vec<Value>| pages.iter().map(|page| page["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(ids(source.order_tabs(pages(&["a", "b", "c"]))), ["a", "b", "c"]);

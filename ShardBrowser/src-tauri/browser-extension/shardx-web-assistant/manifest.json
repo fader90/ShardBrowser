@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "niuniu · 本地9000",
-  "version": "1.8.11",
+  "version": "1.8.13",
   "description": "本地独立服务 http://10.0.0.22:9000；翻译、AI、资料同步和 VoxCPM2 声音克隆。",
   "permissions": [
     "storage",
@@ -34,6 +34,7 @@
         "https://web.whatsapp.com/*"
       ],
       "js": [
+        "input-method-guard.js",
         "composer-send-guard.js"
       ],
       "run_at": "document_start"

@@ -10,7 +10,9 @@ use windows_sys::Win32::{
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::{
         HiDpi::GetDpiForWindow,
-        Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, SetFocus},
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        Input::KeyboardAndMouse::{GetActiveWindow, GetAsyncKeyState, GetFocus, SetActiveWindow, SetFocus,
+            VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2},
         WindowsAndMessaging::*,
     },
 };
@@ -74,11 +76,15 @@ struct NativeHost {
     shortcut_sequence: u64,
     last_discovery: Option<std::time::Instant>,
     last_refresh: Option<std::time::Instant>,
+    input_window: usize,
 }
 const SHORTCUT_MESSAGE: u32 = WM_APP + 47;
+const FOCUS_MESSAGE: u32 = WM_APP + 48;
+const FOCUS_TIMER: usize = 2;
+const PARENT_FOCUS_SUBCLASS: usize = 0x4e494d45;
 static NATIVE: OnceLock<Mutex<NativeHost>> = OnceLock::new();
 static KEYBOARD_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-static ROUTE_PARENT: AtomicU64 = AtomicU64::new(0);
+static ROUTE_FOREGROUND: AtomicU64 = AtomicU64::new(0);
 static MODIFIERS: AtomicU32 = AtomicU32::new(0);
 fn modifier_bit(key: u32) -> u32 {
     match key {
@@ -119,17 +125,57 @@ fn focus_browser() {
     let window = {
         // Showing/hiding an adopted child can synchronously send WM_SETFOCUS
         // while native state is already locked. Never block the UI callback.
-        let Ok(host) = NATIVE.get_or_init(Default::default).try_lock() else { return; };
-        if !host.visible || unsafe { GetForegroundWindow() } != host.parent as HWND { return; }
-        host.active.and_then(|pid| host.browsers.get(&pid).filter(|browser| browser.dialogs == 0).and_then(|browser|
-            browser.windows.first().copied().filter(|&window| owns(window, pid))))
+        let Ok(mut host) = NATIVE.get_or_init(Default::default).try_lock() else { return; };
+        if !host.visible || unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) } != host.parent as HWND { return; }
+        let window = host.active.and_then(|pid| host.browsers.get(&pid).filter(|browser| browser.dialogs == 0).and_then(|browser|
+            browser.windows.first().copied().filter(|&window| owns(window, pid))));
+        if window == Some(host.input_window)
+            && window.is_some_and(|window| unsafe {
+                GetFocus() == window as HWND && GetActiveWindow() == window as HWND
+            }) { return; }
+        host.input_window = window.unwrap_or(0);
+        window
     };
-    // SetParent joins the parent/child input queues. Chromium's top-level
-    // activation path no longer focuses its HWND after it becomes WS_CHILD.
-    // Release our state lock before synchronous WM_KILLFOCUS/WM_SETFOCUS.
+    // SetParent joins the input queues, but Chromium deliberately skips its
+    // Aura/TSF activation path for WS_CHILD windows. SetFocus alone leaves
+    // Microsoft Pinyin composing into the desktop fallback window.
+    // Release our state lock before calling either process's window procedure.
     if let Some(window) = window { unsafe {
-        if GetFocus() != window as HWND { SetFocus(window as HWND); }
+        let window = window as HWND;
+        if GetFocus() != window { SetFocus(window); }
+        if GetFocus() == window {
+            activate_browser_input(window);
+            // Aura restores its previously focused native view during
+            // activation. In an adopted browser that can be the shell WebView.
+            // Reassert focus after activation, not before it only.
+            if GetFocus() != window { SetFocus(window); }
+        }
     } }
+}
+unsafe fn activate_browser_input(window: HWND) {
+    let style = GetWindowLongPtrW(window, GWL_STYLE);
+    if style as u32 & WS_CHILD == 0 { return; }
+    // Chromium's PostProcessActivateMessage checks WS_CHILD, not the parent
+    // relationship. Temporarily expose only that activation path: keep the
+    // HWND parent, bounds, visibility and z-order intact, and do not request
+    // SWP_FRAMECHANGED. Never leave a browser as a top-level window.
+    if set_style(window, GWL_STYLE, style & !(WS_CHILD as isize)).is_err() { return; }
+    let mut result = 0;
+    // SetParent does not update Aura's cached activation state. A complete
+    // transition refreshes its TSF document association on each focus entry.
+    // Repeating WA_ACTIVE alone leaves a previously active document stale.
+    SendMessageTimeoutW(window, WM_ACTIVATE, WA_INACTIVE as WPARAM, 0,
+        SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, &mut result);
+    // TSF also checks GetActiveWindow on Chromium's input queue. A synthetic
+    // WM_ACTIVATE does not change that Win32 state by itself.
+    let already_active = GetActiveWindow() == window;
+    SetActiveWindow(window);
+    // SetActiveWindow sends WA_ACTIVE only when the active HWND changes.
+    if already_active || GetActiveWindow() != window {
+        SendMessageTimeoutW(window, WM_ACTIVATE, WA_ACTIVE as WPARAM, 0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, &mut result);
+    }
+    let _ = set_style(window, GWL_STYLE, style);
 }
 fn owns(window: usize, pid: u32) -> bool {
     let mut actual = 0;
@@ -142,6 +188,38 @@ fn browser_has_focus(host: &NativeHost, focus: HWND) -> bool {
         browser.dialogs == 0 && browser.windows.iter().any(|&window|
             owns(window, pid) && unsafe { focus == window as HWND || IsChild(window as HWND, focus) != 0 })))
         .unwrap_or(false)
+}
+unsafe extern "system" fn parent_focus_proc(
+    window: HWND, message: u32, w: WPARAM, l: LPARAM, id: usize, _: usize,
+) -> LRESULT {
+    if message == WM_SETFOCUS && GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
+        // Chromium activates its root on every web-content click. Wry's root
+        // WM_SETFOCUS handler otherwise moves focus into the shell WebView,
+        // cancelling an in-progress composition before the click arrives.
+        // Only consume pointer focus inside the visible native viewport;
+        // shell controls, dialogs and keyboard traversal retain normal focus.
+        let target = NATIVE.get().and_then(|state| state.try_lock().ok()).and_then(|host| {
+            let mut point = std::mem::zeroed();
+            let mut rect = std::mem::zeroed();
+            if host.parent != window as usize || !host.visible
+                || GetCursorPos(&mut point) == 0
+                || GetWindowRect(host.container as HWND, &mut rect) == 0
+                || point.x < rect.left || point.x >= rect.right
+                || point.y < rect.top || point.y >= rect.bottom { return None; }
+            host.active.and_then(|pid| host.browsers.get(&pid)
+                .filter(|browser| browser.dialogs == 0)
+                .and_then(|browser| browser.windows.first().copied())
+                .filter(|&browser| owns(browser, pid)))
+        });
+        if let Some(target) = target {
+            SetFocus(target as HWND);
+            return 0;
+        }
+    }
+    if message == WM_NCDESTROY {
+        RemoveWindowSubclass(window, Some(parent_focus_proc), id);
+    }
+    DefSubclassProc(window, message, w, l)
 }
 unsafe extern "system" fn host_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if message == SHORTCUT_MESSAGE {
@@ -163,7 +241,22 @@ unsafe extern "system" fn host_proc(window: HWND, message: u32, w: WPARAM, l: LP
     }
     if message == WM_SETFOCUS || (message == WM_PARENTNOTIFY
         && matches!(w as u32 & 0xffff, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN)) {
+        // Finish the native mouse/focus dispatch before refreshing TSF. Doing
+        // this inside WM_PARENTNOTIFY lets the pending click undo activation.
+        PostMessageW(window, FOCUS_MESSAGE, 0, 0);
+    }
+    if message == FOCUS_MESSAGE {
+        // Chromium dispatches the click on a different thread. A posted
+        // message can still run before that dispatch restores shell focus.
+        SetTimer(window, FOCUS_TIMER, 10, None);
+        return 0;
+    }
+    if message == WM_TIMER && w == FOCUS_TIMER {
+        if [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+            .into_iter().any(|key| GetAsyncKeyState(key as i32) < 0) { return 0; }
+        KillTimer(window, FOCUS_TIMER);
         focus_browser();
+        return 0;
     }
     if message == WM_TIMER {
         let Ok(mut host) = NATIVE.get_or_init(Default::default).try_lock() else {
@@ -173,9 +266,15 @@ unsafe extern "system" fn host_proc(window: HWND, message: u32, w: WPARAM, l: LP
             if let Err(error) = apply_pending_viewport(&mut host) { host.error = Some(format!("{error:#}")); }
             let mut info: GUITHREADINFO = std::mem::zeroed();
             info.cbSize = std::mem::size_of_val(&info) as u32;
-            let routed = host.visible && GetForegroundWindow() == host.parent as HWND
+            let foreground = GetForegroundWindow();
+            let routed = host.visible && GetAncestor(foreground, GA_ROOT) == host.parent as HWND
                 && GetGUIThreadInfo(0, &mut info) != 0 && browser_has_focus(&host, info.hwndFocus);
-            ROUTE_PARENT.store(if routed { host.parent as u64 } else { 0 }, Ordering::Relaxed);
+            ROUTE_FOREGROUND.store(if routed { foreground as u64 } else { 0 }, Ordering::Relaxed);
+            if !routed {
+                host.input_window = 0;
+            } else if host.input_window == 0 {
+                PostMessageW(window, FOCUS_MESSAGE, 0, 0);
+            }
         }
         return 0;
     }
@@ -204,8 +303,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, w: WPARAM, l: LPARAM) -> LRES
         if let Ok(mut host) = NATIVE.get_or_init(Default::default).try_lock() {
             // HWND ownership/focus queries run in the maintenance loop. Never
             // query a cross-process input queue from this time-limited callback.
-            if down && host.visible && ROUTE_PARENT.load(Ordering::Relaxed) == host.parent as u64
-                && GetForegroundWindow() == host.parent as HWND {
+            let routed_foreground = ROUTE_FOREGROUND.load(Ordering::Relaxed);
+            if down && host.visible && routed_foreground != 0
+                && GetForegroundWindow() as u64 == routed_foreground {
                 let shortcut = super::super::windows_model::shortcut(key.vkCode,
                     modifiers & 3 != 0, modifiers & 12 != 0, modifiers & 48 != 0);
                 if let Some(shortcut) = shortcut {
@@ -284,6 +384,10 @@ pub(super) fn mount(parent: usize) -> Result<usize> {
             Ok(thread) => thread,
             Err(error) => { DestroyWindow(window); return Err(error); }
         };
+        if SetWindowSubclass(parent as HWND, Some(parent_focus_proc), PARENT_FOCUS_SUBCLASS, 0) == 0 {
+            DestroyWindow(window);
+            anyhow::bail!("install native browser focus routing");
+        }
         let container = window as usize;
         *host = NativeHost { parent, container, keyboard: keyboard as usize, ..Default::default() };
         std::thread::Builder::new().name("workspace-window-discovery".into()).spawn(move || {
@@ -593,6 +697,19 @@ mod tests {
     use super::*;
     use std::{process::{Command, Stdio}, time::{Duration, Instant}};
 
+    unsafe fn pump_for(duration: Duration) {
+        let deadline = Instant::now() + duration;
+        loop {
+            let mut message = std::mem::zeroed();
+            while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            if Instant::now() >= deadline { break; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     unsafe fn wait_visible(window: HWND, visible: bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while (IsWindowVisible(window) != 0) != visible {
@@ -605,6 +722,75 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "child visibility did not become {visible}");
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn child_activation_reaches_chromium_path_and_restores_embedding() {
+        static ACTIVATIONS: AtomicU32 = AtomicU32::new(0);
+        static DEACTIVATIONS: AtomicU32 = AtomicU32::new(0);
+        static ORDER_ERRORS: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "system" fn chromium_activation_gate(
+            window: HWND, message: u32, w: WPARAM, l: LPARAM,
+        ) -> LRESULT {
+            if message == WM_ACTIVATE
+                && GetWindowLongPtrW(window, GWL_STYLE) as u32 & WS_CHILD == 0 {
+                if w as u32 == WA_ACTIVE as u32 {
+                    if DEACTIVATIONS.load(Ordering::Relaxed)
+                        != ACTIVATIONS.load(Ordering::Relaxed) + 1 {
+                        ORDER_ERRORS.fetch_add(1, Ordering::Relaxed);
+                    }
+                    ACTIVATIONS.fetch_add(1, Ordering::Relaxed);
+                } else if w as u32 == WA_INACTIVE as u32 {
+                    DEACTIVATIONS.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            DefWindowProcW(window, message, w, l)
+        }
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            let class = wide("NiuniuImeActivationRegression");
+            let definition = WNDCLASSW { lpfnWndProc: Some(chromium_activation_gate),
+                hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+            assert_ne!(RegisterClassW(&definition), 0);
+            let parent = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("IME parent").as_ptr(),
+                WS_OVERLAPPEDWINDOW, 0, 0, 800, 600, std::ptr::null_mut(),
+                std::ptr::null_mut(), instance, std::ptr::null());
+            let child = CreateWindowExW(0, class.as_ptr(), wide("IME child").as_ptr(),
+                WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 10, 20, 600, 400,
+                parent, std::ptr::null_mut(), instance, std::ptr::null());
+            assert!(!parent.is_null() && !child.is_null());
+            let style = GetWindowLongPtrW(child, GWL_STYLE);
+            let extended = GetWindowLongPtrW(child, GWL_EXSTYLE);
+            let mut before: RECT = std::mem::zeroed();
+            GetWindowRect(child, &mut before);
+            ACTIVATIONS.store(0, Ordering::Relaxed);
+            DEACTIVATIONS.store(0, Ordering::Relaxed);
+            ORDER_ERRORS.store(0, Ordering::Relaxed);
+            SendMessageW(child, WM_ACTIVATE, WA_ACTIVE as WPARAM, 0);
+            assert_eq!(ACTIVATIONS.load(Ordering::Relaxed), 0,
+                "ordinary WM_ACTIVATE is skipped for an embedded Chromium HWND");
+            for _ in 0..20 { activate_browser_input(child); }
+            assert_eq!(ACTIVATIONS.load(Ordering::Relaxed), 20);
+            assert_eq!(DEACTIVATIONS.load(Ordering::Relaxed), 20,
+                "each re-entry must refresh the cached Aura/TSF activation state");
+            assert_eq!(ORDER_ERRORS.load(Ordering::Relaxed), 0,
+                "each activation has exactly one preceding deactivation");
+            assert_eq!(GetActiveWindow(), child,
+                "synthetic notifications must also update the Win32 active HWND");
+            assert_eq!(GetParent(child), parent);
+            assert_eq!(GetWindowLongPtrW(child, GWL_STYLE), style);
+            assert_eq!(GetWindowLongPtrW(child, GWL_EXSTYLE), extended);
+            let mut after: RECT = std::mem::zeroed();
+            GetWindowRect(child, &mut after);
+            assert_eq!((before.left, before.top, before.right, before.bottom),
+                (after.left, after.top, after.right, after.bottom));
+            activate_browser_input(parent);
+            assert_eq!(ACTIVATIONS.load(Ordering::Relaxed), 20,
+                "a real top-level window keeps its normal activation lifecycle");
+            DestroyWindow(child);
+            DestroyWindow(parent);
+            UnregisterClassW(class.as_ptr(), instance);
         }
     }
 
@@ -668,7 +854,7 @@ mod tests {
             register(pid, "session-one").unwrap();
             let source = Source { profile_id: "fixture".into(), view_id: "view-one".into(), session: "session-one".into(),
                 snapshot: Default::default(), pid, port: 1, target_id: None, popup_target: None,
-                tab_order: Default::default(), tabs: Default::default(), commands: Default::default() };
+                tab_order: Default::default(), tabs: Default::default(), pending_tab_selection: Default::default(), commands: Default::default() };
             assert!(!is_ready(&source), "status reads cannot adopt windows or publish an unready session");
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
@@ -742,10 +928,23 @@ mod tests {
             if GetForegroundWindow() == parent {
                 SetFocus(parent);
                 SendMessageW(container as HWND, WM_PARENTNOTIFY, WM_LBUTTONDOWN as WPARAM, 0);
+                pump_for(Duration::from_millis(100));
                 assert_eq!(GetFocus(), window, "clicking embedded Chromium transfers keyboard focus");
+                assert_eq!(GetActiveWindow(), window, "Chromium owns the active input context");
+                focus_browser();
+                assert_eq!(GetFocus(), window, "repeat focus does not reset the active input context");
+                SetActiveWindow(parent);
+                SetFocus(window);
+                assert_eq!(GetFocus(), window, "keyboard focus alone can survive root activation");
+                assert_eq!(GetActiveWindow(), parent);
+                focus_browser();
+                assert_eq!(GetActiveWindow(), window,
+                    "a cached HWND must re-enter TSF after the root becomes active");
+                assert_eq!(GetFocus(), window);
                 bounds(container, 100.0, 70.0, 700.0, 500.0, false).unwrap();
                 SetFocus(parent);
                 SendMessageW(container as HWND, WM_PARENTNOTIFY, WM_LBUTTONDOWN as WPARAM, 0);
+                pump_for(Duration::from_millis(100));
                 assert_eq!(GetFocus(), parent, "a hidden browser must not steal focus");
                 bounds(container, 100.0, 70.0, 700.0, 500.0, true).unwrap();
             }
