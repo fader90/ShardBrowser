@@ -5,8 +5,8 @@
   if (window.__shardxWebAssistant) return;
   window.__shardxWebAssistant = true;
 
-  const ASSISTANT_VERSION = "1.8.13";
-  const RELOAD_MESSAGE = "插件已更新或重新加载，当前页面连接已失效。请刷新 WhatsApp 后重试，原文未发送。";
+  const ASSISTANT_VERSION = "1.8.15";
+  const RELOAD_MESSAGE = "插件连接已更新，当前页面不会自动刷新。请完成当前聊天后重新打开此账号页面以恢复插件功能；原文未发送。";
   const runtimeState = { invalidated: false, backendVersion: "", status: "正在检查后台连接" };
   const pendingExtensionRequests = new Set();
   let conversationPositionController = null;
@@ -377,7 +377,7 @@
     error.code = "EXTENSION_CONTEXT_INVALIDATED";
     if (!runtimeState.invalidated) {
       runtimeState.invalidated = true;
-      runtimeState.status = "需要刷新页面";
+      runtimeState.status = "连接已更新";
       runtimeState.error = message;
       for (const finish of Array.from(pendingExtensionRequests)) finish(error);
       for (const [id, request] of composeBridgeRequests) {
@@ -401,7 +401,7 @@
     const message = String(error?.message || error || "");
     if (!extensionRuntime() || /extension context invalidated/i.test(message)) return invalidateExtension();
     if (/receiving end does not exist|could not establish connection|message port closed/i.test(message)) {
-      return new Error("扩展后台暂未连接，请重试；若持续失败，请重新加载插件并刷新 WhatsApp。");
+      return new Error("扩展后台暂未连接，请稍后重试；若持续失败，请完成当前聊天后重新打开此账号页面。");
     }
     return new Error(message || "扩展后台请求失败。");
   }
@@ -411,11 +411,11 @@
     try {
       const response = await extensionRequest({ type: "shardx-health" }, 5000);
       if (!response?.ok || !response.version || !response.scriptVersion) {
-        throw invalidateExtension("插件后台未提供新版版本信息，请重新加载插件并刷新 WhatsApp。");
+        throw invalidateExtension("插件后台未提供版本信息。当前页面不会自动刷新；请完成当前聊天后重新打开此账号页面。");
       }
       runtimeState.backendVersion = response.version;
       if (response.version !== ASSISTANT_VERSION || response.scriptVersion !== ASSISTANT_VERSION) {
-        throw invalidateExtension(`页面 v${ASSISTANT_VERSION} 与后台 v${response.version}（脚本 v${response.scriptVersion}）不一致，请重新加载插件并刷新 WhatsApp。`);
+        throw invalidateExtension(`页面 v${ASSISTANT_VERSION} 与后台 v${response.version}（脚本 v${response.scriptVersion}）不一致。当前页面不会自动刷新；请完成当前聊天后重新打开此账号页面。`);
       }
       runtimeState.status = "已连接";
       renderRuntimeStatus();
@@ -1330,7 +1330,7 @@
       <div><div class="eyebrow">niuniu</div><div class="title">${copy.assistant}</div><div class="runtime-version" role="status" aria-live="polite"></div><div class="connection-lights" aria-label="三套服务连接状态" aria-live="polite"></div><div class="connection-report-status" role="status" hidden style="margin-top:6px;color:#8b6109;font-size:11px"></div></div>
       <button class="icon-button close" type="button" aria-label="${copy.close}">×</button>
     </div>
-    <div class="runtime-notice hidden"><p class="runtime-error" role="status" aria-live="polite"></p><button class="button secondary refresh-extension" type="button">刷新 WhatsApp</button></div>
+    <div class="runtime-notice hidden"><p class="runtime-error" role="status" aria-live="polite"></p></div>
     <div class="tabs" role="tablist">
       <button class="tab active" type="button" data-tab="customer" role="tab" aria-selected="true">${copy.customerManagement}</button>
       <button class="tab" type="button" data-tab="translation" role="tab" aria-selected="false">${copy.translation}</button>
@@ -1352,10 +1352,6 @@
   const panelResize = new ResizeObserver(() => panelDrag.keepInViewport());
   panelResize.observe(panel);
   window.addEventListener("pagehide", () => { panelDrag.destroy(); panelResize.disconnect(); }, { once: true });
-  panel.querySelector(".refresh-extension").addEventListener("click", () => {
-    if (composerText(findComposer()) && !window.confirm("输入框仍有未发送草稿。刷新可能丢失草稿，确定刷新 WhatsApp 吗？")) return;
-    window.location.reload();
-  });
   renderRuntimeStatus();
 
   function escapeHtml(value) {
@@ -1601,7 +1597,7 @@
   }
 
   function syncConnectionSummary(){
-    if(typeof runtimeState!=="undefined" && runtimeState.invalidated)return "连接失效 · 请刷新页面";
+    if(typeof runtimeState!=="undefined" && runtimeState.invalidated)return "插件连接已更新 · 当前页面未刷新";
     if(!remoteSync.requested)return "未启用";
     if(!remoteSync.configured)return "待配置连接";
     if(!remoteSync.enabled)return "等待连接";
@@ -3076,7 +3072,7 @@
   }
 
   function customerEditorUnavailableReason(binding) {
-    if(runtimeState.invalidated)return "扩展连接已失效，请刷新 WhatsApp。";
+    if(runtimeState.invalidated)return "插件连接已更新；当前聊天结束后重新打开此账号页面即可恢复。";
     if(remoteSync.enabled && !remoteSync.accountId)return "正在识别 WhatsApp 登录账号，请稍候。";
     if(!customerStorageReady())return "正在读取本机客户资料，请稍候。";
     if(!binding?.key)return "尚未识别当前客户，请先打开客户会话，正在自动重试。";
@@ -7327,7 +7323,7 @@
       if (!stillCurrent()) return;
       state.secondText = reversed;
       setComposerInputText(state.secondValue, state.secondText);
-      setComposerInputText(state.status, "已完成双向翻译，请对比两行中文含义。");
+      setComposerInputText(state.status, "回译仅供参考，请与输入框原文核对。");
     } catch (error) {
       if (stillCurrent()) {
         if (!state.firstText) setComposerInputText(state.firstValue, "");
@@ -7359,7 +7355,7 @@
       if (existing.composing || window.ShardXInputMethodGuard?.isComposing({ target: composer })) return;
       const original = composerText(composer);
       setComposerTranslationLayout(composer, existing, Boolean(original));
-      if (!original) clearComposerTranslation(existing);
+      if (!original || (existing.sourceText && existing.sourceText !== original)) clearComposerTranslation(existing);
       return;
     }
     removeComposerInputControls(composer, existing);
@@ -7410,6 +7406,9 @@
           clearComposerTranslation(state);
           return;
         }
+        // Retire both lines and their copy buttons before the debounce, even
+        // for pasted/manual drafts that will not start another request.
+        if (state.sourceText && state.sourceText !== original) clearComposerTranslation(state);
         state.tools.hidden = mode !== "manual" && !pasted;
         if (!pasted) {
           state.inputSource = "keyboard";

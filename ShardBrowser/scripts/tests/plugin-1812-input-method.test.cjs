@@ -17,7 +17,7 @@ function fixture(markup = '<section><input><button>Save</button></section>') {
 
 test('1.8.12 input-method helper loads before the send guard in both source and bundled manifests', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '1.8.13');
+  assert.equal(manifest.version, '1.8.15');
   const early = manifest.content_scripts.find(script => script.run_at === 'document_start' && script.world !== 'MAIN');
   assert.ok(early.js.indexOf('input-method-guard.js') >= 0);
   assert.ok(early.js.indexOf('input-method-guard.js') < early.js.indexOf('composer-send-guard.js'));

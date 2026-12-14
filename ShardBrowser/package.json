@@ -1,7 +1,7 @@
 {
   "name": "niu-moumou",
   "private": true,
-  "version": "2.1.70",
+  "version": "2.1.71",
   "type": "module",
   "scripts": {
     "cache:ensure": "node scripts/shared-build-cache.mjs --ensure",

@@ -28,9 +28,98 @@
     [/海绵体|海綿體/u, /\bcuerpos? cavernosos?\b/iu],
   ];
 
+  // Compare individual mentions, not a message-wide country flag. A single
+  // draft can contain both unqualified pesos and an explicit denomination.
+  const pesoCountries = [
+    [/菲律宾|菲律賓/u, /filipin[oa]s?|philippines?/iu],
+    [/墨西哥/u, /m[eé]xic(?:o|anos?)|mejicanos?/iu],
+    [/阿根廷/u, /argentinos?|argentina/iu],
+    [/哥伦比亚|哥倫比亞/u, /colombianos?|colombia/iu],
+    [/智利/u, /chilenos?|chile/iu],
+    [/古巴/u, /cubanos?|cuba/iu],
+    [/乌拉圭|烏拉圭/u, /uruguayos?|uruguay/iu],
+    [/多米尼加|多明尼加/u, /dominicanos?|república dominicana/iu],
+  ];
+  const zhCountries = pesoCountries.map(([zh]) => zh.source).join("|");
+  const esCountries = pesoCountries.map(([, es]) => es.source).join("|");
+  const chinesePeso = new RegExp(`(?:(?:${zhCountries})\\s*(?:的\\s*)?)?比索`, "gu");
+  const spanishPeso = new RegExp(`(?<!\\p{L})(?:philippine\\s+)?pesos?\\b(?:[(\\s]+(?:de\\s+(?:las?\\s+)?)?(?:${esCountries})\\b)?`, "giu");
+  const currencyCodes = /₱|(?<![a-z])(?:PHP|MXN)(?![a-z])/giu;
+
+  function pesoMentions(text, chinese) {
+    const normalized = text.normalize("NFKC");
+    return Array.from(normalized.matchAll(chinese ? chinesePeso : spanishPeso), match => {
+      const country = pesoCountries.findIndex(pair => pair[chinese ? 0 : 1].test(match[0]));
+      const prefix = normalized.slice(Math.max(0, match.index - 40), match.index);
+      const amount = prefix.trimEnd().match(/\d+(?:[., ]\d+)*$/u)?.[0]
+        .replace(/[., ](?=\d{3}(?:\D|$))/gu, "").replace(",", ".");
+      return { country, amount };
+    });
+  }
+
+  function pesoMatches(text, target, sourceText) {
+    const forward = target === "es" && sourceText.includes("比索");
+    const reverse = (target === "zh-CN" || target === "zh-TW") && /pesos?\b/iu.test(sourceText);
+    if (!forward && !reverse) return true;
+    const zh = forward ? sourceText : text;
+    const es = forward ? text : sourceText;
+    const chinese = pesoMentions(zh, true);
+    const spanish = pesoMentions(es, false);
+    // "peso" can also mean weight, even elsewhere in a price quotation.
+    const priced = spanish.filter(item => item.country >= 0 || item.amount);
+    if (reverse && !chinese.length && !priced.length) return true;
+    const units = spanish.length === chinese.length ? spanish : priced;
+    if (chinese.length !== units.length) return false;
+    const codes = value => (value.match(currencyCodes) || []).join("|").toUpperCase();
+    if (codes(text) !== codes(sourceText)) return false;
+    const [source, result] = forward ? [chinese, units] : [units, chinese];
+    return source.every(({ country, amount }, i) => country === result[i].country
+      && (!amount || amount === result[i].amount));
+  }
+
+  // In a request to wait for *my* reply, "esperaré mi respuesta" makes
+  // the speaker wait for themselves. Check the reply owner, not just "yo".
+  // Do not infer one owner for an entire exchange involving both parties.
+  const myReply = /等(?:待)?\s*我(?:的)?\s*回[复覆復]/u;
+  const yourReply = /等(?:待)?\s*[你您](?:的)?\s*回[复覆復]/u;
+  const waitForMe = /\b(?:esper|aguard)(?:en?|a)\s+(?:a\s+)?mi\s+(?:respuesta|contestación)(?!\p{L})/iu;
+  const selfWait = /\b(?:esperaré|espero|voy a esperar|estoy esperando|aguardaré)\s+(?:a\s+)?mi\s+(?:respuesta|contestación)\b/iu;
+  const speakerReplies = /\bmi\s+(?:respuesta|contestación)(?!\p{L})|\b(?:yo\s+(?:(?:le|te|les)\s+)?|(?:le|te|les|que)\s+)(?:responda|conteste|haya respondido|haya contestado)\b/iu;
+
+  // Missing consent is not the same as an action not taking place. Likewise
+  // permission to pay later must not be rewritten as a commitment to pay.
+  const noConsent = /(?:[没沒]有?|未|不曾)(?:曾|明确|明確)?(?:同意|批准|授权|授權)取消/u;
+  const refusedCancellation = /\bno\s+(?:he\s+)?(?:acepté|autoricé|consentí|aprobé|accedí|aceptado|autorizado|consentido|aprobado)(?!\p{L})[^.!?;]{0,85}\bcancel(?:ar|ación)/iu;
+  const payLater = /(?:再付|再支付|再付款)(?:就)?(?:可以|行了)|可以[^。！？；\n]{0,22}再(?:付|支付)/u;
+
+  function meaningMatches(text, target, sourceText) {
+    const reverse = target === "zh-CN" || target === "zh-TW";
+    if (target === "es") {
+      if (noConsent.test(sourceText)
+        && /(?:\bno\b|\bni\b)[^.;!?]{0,28}\b(?:cancelé|he cancelado|cancelamos)(?!\p{L})/iu.test(text)) return false;
+      if (payLater.test(sourceText) && /\b(?:se (?:pagarán?|liquidarán?)|pagará|deberá pagar)(?!\p{L})/iu.test(text)) return false;
+    }
+    if (reverse) {
+      if (refusedCancellation.test(sourceText)
+        && /(?:没|沒|未)(?:有)?取消/u.test(text)) return false;
+      if (/\b(?:puedes? (?:pagar|liquidar)|pueden? (?:pagarse|liquidarse))\b/iu.test(sourceText)
+        && /(?:将|將|必须|必須)[^。！？；\n]{0,22}(?:支付|付清|付款|结清|結清)/u.test(text)) return false;
+    }
+    if (target === "es" && myReply.test(sourceText) && !yourReply.test(sourceText)) {
+      return !selfWait.test(text) && speakerReplies.test(text);
+    }
+    if (reverse && waitForMe.test(sourceText)
+      && !/\b(?:tu|su)\s+respuesta\b/iu.test(sourceText)) {
+      return !yourReply.test(text) && !/我(?:会|會|将|將|要)?等(?:待)?我(?:的)?回[复覆復]/u.test(text);
+    }
+    return true;
+  }
+
   function matches(text, target, sourceText = "") {
     const value = String(text || "").trim();
     if (!value || !target || target === "auto") return false;
+    if (!pesoMatches(value, target, String(sourceText))) return false;
+    if (!meaningMatches(value, target, String(sourceText))) return false;
     if (target === "es" && criticalSpanishTerms.some(([source, translated]) =>
       source.test(String(sourceText)) && !translated.test(value))) return false;
     const prose = value.replace(/https?:\/\/[^\s]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "");
@@ -78,5 +167,5 @@
     return true;
   }
 
-  root.ShardXTranslationGuard = Object.freeze({ matches });
+  root.ShardXTranslationGuard = Object.freeze({ matches, pesoMatches, meaningMatches });
 })(globalThis);

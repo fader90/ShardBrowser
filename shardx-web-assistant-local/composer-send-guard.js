@@ -59,7 +59,7 @@
     window.addEventListener(type, capture, { capture: true, passive: false });
   }
   globalThis.ShardXComposerSendGuard = Object.freeze({
-    version: "1.8.13",
+    version: "1.8.15",
     connect(next) {
       if (typeof next !== "function") throw new TypeError("A composer send handler is required");
       handler = next;

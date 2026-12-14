@@ -62,13 +62,13 @@ test("JavaScript literal defaults parse without changing bytes", async () => fix
   assert.equal(await readFile(file, "utf8"), content);
 }));
 
-test("bundled assistant is the local 1.8.13 runtime with desktop integration fixes", async () => {
+test("bundled assistant is the local 1.8.15 runtime with desktop integration fixes", async () => {
   const source = new URL("../../../shardx-web-assistant-local/", import.meta.url);
   const bundled = new URL("../../src-tauri/browser-extension/shardx-web-assistant/", import.meta.url);
   const [expected, actual] = await Promise.all([
     inspectExtension(source.pathname, "local-9000"), inspectExtension(bundled.pathname, "local-9000"),
   ]);
-  assert.equal(actual.extension_version, "1.8.13");
+  assert.equal(actual.extension_version, "1.8.15");
   assert.deepEqual(actual.files, expected.files);
   const manifest = JSON.parse(await readFile(new URL("manifest.json", bundled), "utf8"));
   for (const script of manifest.content_scripts) {

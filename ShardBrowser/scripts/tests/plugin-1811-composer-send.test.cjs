@@ -232,3 +232,18 @@ test('旧预览和缓存的关键术语误译不能绕过新请求',async()=>{
   f.pending[0].resolve('El tratamiento del pene.');await sending;
   assert.deepEqual(f.sent,['El tratamiento del pene.']);
 });
+
+test('peso: 旧预览和缓存擅加菲律宾时重新翻译，仍有错误则保留原草稿',async()=>{
+  const f=fixture();
+  const original='2000比索',wrong='2000 pesos filipinos';
+  f.composer.text=original;
+  Object.assign(f.state,{sourceText:original,firstText:wrong,firstTranslationKey:`zh-CN|es|${original}`});
+  f.context.readTranslationCache=()=>wrong;
+  const sending=f.context.translateOutgoingAndSend(f.composer);
+  assert.equal(f.pending.length,1);
+  f.pending[0].resolve(wrong);await sending;
+  assert.deepEqual(f.sent,[]);assert.equal(f.composer.text,original);
+  const retry=f.context.translateOutgoingAndSend(f.composer);
+  f.pending[1].resolve('2000 pesos');await retry;
+  assert.deepEqual(f.sent,['2000 pesos']);
+});

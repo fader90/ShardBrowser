@@ -202,3 +202,62 @@ test("long AI result is cached only after validation", async () => {
   await f.context.translateRouted(message);
   assert.equal(f.calls.filter(call => call.route === "/v1/ai/generate").length, 1);
 });
+
+test("peso: each mention keeps its own denomination in both directions", () => {
+  const { matches } = backgroundFixture().context.ShardXTranslationGuard;
+  for (const [zh, es] of [
+    ["2000比索", "2000 pesos"], ["1 比索", "1 peso"],
+    ["2000墨西哥比索", "2,000 pesos mexicanos"],
+    ["为什么提到2000菲律宾比索？", "¿Por qué menciona 2000 pesos filipinos?"],
+    ["先付2000比索，再付500菲律賓比索", "Pague 2000 pesos y luego 500 pesos de Filipinas"],
+    ["我在菲律宾支付2000比索", "Pagué 2000 pesos en Filipinas"],
+    ["重量为2公斤，价格为2000比索", "El peso es de 2 kilos y el precio es de 2000 pesos"],
+    ["重量是两公斤", "El peso es de dos kilos"],
+  ]) {
+    assert.equal(matches(es, "es", zh), true, es);
+    assert.equal(matches(zh, "zh-CN", es), true, zh);
+  }
+  for (const es of ["2000 pesos FILIPINOS", "2000 pesos de Filipinas", "2000 Philippine pesos",
+    "2000 pesos mexicanos", "2000 pesos (filipinos)", "2000 pesos (PHP)", "₱2000 pesos", "2000 MXN",
+    "2000 dólares", "200 pesos", "pesos"]) {
+    assert.equal(matches(es, "es", "2000比索"), false, es);
+  }
+  assert.equal(matches("2000 pesos filipinos", "es", "2000墨西哥比索"), false);
+  assert.equal(matches("2000 pesos filipinos y 500 pesos", "es", "2000比索和500菲律宾比索"), false);
+  assert.equal(matches("2000菲律宾比索", "zh-CN", "2000 pesos"), false);
+  assert.equal(matches("2000美元", "zh-CN", "2000 pesos"), false);
+  assert.equal(matches("2000比索", "zh-TW", "2000 pesos filipinos"), false);
+  assert.equal(matches("2000 pesos filipinos", "es"), true, "no source: language detection only");
+  assert.equal(matches("2000 pesos", "en", "2000菲律宾比索"), true, "other directions unchanged");
+});
+
+test("peso: long AI translation with an invented country falls back to verified ordinary translation", async () => {
+  const f = backgroundFixture(async route => ({
+    text: route === "/v1/ai/generate" ? "2000 pesos filipinos." : "2000 pesos.",
+  }));
+  assert.equal(await f.context.translateRouted({ ...f.message, text: f.message.text + "2000比索。" }), "2000 pesos.");
+  assert.deepEqual(f.calls.map(c => c.route), ["/v1/config", "/v1/ai/generate", "/v1/translate"]);
+  assert.match(f.calls[1].body.prompt, /比索.*pesos/);
+});
+
+test("peso: reject mixed denominations, repair from original once and cache only the validated text", async () => {
+  const good = "Puede aplazar el pago de 2000 pesos y pagar primero 2000 pesos.";
+  const bad = good.replace("pesos", "pesos filipinos");
+  const f = backgroundFixture(async route => ({ text: route === "/v1/translate" ? bad : good }));
+  const message = { ...f.message, text: "可以延迟支付接下来的2000比索，先支付2000比索。", cache: { enabled: true } };
+  assert.equal(await f.context.translateRouted(message), good);
+  assert.equal(await f.context.translateRouted(message), good);
+  assert.deepEqual(f.calls.map(c => c.route), ["/v1/config", "/v1/translate", "/v1/ai/generate"]);
+  assert.equal(f.calls[2].body.text, message.text);
+  assert.match(f.calls[2].body.prompt, /比索.*pesos/);
+});
+
+test("peso: invalid prior cache and failed repair never yield a sendable result", async () => {
+  const f = backgroundFixture(async () => ({ text: "2000 pesos filipinos" }));
+  f.context.readTranslationCache = async () => "2000 pesos filipinos";
+  let writes = 0;
+  f.context.writeTranslationCache = async () => { writes++; };
+  await assert.rejects(f.context.translateRouted({ ...f.message, text: "2000比索", cache: { enabled: true } }), /未发送/);
+  assert.equal(writes, 0);
+  assert.deepEqual(f.calls.map(c => c.route), ["/v1/config", "/v1/translate", "/v1/ai/generate"]);
+});

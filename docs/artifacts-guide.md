@@ -1,19 +1,27 @@
 # 当前安装包与产物目录
 
-核对日期：2026-12-07。桌面 **2.1.70** / 插件 **1.8.13** / 提醒桥 **1.2.3**。
+核对日期：2026-12-14。桌面 **2.1.71** / 插件 **1.8.15** / 提醒桥 **1.2.3**。
 
 | 平台 | 当前分发目录 |
 | --- | --- |
-| Windows x64 | [2.1.70](../artifacts/current/packages/windows/2.1.70/) |
-| macOS arm64 | [2.1.70](../artifacts/current/packages/macos/2.1.70/) |
-| 插件 local-9000 | [1.8.13](../artifacts/current/packages/extension/1.8.13-local-9000/) |
+| Windows x64 | [2.1.71](../artifacts/current/packages/windows/2.1.71/) |
+| macOS arm64 | [2.1.71](../artifacts/current/packages/macos/2.1.71/) |
+| 插件 local-9000 | [1.8.15](../artifacts/current/packages/extension/1.8.15-local-9000/) |
 | 服务端 | [1.6.63 local-9000](../artifacts/current/packages/services/ai-docker/README.md) |
 
 [本次发布验证](../artifacts/current/formal-plugin-1813-release-20261207/VERIFICATION.txt)记录准确命令、包 SHA256、版本字段、嵌入文件及回滚结果。
-Windows 和 macOS 各只保留一个正式 `2.1.70` 目录；上轮 `2.1.69` 原文件已独立备份，不再作为当前分发入口。
+Windows 和 macOS 各只保留一个正式版本目录；本轮 `2.1.70` 原文件已独立备份，不再作为当前分发入口。
 用户配置、账号登录、源码既有改动、Git 历史和共享编译缓存均保留；此前旧文件仍按用户要求留在废纸篓：
 
 `/Users/macbock/.Trash/ShardBrowser-archives/2026-12-03-dual-latest-only-132431`
+
+## 2026-12-14 桌面 2.1.71 / 插件 1.8.15 正式双端重打包
+
+正式包已升级为桌面 `2.1.71`，内嵌插件 `1.8.15`，提醒桥 `1.2.3`。修复插件失效提示直接调用 `window.location.reload()` 导致 WhatsApp 已登录页面整页刷新的路径；页面失效时改为显示提示，不自动重载或提供整页刷新按钮。账号页面仅在会话结束后建议重新打开。
+
+Windows EXE/ZIP 和 macOS arm64 DMG 已重新构建。插件运行时文件在双端归档、资源目录和可执行文件嵌入内容中逐项核对，双端来源及前端产物哈希一致。Windows PE/ZIP CRC 与 SHA256、DMG 校验/挂载、arm64、签名、351 项固定内核锁检查通过。回归测试 188 项通过、1 项 Windows 专用测试在 macOS 跳过。
+
+macOS 使用 ad-hoc 签名，未做 Apple 公证。本轮通过源码回归和打包核验，没有在 Windows 虚拟机登录账号实测，也没有宣称长期卡顿/刷新现场验收完成。验证记录与独立回滚副本见 `artifacts/current/formal-plugin-1815-reload-fix-20261214/VERIFICATION.txt`；替换前正式包及版本文件备份位于 `~/.codex/backups/ShardBrowser/formal-plugin-1815-reload-fix-20261214`。
 
 ## 2026-12-07 桌面 2.1.70 / 插件 1.8.13 正式双端发布
 
